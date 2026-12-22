@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
@@ -68,6 +70,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -102,7 +105,8 @@ fun OnlineMusicScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    onStopPlayback: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var searchLyricsOnly by remember { mutableStateOf(false) }
@@ -173,9 +177,11 @@ fun OnlineMusicScreen(
         // Search Bar (Supports title, artist, or lyric snippet)
         OutlinedTextField(
             value = query,
-            onValueChange = {
-                query = it
-                if (it.trim().length >= 2) onSearch(it, searchLyricsOnly)
+            onValueChange = { nextQuery ->
+                query = nextQuery
+                if (nextQuery.trim().length >= 2 || nextQuery.isBlank()) {
+                    onSearch(nextQuery, searchLyricsOnly)
+                }
             },
             placeholder = {
                 Text(
@@ -196,7 +202,10 @@ fun OnlineMusicScreen(
             },
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
+                    IconButton(onClick = {
+                        query = ""
+                        onSearch("", searchLyricsOnly)
+                    }) {
                         Icon(
                             imageVector = Icons.Outlined.Clear,
                             contentDescription = "Bersihkan pencarian",
@@ -205,6 +214,14 @@ fun OnlineMusicScreen(
                     }
                 }
             },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = {
+                    if (query.trim().length >= 2) {
+                        onSearch(query, searchLyricsOnly)
+                    }
+                }
+            ),
             singleLine = true,
             shape = RoundedCornerShape(24.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -535,7 +552,8 @@ fun OnlineMusicScreen(
                         onOpenNowPlaying = onOpenNowPlaying,
                         onTogglePlayPause = onTogglePlayPause,
                         onPrevious = onPrevious,
-                        onNext = onNext
+                        onNext = onNext,
+                        onStop = onStopPlayback
                     )
                 }
             }

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,12 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -89,6 +91,7 @@ fun MiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    onStop: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack ?: return
@@ -121,7 +124,7 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -146,7 +149,7 @@ fun MiniPlayerBar(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
@@ -184,6 +187,15 @@ fun MiniPlayerBar(
                         tint = BunnyWhite
                     )
                 }
+                if (onStop != null) {
+                    IconButton(onClick = onStop, modifier = Modifier.testTag("mini_stop")) {
+                        Icon(
+                            imageVector = Icons.Filled.Stop,
+                            contentDescription = "Matikan musik",
+                            tint = Color(0xFFFF8896)
+                        )
+                    }
+                }
             }
         }
     }
@@ -206,73 +218,126 @@ fun VinylDiscBubble(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 7500, easing = LinearEasing),
+            animation = tween(durationMillis = 7200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "disc_rotation"
     )
+    val rockDeg by infiniteTransition.animateFloat(
+        initialValue = -10f,
+        targetValue = 10f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 980, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "disc_rock"
+    )
+    val floatBob by infiniteTransition.animateFloat(
+        initialValue = -1.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "disc_bob"
+    )
+    val arrowCycle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1450, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "arrow_rise_cycle"
+    )
 
     val outerBoxSize = if (showDottedHandle) discSize + 24.dp else discSize
+    val discRotation = if (playback.isPlaying) {
+        spinAngle + rockDeg * 0.55f
+    } else {
+        rockDeg * 0.72f
+    }
+    val discScale = if (playback.isPlaying) {
+        1f + (1f - kotlin.math.abs(rockDeg) / 10f) * 0.025f
+    } else {
+        0.97f
+    }
 
     Box(
         modifier = modifier.size(outerBoxSize),
         contentAlignment = if (isBubbleOnLeft) Alignment.BottomEnd else Alignment.BottomStart
     ) {
         if (showDottedHandle) {
-            // Curved dotted arc + arrowhead mirrored based on bubble side
+            // Upward-rising curved dotted arc + arrowhead + twinkling sparkles
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val centerX = if (isBubbleOnLeft) size.width - discSize.toPx() * 0.56f else discSize.toPx() * 0.56f
                 val centerY = size.height - discSize.toPx() * 0.54f
                 val orbitR = discSize.toPx() * 0.68f
                 val mirror = if (isBubbleOnLeft) -1f else 1f
+                val liftWave = sin(arrowCycle * PI).toFloat().coerceAtLeast(0f)
+                val riseShiftY = -4.2.dp.toPx() * liftWave
 
-                // 9 graduated white spheres along the upper arc
+                // 9 graduated white spheres climbing upward toward the arrowhead
                 val dotCount = 9
+                val waveFront = (1f - arrowCycle) * (dotCount + 1.5f)
                 for (i in 0 until dotCount) {
                     val t = i.toFloat() / (dotCount - 1)
                     val angleDeg = -78f + t * 92f
                     val rad = angleDeg * (PI / 180.0)
+                    val distFromWave = kotlin.math.abs(i.toFloat() - waveFront)
+                    val pulse = (1f - (distFromWave / 2.4f)).coerceIn(0f, 1f)
                     val px = centerX + mirror * (orbitR * cos(rad)).toFloat()
-                    val py = centerY + (orbitR * sin(rad)).toFloat()
-                    val radius = (3.4.dp.toPx() * (1f - t * 0.58f)).coerceAtLeast(1.1.dp.toPx())
+                    val py = centerY + (orbitR * sin(rad)).toFloat() + riseShiftY * (1f - t * 0.55f) - (1.8.dp.toPx() * pulse)
+                    val baseR = (3.3.dp.toPx() * (1f - t * 0.58f)).coerceAtLeast(1.1.dp.toPx())
+                    val radius = baseR * (0.92f + 0.34f * pulse)
+                    val dotAlpha = ((0.55f - t * 0.14f) + 0.45f * pulse).coerceIn(0.28f, 1f)
                     drawCircle(
-                        color = BunnyWhite.copy(alpha = (0.95f - t * 0.25f)),
+                        color = BunnyWhite.copy(alpha = dotAlpha),
                         radius = radius,
                         center = Offset(px, py)
                     )
                 }
 
-                // Curved triangle arrowhead at the top of the arc
+                // Curved triangle arrowhead lifting upward at the top of the arc
+                val tipPulse = (1f - kotlin.math.abs(waveFront + 0.4f) / 2.2f).coerceIn(0f, 1f)
+                val tipScale = 1f + 0.16f * tipPulse
                 val tipRad = -98f * (PI / 180.0)
                 val tipX = centerX + mirror * ((orbitR * cos(tipRad)).toFloat() - 2.dp.toPx())
-                val tipY = centerY + (orbitR * sin(tipRad)).toFloat() + 2.dp.toPx()
+                val tipY = centerY + (orbitR * sin(tipRad)).toFloat() + 2.dp.toPx() + riseShiftY * 1.25f
                 val arrowPath = Path().apply {
-                    moveTo(tipX - mirror * 6.dp.toPx(), tipY + 2.dp.toPx())
-                    lineTo(tipX + mirror * 4.dp.toPx(), tipY - 5.dp.toPx())
-                    lineTo(tipX + mirror * 3.dp.toPx(), tipY + 7.dp.toPx())
+                    moveTo(tipX - mirror * 6.dp.toPx() * tipScale, tipY + 2.dp.toPx() * tipScale)
+                    lineTo(tipX + mirror * 4.dp.toPx() * tipScale, tipY - 5.dp.toPx() * tipScale)
+                    lineTo(tipX + mirror * 3.dp.toPx() * tipScale, tipY + 7.dp.toPx() * tipScale)
                     close()
                 }
-                drawPath(arrowPath, color = BunnyWhite.copy(alpha = 0.95f))
+                drawPath(arrowPath, color = BunnyWhite.copy(alpha = (0.78f + 0.22f * tipPulse).coerceAtMost(1f)))
 
-                // Subtle sparkle stars near the arc
+                // Twinkling sparkle stars rising lightly near the arc
+                val spark1Alpha = 0.40f + 0.55f * sin(arrowCycle * 2f * PI).toFloat().let { kotlin.math.abs(it) }
+                val spark2Alpha = 0.35f + 0.55f * cos(arrowCycle * 2f * PI).toFloat().let { kotlin.math.abs(it) }
                 drawCircle(
-                    color = BunnyWhite.copy(alpha = 0.7f),
-                    radius = 1.2.dp.toPx(),
-                    center = Offset(centerX + mirror * orbitR * 0.35f, centerY - orbitR * 1.15f)
+                    color = BunnyWhite.copy(alpha = spark1Alpha),
+                    radius = (1.15.dp.toPx() * (0.85f + 0.35f * spark1Alpha)),
+                    center = Offset(centerX + mirror * orbitR * 0.35f, centerY - orbitR * 1.15f + riseShiftY * 0.8f)
                 )
                 drawCircle(
-                    color = BunnyWhite.copy(alpha = 0.55f),
-                    radius = 1.dp.toPx(),
-                    center = Offset(centerX + mirror * orbitR * 0.78f, centerY - orbitR * 0.92f)
+                    color = BunnyWhite.copy(alpha = spark2Alpha),
+                    radius = (1.0.dp.toPx() * (0.85f + 0.35f * spark2Alpha)),
+                    center = Offset(centerX + mirror * orbitR * 0.78f, centerY - orbitR * 0.92f + riseShiftY * 0.5f)
                 )
             }
         }
 
-        // Vinyl disc body
+        // Vinyl disc body (rocks gently back-and-forth and spins when playing)
         Box(
             modifier = Modifier
                 .size(discSize)
-                .rotate(if (playback.isPlaying) spinAngle else 0f)
+                .graphicsLayer {
+                    rotationZ = discRotation
+                    translationY = floatBob.dp.toPx()
+                    scaleX = discScale
+                    scaleY = discScale
+                }
                 .clip(CircleShape)
                 .background(BunnyBlack)
                 .border(2.2.dp, BunnyWhite.copy(alpha = 0.96f), CircleShape),

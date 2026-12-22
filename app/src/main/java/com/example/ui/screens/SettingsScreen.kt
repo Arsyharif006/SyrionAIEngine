@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +24,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,16 +50,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.audio.AudioPlaybackState
 import com.example.data.BunnyPreferences
+import com.example.model.MusicTrack
 import com.example.ui.components.LyricPillBox
+import com.example.ui.components.VinylDiscBubble
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnySurface
@@ -76,6 +87,7 @@ fun SettingsScreen(
     onToggleSystemOverlay: (Boolean) -> Unit,
     onToggleLyricBubble: (Boolean) -> Unit,
     onChangeLyricScale: (Float) -> Unit,
+    onChangeBubbleScale: (Float) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
@@ -231,7 +243,7 @@ fun SettingsScreen(
             }
             SettingsToggleCard(
                 title = "Floating Overlay Bubble",
-                subtitle = "Ketuk 1x buka menu, 2x tampil/sembunyikan lirik, berubah jadi disc saat lagu diputar",
+                subtitle = "Saat musik aktif: 1x jeda/putar, 2x tampil/sembunyi lirik, 3x menu situs, tahan buka menu musik.",
                 checked = prefs.overlayEnabled,
                 onCheckedChange = onToggleOverlay
             )
@@ -245,9 +257,13 @@ fun SettingsScreen(
                 checked = prefs.systemOverlayEnabled && canDrawOverlay,
                 onCheckedChange = handleSystemOverlayToggle
             )
+            BubbleSizeSettingCard(
+                bubbleScale = prefs.bubbleScale,
+                onChangeScale = onChangeBubbleScale
+            )
             SettingsToggleCard(
                 title = "Tampilkan Bubble Lirik",
-                subtitle = "Pil lirik sinkron di samping bubble musik (bisa di-toggle 2x tap pada bubble)",
+                subtitle = "Pil lirik sinkron di samping bubble musik (ketuk 2x saat musik aktif)",
                 checked = prefs.lyricBubbleEnabled,
                 onCheckedChange = onToggleLyricBubble
             )
@@ -452,6 +468,167 @@ private fun LyricSizeSettingCard(
                             .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("lyric_preset_${label.lowercase()}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = BunnyWhite,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BubbleSizeSettingCard(
+    bubbleScale: Float,
+    onChangeScale: (Float) -> Unit
+) {
+    val pct = (bubbleScale * 100f).roundToInt()
+    val presets = listOf(
+        "Kecil" to 0.72f,
+        "Ringkas" to 0.85f,
+        "Normal" to 1.00f,
+        "Besar" to 1.25f
+    )
+    val previewDiscSize = (50f * bubbleScale.coerceIn(
+        BunnyPreferences.MIN_BUBBLE_SCALE,
+        BunnyPreferences.MAX_BUBBLE_SCALE
+    )).dp
+    val previewLogoSize = (52f * bubbleScale.coerceIn(
+        BunnyPreferences.MIN_BUBBLE_SCALE,
+        BunnyPreferences.MAX_BUBBLE_SCALE
+    )).dp
+    val samplePlayback = remember {
+        AudioPlaybackState(
+            currentTrack = MusicTrack(
+                id = "preview_disc",
+                title = "Syrion",
+                artist = "Now Playing",
+                durationMs = 210_000L
+            ),
+            isPlaying = false
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = BunnySurface,
+        border = BorderStroke(1.dp, BunnyBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bubble_size_setting_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Ukuran Bubble Syrion", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Atur ukuran bubble logo & disc pemutar musik",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BunnyTextSecondary
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = BunnySurfaceElevated,
+                    border = BorderStroke(1.dp, BunnyBorder)
+                ) {
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = BunnyWhite,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(BunnyBlack, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.syrion_logo),
+                        contentDescription = "Preview bubble Syrion",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(previewLogoSize)
+                            .clip(CircleShape)
+                    )
+                    Text("Idle (Logo)", style = MaterialTheme.typography.labelSmall, color = BunnyTextSecondary)
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    VinylDiscBubble(
+                        playback = samplePlayback,
+                        discSize = previewDiscSize,
+                        showDottedHandle = false,
+                        isBubbleOnLeft = false
+                    )
+                    Text("Musik (Disc)", style = MaterialTheme.typography.labelSmall, color = BunnyTextSecondary)
+                }
+            }
+
+            Slider(
+                value = bubbleScale.coerceIn(
+                    BunnyPreferences.MIN_BUBBLE_SCALE,
+                    BunnyPreferences.MAX_BUBBLE_SCALE
+                ),
+                onValueChange = onChangeScale,
+                valueRange = BunnyPreferences.MIN_BUBBLE_SCALE..BunnyPreferences.MAX_BUBBLE_SCALE,
+                colors = SliderDefaults.colors(
+                    thumbColor = BunnyWhite,
+                    activeTrackColor = SyrionElectricBlue,
+                    inactiveTrackColor = BunnySurfaceElevated
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bubble_scale_slider")
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                presets.forEach { (label, presetValue) ->
+                    val selected = abs(bubbleScale - presetValue) < 0.04f
+                    Surface(
+                        onClick = { onChangeScale(presetValue) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) SyrionMidnightAccent else BunnySurfaceElevated,
+                        border = BorderStroke(1.dp, if (selected) SyrionElectricBlue else BunnyBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("bubble_preset_${label.lowercase()}")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(

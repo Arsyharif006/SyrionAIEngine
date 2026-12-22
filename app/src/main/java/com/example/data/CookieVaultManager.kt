@@ -28,6 +28,17 @@ class CookieVaultManager(private val context: Context) {
         loadVault()
     }
 
+    private val legacySeedSessionIds = setOf(
+        "yt_1", "yt_2", "fb_1", "gpt_1", "gpt_2", "cl_1", "cl_2", "cl_3",
+        "ig_1", "pin_1", "tt_1", "x_1", "kick_1", "gh_1"
+    )
+    private val legacySeedCookies = setOf(
+        "",
+        "PREF=f6=400&tz=Asia.Jakarta",
+        "PREF=f6=80&tz=Asia.Jakarta",
+        "ig_nrcb=1"
+    )
+
     private fun defaultSites(): List<SiteShortcut> = listOf(
         SiteShortcut(
             id = "youtube",
@@ -37,11 +48,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "youtube.com",
             accentHex = 0xFFFF2B2B,
             showInBubble = true,
-            sessions = listOf(
-                CookieSession("yt_1", "Akun Utama", "channel.utama@gmail.com", "PREF=f6=400&tz=Asia.Jakarta", isActive = true),
-                CookieSession("yt_2", "Musik & Mix", "musik.mix@gmail.com", "PREF=f6=80&tz=Asia.Jakarta")
-            ),
-            activeSessionId = "yt_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "facebook",
@@ -51,10 +59,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "facebook.com",
             accentHex = 0xFF1877F2,
             showInBubble = true,
-            sessions = listOf(
-                CookieSession("fb_1", "Feed", "fb.user@gmail.com", "", isActive = true)
-            ),
-            activeSessionId = "fb_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "chatgpt",
@@ -64,11 +70,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "chatgpt.com",
             accentHex = 0xFF10A37F,
             showInBubble = true,
-            sessions = listOf(
-                CookieSession("gpt_1", "Plus Akun", "gpt.main@gmail.com", "", isActive = true),
-                CookieSession("gpt_2", "Free Akun", "gpt.alt@gmail.com", "")
-            ),
-            activeSessionId = "gpt_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "claude",
@@ -78,12 +81,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "claude.ai",
             accentHex = 0xFFD97757,
             showInBubble = true,
-            sessions = listOf(
-                CookieSession("cl_1", "Akun Kerja", "workspace.a@gmail.com", "", isActive = true),
-                CookieSession("cl_2", "Coding Session", "dev.session@gmail.com", ""),
-                CookieSession("cl_3", "Cadangan", "backup.ai@gmail.com", "")
-            ),
-            activeSessionId = "cl_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "instagram",
@@ -93,10 +92,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "instagram.com",
             accentHex = 0xFFE1306C,
             showInBubble = false,
-            sessions = listOf(
-                CookieSession("ig_1", "Personal", "@bunny.user", "ig_nrcb=1", isActive = true)
-            ),
-            activeSessionId = "ig_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "pinterest",
@@ -106,10 +103,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "pinterest.com",
             accentHex = 0xFFE60023,
             showInBubble = false,
-            sessions = listOf(
-                CookieSession("pin_1", "Boards", "pin.boards@gmail.com", "", isActive = true)
-            ),
-            activeSessionId = "pin_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "tiktok",
@@ -119,10 +114,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "tiktok.com",
             accentHex = 0xFF25F4EE,
             showInBubble = false,
-            sessions = listOf(
-                CookieSession("tt_1", "FYP Utama", "@fyp.main", "", isActive = true)
-            ),
-            activeSessionId = "tt_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "x",
@@ -132,10 +125,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "x.com",
             accentHex = 0xFFFFFFFF,
             showInBubble = false,
-            sessions = listOf(
-                CookieSession("x_1", "Timeline", "@bunny_x", "", isActive = true)
-            ),
-            activeSessionId = "x_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "kick",
@@ -145,10 +136,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "kick.com",
             accentHex = 0xFF53FC18,
             showInBubble = false,
-            sessions = listOf(
-                CookieSession("kick_1", "Viewer", "stream.viewer", "", isActive = true)
-            ),
-            activeSessionId = "kick_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "github",
@@ -158,10 +147,8 @@ class CookieVaultManager(private val context: Context) {
             domain = "github.com",
             accentHex = 0xFFFFFFFF,
             showInBubble = false,
-            sessions = listOf(
-                CookieSession("gh_1", "Main Repo", "dev@github.com", "", isActive = true)
-            ),
-            activeSessionId = "gh_1"
+            sessions = emptyList(),
+            activeSessionId = null
         ),
         SiteShortcut(
             id = "reddit",
@@ -199,6 +186,7 @@ class CookieVaultManager(private val context: Context) {
             return
         }
         val migratingFromLegacy = sourceFile == legacyVaultFile
+        var strippedSeedSessions = false
         try {
             val raw = sourceFile.readText()
             val arr = JSONArray(raw)
@@ -211,12 +199,21 @@ class CookieVaultManager(private val context: Context) {
                 val sessions = mutableListOf<CookieSession>()
                 for (j in 0 until sessionsArr.length()) {
                     val s = sessionsArr.getJSONObject(j)
+                    val sId = s.getString("id")
+                    val sName = s.getString("displayName")
+                    val sCookie = s.optString("cookieHeader", "")
+                    val isUntouchedSeed = (sId in legacySeedSessionIds && sCookie.trim() in legacySeedCookies) ||
+                        (sName == "Sesi Default" && sCookie.isBlank())
+                    if (isUntouchedSeed) {
+                        strippedSeedSessions = true
+                        continue
+                    }
                     sessions.add(
                         CookieSession(
-                            id = s.getString("id"),
-                            displayName = s.getString("displayName"),
+                            id = sId,
+                            displayName = sName,
                             accountEmail = s.optString("accountEmail", ""),
-                            cookieHeader = s.optString("cookieHeader", ""),
+                            cookieHeader = sCookie,
                             lastUsedMillis = s.optLong("lastUsedMillis", System.currentTimeMillis()),
                             isActive = s.optBoolean("isActive", false)
                         )
@@ -227,6 +224,8 @@ class CookieVaultManager(private val context: Context) {
                 } else {
                     obj.optBoolean("showInBubble", false)
                 }
+                val rawActiveId = obj.optString("activeSessionId").takeIf { it.isNotBlank() }
+                val cleanActiveId = rawActiveId?.takeIf { aid -> sessions.any { it.id == aid } }
                 parsed.add(
                     SiteShortcut(
                         id = siteId,
@@ -237,12 +236,12 @@ class CookieVaultManager(private val context: Context) {
                         accentHex = obj.optLong("accentHex", defaults.find { s -> s.id == siteId }?.accentHex ?: 0xFFFFFFFF),
                         showInBubble = inBubble,
                         sessions = sessions,
-                        activeSessionId = obj.optString("activeSessionId").takeIf { it.isNotBlank() }
+                        activeSessionId = cleanActiveId
                     )
                 )
             }
             _sites.value = if (parsed.isNotEmpty()) parsed else defaults
-            if (migratingFromLegacy) {
+            if (migratingFromLegacy || strippedSeedSessions) {
                 saveVaultSync(_sites.value)
             }
         } catch (_: Exception) {
@@ -449,9 +448,8 @@ class CookieVaultManager(private val context: Context) {
             url = cleanUrl,
             domain = domain,
             showInBubble = showInBubble,
-            sessions = listOf(
-                CookieSession(UUID.randomUUID().toString(), "Sesi Default", domain, "", isActive = true)
-            )
+            sessions = emptyList(),
+            activeSessionId = null
         )
         val updated = _sites.value + newSite
         _sites.value = updated

@@ -225,7 +225,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onSelectAiModel = { viewModel.setSelectedAiModel(it) },
                 onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
                 onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
-                onNextTrack = { viewModel.audioPlayer.playNext() }
+                onNextTrack = { viewModel.audioPlayer.playNext() },
+                onStopPlayback = { viewModel.stopMusicPlayback() }
             )
 
             AppTab.CHAT_AI -> ChatAiScreen(
@@ -256,7 +257,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
                 onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
                 onPreviousTrack = { viewModel.audioPlayer.playPrevious() },
-                onNextTrack = { viewModel.audioPlayer.playNext() }
+                onNextTrack = { viewModel.audioPlayer.playNext() },
+                onStopTrack = { viewModel.stopMusicPlayback() }
             )
 
             AppTab.MUSIK -> MusicLibraryScreen(
@@ -273,7 +275,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onNext = { viewModel.audioPlayer.playNext() },
                 onCreatePlaylist = { viewModel.musicRepo.createPlaylist(it) },
                 onToggleTrackInPlaylist = { plId, trackId -> viewModel.toggleTrackInPlaylist(plId, trackId) },
-                onImportLocalAudio = { uris -> viewModel.importLocalAudioUris(uris) }
+                onImportLocalAudio = { uris -> viewModel.importLocalAudioUris(uris) },
+                onStopPlayback = { viewModel.stopMusicPlayback() }
             )
 
             AppTab.ONLINE_MUSIK -> OnlineMusicScreen(
@@ -293,7 +296,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
                 onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
                 onPrevious = { viewModel.audioPlayer.playPrevious() },
-                onNext = { viewModel.audioPlayer.playNext() }
+                onNext = { viewModel.audioPlayer.playNext() },
+                onStopPlayback = { viewModel.stopMusicPlayback() }
             )
 
             AppTab.NOW_PLAYING -> NowPlayingScreen(
@@ -314,7 +318,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onUpdateDsp = { viewModel.updateDsp(it) },
                 onSearchLyrics = { viewModel.searchLyricsForTrack(it) },
                 onSelectLyricsCandidate = { track, cand -> viewModel.applyLyricsCandidate(track, cand) },
-                onSaveEditedLyrics = { track, raw -> viewModel.saveEditedLrcLyrics(track, raw) }
+                onSaveEditedLyrics = { track, raw -> viewModel.saveEditedLrcLyrics(track, raw) },
+                onStopPlayback = { viewModel.stopMusicPlayback() }
             )
 
             AppTab.BROWSER -> BrowserScreen(
@@ -383,6 +388,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onToggleSystemOverlay = { viewModel.setSystemOverlayEnabled(it) },
                 onToggleLyricBubble = { viewModel.setLyricBubbleEnabled(it) },
                 onChangeLyricScale = { viewModel.setLyricScale(it) },
+                onChangeBubbleScale = { viewModel.setBubbleScale(it) },
                 onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
                 onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
@@ -396,12 +402,13 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             }
         }
 
-        // Unified Floating Bubble (Bunny -> Vinyl when song active) + 1x tap Menu + 2x tap Amber Lyric Pill
+        // Unified Floating Bubble (Syrion logo when idle -> Vinyl when song active) + revamped multi-tap & menus
         BunnyOverlayHost(
             overlayEnabled = prefs.overlayEnabled,
             overlayMode = overlayMode,
             lyricBubbleEnabled = prefs.lyricBubbleEnabled,
             lyricScale = prefs.lyricScale,
+            bubbleScale = prefs.bubbleScale,
             playback = playback,
             sites = sites,
             activeSite = activeSite,
@@ -410,13 +417,18 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             isOnBrowser = currentTab == AppTab.BROWSER,
             hideLyricPill = currentTab == AppTab.NOW_PLAYING,
             onBubbleSingleTap = { viewModel.onBubbleTapped() },
-            onBubbleDoubleTap = { viewModel.toggleLyricBubbleByDoubleTap() },
+            onBubbleDoubleTap = { viewModel.onBubbleDoubleTap() },
+            onBubbleTripleTap = { viewModel.onBubbleTripleTap() },
+            onBubbleLongPress = { viewModel.onBubbleLongPress() },
             onCloseOverlay = { viewModel.switchOverlayMode(OverlayMode.HIDDEN) },
             onSwitchOverlayMode = { viewModel.switchOverlayMode(it) },
             onOpenSite = { viewModel.openSiteInBrowser(it) },
             onLongPressSite = { viewModel.showCookiePopover(it) },
             onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
             onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
+            onNextTrack = { viewModel.audioPlayer.playNext() },
+            onToggleLyricBubble = { viewModel.toggleLyricBubbleByDoubleTap() },
+            onStopPlayback = { viewModel.stopMusicPlayback() },
             onDesktopToggle = { viewModel.toggleDesktopUa() },
             onDownloadClick = {
                 if (currentTab == AppTab.BROWSER) {

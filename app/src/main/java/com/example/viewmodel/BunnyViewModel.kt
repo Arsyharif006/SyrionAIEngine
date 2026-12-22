@@ -197,6 +197,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     private var activePlayJob: Job? = null
+    private var onlineSearchJob: Job? = null
+    private var onlineSearchSeq: Long = 0L
 
     init {
         audioPlayer.onRequestPlayTrack = { targetTrack, targetQueue ->
@@ -406,6 +408,10 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onBubbleTapped() {
         _cookiePopoverSite.value = null
+        if (audioPlayer.state.value.currentTrack != null && _overlayMode.value == OverlayMode.HIDDEN) {
+            audioPlayer.togglePlayPause()
+            return
+        }
         val tab = currentTab.value
         _overlayMode.value = when (_overlayMode.value) {
             OverlayMode.HIDDEN -> {
@@ -697,10 +703,22 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchOnlineMusic(query: String, lyricsOnly: Boolean = false) {
-        viewModelScope.launch {
-            _isOnlineLoading.value = true
-            _onlineSearchResults.value = musicRepo.searchOnlineMusic(query, lyricsOnly)
+        val trimmed = query.trim()
+        onlineSearchJob?.cancel()
+        val seq = ++onlineSearchSeq
+        if (trimmed.length < 2) {
+            _onlineSearchResults.value = emptyList()
             _isOnlineLoading.value = false
+            return
+        }
+        _isOnlineLoading.value = true
+        onlineSearchJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(360L)
+            val results = musicRepo.searchOnlineMusic(trimmed, lyricsOnly)
+            if (seq == onlineSearchSeq) {
+                _onlineSearchResults.value = results
+                _isOnlineLoading.value = false
+            }
         }
     }
 
@@ -1350,6 +1368,51 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLyricScale(scale: Float) {
         viewModelScope.launch { prefsRepo.setLyricScale(scale) }
+    }
+
+    fun setBubbleScale(scale: Float) {
+        viewModelScope.launch { prefsRepo.setBubbleScale(scale) }
+    }
+
+    fun stopMusicPlayback() {
+        activePlayJob?.cancel()
+        audioPlayer.stopPlayback()
+        _overlayMode.value = OverlayMode.HIDDEN
+        if (_tabStack.value.lastOrNull() == AppTab.NOW_PLAYING && _tabStack.value.size > 1) {
+            _tabStack.value = _tabStack.value.dropLast(1)
+        }
+        showToast("Musik dimatikan")
+    }
+
+    fun onBubbleDoubleTap() {
+        if (audioPlayer.state.value.currentTrack != null) {
+            toggleLyricBubbleByDoubleTap()
+        } else {
+            navigateTo(AppTab.CHAT_AI)
+        }
+    }
+
+    fun onBubbleTripleTap() {
+        if (audioPlayer.state.value.currentTrack != null) {
+            _cookiePopoverSite.value = null
+            val tab = currentTab.value
+            _overlayMode.value = when (_overlayMode.value) {
+                OverlayMode.HIDDEN -> {
+                    if (tab == AppTab.BROWSER) OverlayMode.BROWSER_TOOLS else OverlayMode.MENU_RAIL
+                }
+                OverlayMode.MENU_RAIL, OverlayMode.BROWSER_TOOLS -> OverlayMode.HIDDEN
+            }
+        } else {
+            navigateTo(AppTab.ONLINE_MUSIK)
+        }
+    }
+
+    fun onBubbleLongPress() {
+        if (audioPlayer.state.value.currentTrack != null) {
+            navigateTo(AppTab.NOW_PLAYING)
+        } else {
+            navigateTo(AppTab.SETTINGS)
+        }
     }
 
     fun toggleLyricBubbleByDoubleTap() {

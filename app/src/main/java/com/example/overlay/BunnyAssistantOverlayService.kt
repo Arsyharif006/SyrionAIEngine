@@ -37,6 +37,7 @@ import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -87,14 +88,21 @@ class BunnyAssistantOverlayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var spinAngleDeg = 0f
+    private var animTimeMs = 0L
     private val spinRunnable = object : Runnable {
         override fun run() {
-            if (graph.audioPlayer.state.value.isPlaying && overlayRoot.visibility == View.VISIBLE) {
-                spinAngleDeg = (spinAngleDeg + 3.5f) % 360f
+            val playback = graph.audioPlayer.state.value
+            if (playback.currentTrack != null && overlayRoot.visibility == View.VISIBLE) {
+                animTimeMs += 40L
+                if (playback.isPlaying) {
+                    spinAngleDeg = (spinAngleDeg + 2.8f) % 360f
+                }
                 bubbleView.rotationAngle = spinAngleDeg
+                bubbleView.arrowPhase = (animTimeMs % 1450L) / 1450f
+                bubbleView.rockPhase = (animTimeMs % 1960L) / 1960f
                 bubbleView.invalidate()
             }
-            handler.postDelayed(this, 45L)
+            handler.postDelayed(this, 40L)
         }
     }
 
@@ -102,6 +110,7 @@ class BunnyAssistantOverlayService : Service() {
     private var cachedArtBitmap: Bitmap? = null
     private var isLyricEnabled = true
     private var currentLyricScale = 0.85f
+    private var currentBubbleScale = 1.00f
     private var isMenuVisible = false
     private var isBubbleOnLeft = false
     private var overlayViewsBuilt = false
@@ -202,7 +211,7 @@ class BunnyAssistantOverlayService : Service() {
         val wakeText = if (graph.voiceAssistant.state.value.wakeWordEnabled) {
             "Ucapkan \"Hello Syrion\" kapan saja atau ketuk bubble"
         } else {
-            "Ketuk 1x bubble untuk menu, 2x untuk lirik mengambang"
+            "Musik: 1x jeda/putar, 2x lirik, 3x menu, tahan menu musik"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Syrion Assistant Aktif")
@@ -281,10 +290,11 @@ class BunnyAssistantOverlayService : Service() {
         lyricColumn.addView(mainLyricText)
         lyricColumn.addView(nextLyricText)
 
-        // Right: Unified Bubble (Bunny when idle, Spinning Vinyl + dotted arrow handle when song active)
+        // Right: Unified Bubble (Syrion logo when idle, Spinning Vinyl + dotted arrow handle when song active)
+        val initialBubbleSizePx = dp((76f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
         bubbleView = UnifiedBubbleCanvasView(this).apply {
-            val sizePx = dp(76)
-            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            bubbleScale = currentBubbleScale
+            layoutParams = LinearLayout.LayoutParams(initialBubbleSizePx, initialBubbleSizePx)
         }
 
         var downRawX = 0f
@@ -293,13 +303,16 @@ class BunnyAssistantOverlayService : Service() {
         var initParamY = 0
         var currentDragLeft = 0
         var isDragging = false
+        var longPressTriggered = false
         var snapAnimator: ValueAnimator? = null
-        var pendingSingleTap: Runnable? = null
-        var lastTapUpTime = 0L
-        val tapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong().coerceAtMost(260L)
+        var pendingTapRunnable: Runnable? = null
+        var pendingLongPressRunnable: Runnable? = null
+        var tapCount = 0
+        val multiTapWindowMs = 260L
+        val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong().coerceIn(420L, 650L)
         val loc = IntArray(2)
 
-        bubbleView.setOnTouchListener { _, event ->
+        bubbleView.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     snapAnimator?.cancel()
@@ -310,6 +323,19 @@ class BunnyAssistantOverlayService : Service() {
                     currentDragLeft = initBubbleScreenLeft
                     initParamY = bubbleLayoutParams.y
                     isDragging = false
+                    longPressTriggered = false
+                    pendingLongPressRunnable?.let { handler.removeCallbacks(it) }
+                    val lpTask = Runnable {
+                        if (!isDragging) {
+                            longPressTriggered = true
+                            pendingTapRunnable?.let { handler.removeCallbacks(it) }
+                            tapCount = 0
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            onSystemBubbleLongPress()
+                        }
+                    }
+                    pendingLongPressRunnable = lpTask
+                    handler.postDelayed(lpTask, longPressTimeoutMs)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -317,7 +343,9 @@ class BunnyAssistantOverlayService : Service() {
                     val dy = event.rawY - downRawY
                     if (!isDragging && (abs(dx) > dp(6) || abs(dy) > dp(6))) {
                         isDragging = true
-                        pendingSingleTap?.let { handler.removeCallbacks(it) }
+                        pendingLongPressRunnable?.let { handler.removeCallbacks(it) }
+                        pendingTapRunnable?.let { handler.removeCallbacks(it) }
+                        tapCount = 0
                         if (isMenuVisible) dismissQuickMenu(immediate = true)
                         // Collapse lyric pill and switch to absolute left coordinates once at drag start
                         lyricColumn.visibility = View.GONE
@@ -326,7 +354,8 @@ class BunnyAssistantOverlayService : Service() {
                         runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
                     }
                     if (isDragging) {
-                        val bWidth = bubbleView.width.coerceAtLeast(dp(76))
+                        val minFallback = dp((76f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+                        val bWidth = bubbleView.width.coerceAtLeast(minFallback)
                         val maxLeft = (screenWidthPx - bWidth).coerceAtLeast(0)
                         val targetLeft = (initBubbleScreenLeft + dx).roundToInt().coerceIn(0, maxLeft)
                         currentDragLeft = targetLeft
@@ -337,24 +366,37 @@ class BunnyAssistantOverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pendingLongPressRunnable?.let { handler.removeCallbacks(it) }
                     if (!isDragging) {
-                        if (event.actionMasked == MotionEvent.ACTION_UP) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastTapUpTime <= tapTimeout) {
-                                pendingSingleTap?.let { handler.removeCallbacks(it) }
-                                lastTapUpTime = 0L
-                                toggleLyricPreference()
+                        if (event.actionMasked == MotionEvent.ACTION_UP && !longPressTriggered) {
+                            pendingTapRunnable?.let { handler.removeCallbacks(it) }
+                            tapCount++
+                            if (tapCount >= 3) {
+                                tapCount = 0
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                onSystemBubbleTripleTap()
                             } else {
-                                lastTapUpTime = now
-                                val singleTapTask = Runnable {
-                                    toggleQuickMenu()
+                                val scheduledCount = tapCount
+                                val tapTask = Runnable {
+                                    tapCount = 0
+                                    when (scheduledCount) {
+                                        1 -> onSystemBubbleSingleTap()
+                                        2 -> {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            onSystemBubbleDoubleTap()
+                                        }
+                                    }
                                 }
-                                pendingSingleTap = singleTapTask
-                                handler.postDelayed(singleTapTask, tapTimeout)
+                                pendingTapRunnable = tapTask
+                                handler.postDelayed(tapTask, multiTapWindowMs)
                             }
+                        } else if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            pendingTapRunnable?.let { handler.removeCallbacks(it) }
+                            tapCount = 0
                         }
                     } else {
-                        val bWidth = bubbleView.width.coerceAtLeast(dp(76))
+                        val minFallback = dp((76f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+                        val bWidth = bubbleView.width.coerceAtLeast(minFallback)
                         val maxLeft = (screenWidthPx - bWidth).coerceAtLeast(0)
                         val edgePad = dp(10)
                         val wantLeft = (currentDragLeft + bWidth / 2) < (screenWidthPx / 2)
@@ -461,6 +503,18 @@ class BunnyAssistantOverlayService : Service() {
         }
     }
 
+    private fun applyBubbleScale(scale: Float) {
+        val s = scale.coerceIn(BunnyPreferences.MIN_BUBBLE_SCALE, BunnyPreferences.MAX_BUBBLE_SCALE)
+        currentBubbleScale = s
+        if (!overlayViewsBuilt) return
+        val sizePx = dp((76f * s).roundToInt()).coerceAtLeast(dp(48))
+        bubbleView.bubbleScale = s
+        bubbleView.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+        bubbleView.requestLayout()
+        bubbleView.invalidate()
+        runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
+    }
+
     private fun observeSharedState() {
         scope.launch {
             var lastWakePref: Boolean? = null
@@ -506,6 +560,9 @@ class BunnyAssistantOverlayService : Service() {
                 isLyricEnabled = prefs.lyricBubbleEnabled
                 if (abs(currentLyricScale - prefs.lyricScale) > 0.005f) {
                     applyLyricBoxScale(prefs.lyricScale)
+                }
+                if (abs(currentBubbleScale - prefs.bubbleScale) > 0.005f) {
+                    applyBubbleScale(prefs.bubbleScale)
                 }
 
                 // Hide single floating bubble when app is in foreground OR when quick menu is expanded OR when system overlay is turned off
@@ -583,6 +640,38 @@ class BunnyAssistantOverlayService : Service() {
         }
     }
 
+    private fun onSystemBubbleSingleTap() {
+        if (graph.audioPlayer.state.value.currentTrack != null) {
+            graph.audioPlayer.togglePlayPause()
+        } else {
+            toggleQuickMenu()
+        }
+    }
+
+    private fun onSystemBubbleDoubleTap() {
+        if (graph.audioPlayer.state.value.currentTrack != null) {
+            toggleLyricPreference()
+        } else {
+            launchMainActivityTab(AppTab.CHAT_AI)
+        }
+    }
+
+    private fun onSystemBubbleTripleTap() {
+        if (graph.audioPlayer.state.value.currentTrack != null) {
+            toggleQuickMenu()
+        } else {
+            launchMainActivityTab(AppTab.ONLINE_MUSIK)
+        }
+    }
+
+    private fun onSystemBubbleLongPress() {
+        if (graph.audioPlayer.state.value.currentTrack != null) {
+            launchMainActivityTab(AppTab.NOW_PLAYING)
+        } else {
+            launchMainActivityTab(AppTab.SETTINGS)
+        }
+    }
+
     private fun toggleQuickMenu() {
         if (isMenuVisible) {
             dismissQuickMenu()
@@ -624,10 +713,8 @@ class BunnyAssistantOverlayService : Service() {
             slopPx = dp(8).toFloat(),
             onSlideReleaseSite = { site ->
                 dismissQuickMenu(immediate = true)
-                if (site.id != CLOSE_ITEM_ID) {
-                    graph.pendingExternalSite.value = site
-                    launchMainActivityTab(AppTab.BROWSER)
-                }
+                graph.pendingExternalSite.value = site
+                launchMainActivityTab(AppTab.BROWSER)
             },
             onOutsideTouch = {
                 dismissQuickMenu()
@@ -640,51 +727,44 @@ class BunnyAssistantOverlayService : Service() {
             scaleY = 0.72f
         }
 
-        // Top bubble apps (default: YouTube, Facebook; configurable in BunnyTL)
+        // Top bubble apps (configurable in Syrion)
         topSites.forEach { site ->
             container.addSiteRow(makeMonochromeRailRow(site, container))
         }
 
-        // Close row: dark monochrome circle by default; only highlights white + "Tutup" label when hovered/slid
-        val closeSite = SiteShortcut(
-            id = CLOSE_ITEM_ID,
-            name = "Tutup",
-            url = "",
-            domain = "",
-            badgeChar = "✕",
-            showInBubble = false
-        )
-        container.addSiteRow(makeMonochromeRailRow(closeSite, container, isCloseAction = true))
-
-        // Center Hub: Unified Bunny / Vinyl directly inside the rail (no Unduh pill)
+        // Center Hub: clean Vinyl Disc when track active, or Syrion Logo when idle (no extra music bar)
         val playback = graph.audioPlayer.state.value
+        val isTrackActive = playback.currentTrack != null
+        val hubSizePx = dp((58f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
         val centerHub = UnifiedBubbleCanvasView(this).apply {
-            hasTrack = playback.currentTrack != null
+            hasTrack = isTrackActive
             isPlaying = playback.isPlaying
+            bubbleScale = currentBubbleScale
             rotationAngle = spinAngleDeg
+            arrowPhase = (animTimeMs % 1450L) / 1450f
+            rockPhase = (animTimeMs % 1960L) / 1960f
             albumArt = cachedArtBitmap
             isBubbleOnLeft = this@BunnyAssistantOverlayService.isBubbleOnLeft
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply {
+            layoutParams = LinearLayout.LayoutParams(hubSizePx, hubSizePx).apply {
                 bottomMargin = dp(8)
             }
             setOnClickListener {
-                if (playback.currentTrack != null) {
-                    graph.audioPlayer.togglePlayPause()
-                    dismissQuickMenu()
-                } else {
+                if (isTrackActive) {
                     dismissQuickMenu(immediate = true)
-                    launchMainActivityTab(AppTab.HOME)
+                    launchMainActivityTab(AppTab.NOW_PLAYING)
+                } else {
+                    dismissQuickMenu()
                 }
             }
             setOnLongClickListener {
-                toggleLyricPreference()
-                dismissQuickMenu()
+                dismissQuickMenu(immediate = true)
+                launchMainActivityTab(if (isTrackActive) AppTab.NOW_PLAYING else AppTab.HOME)
                 true
             }
         }
         container.addView(centerHub)
 
-        // Bottom bubble apps (default: ChatGPT, Claude; configurable in BunnyTL)
+        // Bottom bubble apps
         bottomSites.forEach { site ->
             container.addSiteRow(makeMonochromeRailRow(site, container))
         }
@@ -709,8 +789,7 @@ class BunnyAssistantOverlayService : Service() {
 
     private fun makeMonochromeRailRow(
         site: SiteShortcut,
-        container: RailMenuContainerLayout,
-        isCloseAction: Boolean = false
+        container: RailMenuContainerLayout
     ): RailMenuContainerLayout.RailItem {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -747,18 +826,14 @@ class BunnyAssistantOverlayService : Service() {
             setOnClickListener {
                 container.clearHover()
                 dismissQuickMenu(immediate = true)
-                if (!isCloseAction) {
-                    graph.pendingExternalSite.value = site
-                    launchMainActivityTab(AppTab.BROWSER)
-                }
+                graph.pendingExternalSite.value = site
+                launchMainActivityTab(AppTab.BROWSER)
             }
             setOnLongClickListener {
                 container.clearHover()
                 dismissQuickMenu(immediate = true)
-                if (!isCloseAction) {
-                    graph.pendingCookieSite.value = site
-                    launchMainActivityTab(AppTab.HOME)
-                }
+                graph.pendingCookieSite.value = site
+                launchMainActivityTab(AppTab.HOME)
                 true
             }
         }
@@ -836,7 +911,6 @@ class BunnyAssistantOverlayService : Service() {
     companion object {
         private const val CHANNEL_ID = "bunnytl_assistant_overlay"
         private const val NOTIFICATION_ID = 7071
-        private const val CLOSE_ITEM_ID = "__close__"
         const val ACTION_TOGGLE_PLAY = "com.example.overlay.ACTION_TOGGLE_PLAY"
         const val ACTION_STOP_SERVICE = "com.example.overlay.ACTION_STOP_SERVICE"
 
@@ -854,7 +928,10 @@ class BunnyAssistantOverlayService : Service() {
 private class UnifiedBubbleCanvasView(context: Context) : View(context) {
     var hasTrack: Boolean = false
     var isPlaying: Boolean = false
+    var bubbleScale: Float = 1.00f
     var rotationAngle: Float = 0f
+    var arrowPhase: Float = 0f
+    var rockPhase: Float = 0f
     var albumArt: Bitmap? = null
     var isBubbleOnLeft: Boolean = false
 
@@ -884,52 +961,85 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val discSize = 54f * density
+        val s = bubbleScale.coerceIn(0.70f, 1.35f)
+        val discSize = 54f * density * s
         val cx = if (isBubbleOnLeft) width - discSize * 0.56f else discSize * 0.56f
         val cy = height - discSize * 0.54f
         val r = discSize * 0.48f
 
         if (hasTrack) {
-            // Draw graduated dots along upper curved handle (right side when bubble on right, mirrored left when bubble on left)
+            // Upward-rising graduated dots along upper curved handle + arrowhead + sparkles
             val orbitR = discSize * 0.68f
             val count = 9
+            val liftWave = sin(arrowPhase * PI).toFloat().coerceAtLeast(0f)
+            val riseShiftY = -4.2f * density * s * liftWave
+            val waveFront = (1f - arrowPhase) * (count + 1.5f)
+            val mirror = if (isBubbleOnLeft) -1f else 1f
+
             for (i in 0 until count) {
                 val t = i.toFloat() / (count - 1)
                 val deg = if (isBubbleOnLeft) (-102f - t * 92f) else (-78f + t * 92f)
                 val rad = deg * (PI / 180.0)
+                val pulse = (1f - (abs(i.toFloat() - waveFront) / 2.4f)).coerceIn(0f, 1f)
                 val px = cx + (orbitR * cos(rad)).toFloat()
-                val py = cy + (orbitR * sin(rad)).toFloat()
-                val dotR = (3.4f * density * (1f - t * 0.58f)).coerceAtLeast(1.1f * density)
-                dotPaint.alpha = ((0.95f - t * 0.25f) * 255).toInt()
+                val py = cy + (orbitR * sin(rad)).toFloat() + riseShiftY * (1f - t * 0.55f) - (1.8f * density * s * pulse)
+                val baseDotR = (3.3f * density * s * (1f - t * 0.58f)).coerceAtLeast(1.1f * density)
+                val dotR = baseDotR * (0.92f + 0.34f * pulse)
+                dotPaint.alpha = (((0.55f - t * 0.14f) + 0.45f * pulse).coerceIn(0.28f, 1f) * 255).toInt()
                 canvas.drawCircle(px, py, dotR, dotPaint)
             }
 
-            // Curved arrowhead pointing inward toward lyric pill
-            dotPaint.alpha = 245
+            // Curved arrowhead lifting upward toward lyric pill
+            val tipPulse = (1f - abs(waveFront + 0.4f) / 2.2f).coerceIn(0f, 1f)
+            val tipScale = 1f + 0.16f * tipPulse
+            dotPaint.alpha = ((0.78f + 0.22f * tipPulse).coerceAtMost(1f) * 255).toInt()
             val tipRad = (if (isBubbleOnLeft) -82f else -98f) * (PI / 180.0)
-            val tipX = cx + (orbitR * cos(tipRad)).toFloat() + (if (isBubbleOnLeft) 2f else -2f) * density
-            val tipY = cy + (orbitR * sin(tipRad)).toFloat() + 2f * density
+            val tipX = cx + (orbitR * cos(tipRad)).toFloat() + (if (isBubbleOnLeft) 2f else -2f) * density * s
+            val tipY = cy + (orbitR * sin(tipRad)).toFloat() + 2f * density * s + riseShiftY * 1.25f
             val arrow = Path().apply {
                 if (isBubbleOnLeft) {
-                    moveTo(tipX + 6f * density, tipY + 2f * density)
-                    lineTo(tipX - 4f * density, tipY - 5f * density)
-                    lineTo(tipX - 3f * density, tipY + 7f * density)
+                    moveTo(tipX + 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
+                    lineTo(tipX - 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
+                    lineTo(tipX - 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
                 } else {
-                    moveTo(tipX - 6f * density, tipY + 2f * density)
-                    lineTo(tipX + 4f * density, tipY - 5f * density)
-                    lineTo(tipX + 3f * density, tipY + 7f * density)
+                    moveTo(tipX - 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
+                    lineTo(tipX + 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
+                    lineTo(tipX + 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
                 }
                 close()
             }
             canvas.drawPath(arrow, dotPaint)
+
+            // Twinkling sparkle specks
+            val spark1Alpha = 0.40f + 0.55f * abs(sin(arrowPhase * 2f * PI).toFloat())
+            dotPaint.alpha = (spark1Alpha * 255).toInt()
+            canvas.drawCircle(
+                cx + mirror * orbitR * 0.35f,
+                cy - orbitR * 1.15f + riseShiftY * 0.8f,
+                1.15f * density * s * (0.85f + 0.35f * spark1Alpha),
+                dotPaint
+            )
+            val spark2Alpha = 0.35f + 0.55f * abs(cos(arrowPhase * 2f * PI).toFloat())
+            dotPaint.alpha = (spark2Alpha * 255).toInt()
+            canvas.drawCircle(
+                cx + mirror * orbitR * 0.78f,
+                cy - orbitR * 0.92f + riseShiftY * 0.5f,
+                1.0f * density * s * (0.85f + 0.35f * spark2Alpha),
+                dotPaint
+            )
         }
 
-        // Draw Pure Syrion Logo when idle, or Spinning Vinyl Disc when a song is loaded
+        // Draw Pure Syrion Logo when idle, or Rocking & Spinning Vinyl Disc when a song is loaded
         if (hasTrack) {
+            val rockDeg = sin(rockPhase * 2f * PI).toFloat() * 10f
+            val floatY = sin(rockPhase * 2f * PI + 0.7).toFloat() * 1.6f * density * s
+            val discRot = if (isPlaying) rotationAngle + rockDeg * 0.55f else rockDeg * 0.72f
+            val discScale = if (isPlaying) 1f + (1f - abs(rockDeg) / 10f) * 0.025f else 0.97f
+
             canvas.save()
-            if (isPlaying) {
-                canvas.rotate(rotationAngle, cx, cy)
-            }
+            canvas.translate(0f, floatY)
+            canvas.scale(discScale, discScale, cx, cy)
+            canvas.rotate(discRot, cx, cy)
             canvas.drawCircle(cx, cy, r, bgPaint)
 
             val sourceBmp = albumArt ?: bunnyFallbackBitmap
@@ -937,26 +1047,32 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             canvas.drawBitmap(circular, cx - r, cy - r, bitmapPaint)
 
             canvas.drawCircle(cx, cy, r * 0.88f, groovePaint)
-            canvas.drawCircle(cx, cy, 4.5f * density, bgPaint)
-            borderPaint.strokeWidth = 1.4f * density
-            canvas.drawCircle(cx, cy, 4.5f * density, borderPaint)
+            canvas.drawCircle(cx, cy, 4.5f * density * s, bgPaint)
+            borderPaint.strokeWidth = 1.4f * density * s
+            canvas.drawCircle(cx, cy, 4.5f * density * s, borderPaint)
             canvas.restore()
 
-            borderPaint.strokeWidth = 2.2f * density
+            canvas.save()
+            canvas.translate(0f, floatY)
+            canvas.scale(discScale, discScale, cx, cy)
+            borderPaint.strokeWidth = 2.2f * density * s
             canvas.drawCircle(cx, cy, r, borderPaint)
+            canvas.restore()
         } else {
-            val logoSize = 56f * density
+            val logoSize = 56f * density * s
             val scale = minOf(
                 logoSize / bunnyFallbackBitmap.width.coerceAtLeast(1),
                 logoSize / bunnyFallbackBitmap.height.coerceAtLeast(1)
             )
             val drawW = bunnyFallbackBitmap.width * scale
             val drawH = bunnyFallbackBitmap.height * scale
+            val logoCx = width / 2f
+            val logoCy = height / 2f
             val dst = RectF(
-                cx - drawW / 2f,
-                cy - drawH / 2f,
-                cx + drawW / 2f,
-                cy + drawH / 2f
+                logoCx - drawW / 2f,
+                logoCy - drawH / 2f,
+                logoCx + drawW / 2f,
+                logoCy + drawH / 2f
             )
             canvas.drawBitmap(bunnyFallbackBitmap, null, dst, bitmapPaint)
         }
@@ -1133,11 +1249,6 @@ private class MonochromeSiteGlyphView(
         val g = r * 0.56f
         val id = site.id.lowercase()
         when {
-            id == "__close__" -> {
-                val d = g * 0.56f
-                canvas.drawLine(cx - d, cy - d, cx + d, cy + d, strokePaint)
-                canvas.drawLine(cx + d, cy - d, cx - d, cy + d, strokePaint)
-            }
             id.contains("youtube") -> {
                 val rect = RectF(cx - g * 0.92f, cy - g * 0.65f, cx + g * 0.92f, cy + g * 0.65f)
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, strokePaint)

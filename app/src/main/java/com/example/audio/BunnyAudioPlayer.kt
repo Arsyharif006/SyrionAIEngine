@@ -43,7 +43,7 @@ private const val TAG = "BunnyAudioPlayer"
 private const val DESKTOP_WEB_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 private const val IOS_YT_UA =
-    "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)"
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 private const val ANDROID_VR_YT_UA =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
@@ -76,7 +76,14 @@ class BunnyAudioPlayer(private val context: Context) {
     private var tickerJob: Job? = null
     private var prepareTimeoutJob: Job? = null
 
-    private val recoveryAttemptedIds = mutableSetOf<String>()
+    private val recoveryAttemptCounts = mutableMapOf<String, Int>()
+
+    private fun canAttemptRecovery(trackId: String): Boolean {
+        val used = recoveryAttemptCounts[trackId] ?: 0
+        if (used >= 2) return false
+        recoveryAttemptCounts[trackId] = used + 1
+        return true
+    }
 
     var onSourcePlaybackFailed: ((MusicTrack) -> Unit)? = null
     var onRequestPlayTrack: ((MusicTrack, List<MusicTrack>) -> Unit)? = null
@@ -99,7 +106,11 @@ class BunnyAudioPlayer(private val context: Context) {
                     else -> DESKTOP_WEB_UA
                 }
                 val builder = orig.newBuilder().header("User-Agent", ua)
-                if (url.contains("bilivideo.", true) || url.contains("akamaized.net", true)) {
+                if (url.contains("bilivideo.", true) ||
+                    url.contains("akamaized.net", true) ||
+                    url.contains("acgvideo.", true) ||
+                    url.contains("hdslb.com", true)
+                ) {
                     builder.header("Referer", "https://www.bilibili.com/")
                 }
                 chain.proceed(builder.build())
@@ -190,7 +201,7 @@ class BunnyAudioPlayer(private val context: Context) {
                 val track = _state.value.currentTrack ?: return
                 Log.w(TAG, "ExoPlayer error (${error.errorCodeName}) for ${track.title}: ${error.message}")
                 val callback = onSourcePlaybackFailed
-                if (callback != null && recoveryAttemptedIds.add(track.id)) {
+                if (callback != null && canAttemptRecovery(track.id)) {
                     _state.value = _state.value.copy(
                         isPlaying = false,
                         isBuffering = true,
@@ -216,7 +227,7 @@ class BunnyAudioPlayer(private val context: Context) {
         queue: List<MusicTrack>,
         awaitExternalResolve: Boolean = false
     ) {
-        recoveryAttemptedIds.remove(track.id)
+        recoveryAttemptCounts.remove(track.id)
         _state.value = _state.value.copy(
             currentTrack = track,
             queue = queue,
@@ -275,7 +286,7 @@ class BunnyAudioPlayer(private val context: Context) {
             ) {
                 Log.w(TAG, "ExoPlayer buffering timed out for ${track.title}, triggering recovery")
                 val callback = onSourcePlaybackFailed
-                if (callback != null && recoveryAttemptedIds.add(track.id)) {
+                if (callback != null && canAttemptRecovery(track.id)) {
                     pauseAndClearCurrentMedia()
                     callback(track)
                 } else {
@@ -297,7 +308,7 @@ class BunnyAudioPlayer(private val context: Context) {
         }
         if (source.isBlank()) {
             val callback = onSourcePlaybackFailed
-            if (callback != null && recoveryAttemptedIds.add(track.id)) {
+            if (callback != null && canAttemptRecovery(track.id)) {
                 _state.value = _state.value.copy(
                     isBuffering = true,
                     isPlaying = false,
@@ -328,7 +339,8 @@ class BunnyAudioPlayer(private val context: Context) {
                 .setMediaId(track.id)
 
             if (source.contains(".m3u8", ignoreCase = true) ||
-                source.contains("manifest.googlevideo.com", ignoreCase = true)
+                source.contains("manifest.googlevideo.com", ignoreCase = true) ||
+                source.contains("soundcloud.cloud", ignoreCase = true)
             ) {
                 itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
             }
@@ -342,7 +354,7 @@ class BunnyAudioPlayer(private val context: Context) {
             prepareTimeoutJob?.cancel()
             Log.e(TAG, "Failed to start ExoPlayer", e)
             val callback = onSourcePlaybackFailed
-            if (callback != null && recoveryAttemptedIds.add(track.id)) {
+            if (callback != null && canAttemptRecovery(track.id)) {
                 callback(track)
             } else {
                 _state.value = _state.value.copy(
@@ -450,6 +462,17 @@ class BunnyAudioPlayer(private val context: Context) {
                 startTicker()
             }
         }
+    }
+
+    fun stopPlayback() {
+        pauseAndClearCurrentMedia()
+        recoveryAttemptCounts.clear()
+        val prev = _state.value
+        _state.value = AudioPlaybackState(
+            shuffleEnabled = prev.shuffleEnabled,
+            repeatOneEnabled = prev.repeatOneEnabled,
+            dsp = prev.dsp
+        )
     }
 
     fun seekTo(positionMs: Long) {

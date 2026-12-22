@@ -4,8 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.util.Log
+import android.webkit.CookieManager
 import com.example.model.LrcSearchCandidate
 import com.example.model.LyricLine
 import com.example.model.MusicPlaylist
@@ -32,6 +35,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -70,9 +75,11 @@ private const val SOUNDCLOUD_HOME_URL = "https://soundcloud.com"
 private const val DESKTOP_WEB_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 private const val IOS_YT_UA =
-    "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)"
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 private const val ANDROID_VR_YT_UA =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+private const val ANDROID_YT_UA =
+    "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
 private const val ANDROID_MUSIC_YT_UA =
     "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip"
 private const val YT_VISITOR_ID_URL =
@@ -384,20 +391,50 @@ class OnlineMusicRepository(private val context: Context) {
         }
     }
 
-    suspend fun resolvePlayableTrack(track: MusicTrack): MusicTrack = withContext(Dispatchers.IO) {
-        var resolved = track
+    suspend fun resolvePlayableTrack(
+        track: MusicTrack,
+        forceRefresh: Boolean = false,
+        excludeUrls: Set<String> = emptySet()
+    ): MusicTrack = withContext(Dispatchers.IO) {
+        var resolved = if (forceRefresh) track.copy(streamUrl = "") else track
         val needsResolve = resolved.localPath == null &&
-            (resolved.streamUrl.isBlank() || isShortPreviewUrl(resolved.streamUrl) || isExpiredStreamUrl(resolved.streamUrl))
+            (forceRefresh || resolved.streamUrl.isBlank() || isShortPreviewUrl(resolved.streamUrl) ||
+                isExpiredStreamUrl(resolved.streamUrl) || resolved.streamUrl in excludeUrls)
 
         if (needsResolve) {
-            val tier1 = raceNonNullTracks(
-                5_500L,
+            val matchedTrack = raceNonNullTracks(
+                11_500L,
+                {
+                    if (resolved.id.startsWith("ytm_")) {
+                        val vid = resolved.id.removePrefix("ytm_")
+                        resolveYoutubeAudioStream(vid)?.takeIf { it !in excludeUrls }?.let { stream ->
+                            resolved.copy(streamUrl = stream, audioSpec = "YouTube Music · Full Audio")
+                        }
+                    } else {
+                        searchYoutubeMusicFull(resolved.title, resolved.artist, resolved.durationMs, limit = 2)
+                            .firstOrNull { it.streamUrl !in excludeUrls }
+                    }
+                },
+                {
+                    findJioSaavnCandidates(resolved.title, resolved.artist, resolved.durationMs, limit = 3)
+                        .firstNotNullOfOrNull { cand ->
+                            val working = MusicStreamProviders.jioSaavnFallbackUrls(cand.streamUrl)
+                                .firstOrNull { url ->
+                                    url !in excludeUrls && MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, url)
+                                }
+                            working?.let { cand.copy(streamUrl = it) }
+                        }
+                },
+                {
+                    findBilibiliFullMatch(resolved.title, resolved.artist, resolved.durationMs)
+                        ?.takeIf { it.streamUrl !in excludeUrls }
+                },
                 {
                     if (resolved.id.startsWith("td_")) {
                         MusicStreamProviders.resolveTidalStreamUrl(
                             ultraFastClient,
                             resolved.id.removePrefix("td_")
-                        )?.let { stream ->
+                        )?.takeIf { it !in excludeUrls }?.let { stream ->
                             resolved.copy(streamUrl = stream, audioSpec = "Tidal Hi-Fi · AAC/FLAC")
                         }
                     } else {
@@ -406,38 +443,33 @@ class OnlineMusicRepository(private val context: Context) {
                             resolved.title,
                             resolved.artist,
                             resolved.durationMs
-                        )
+                        )?.takeIf { it.streamUrl !in excludeUrls }
                     }
                 },
                 {
-                    findJioSaavnBestMatch(resolved.title, resolved.artist, resolved.durationMs)
+                    findSoundCloudFullMatch(resolved.title, resolved.artist, resolved.durationMs)
+                        ?.takeIf { it.streamUrl !in excludeUrls }
                 },
                 {
-                    if (resolved.id.startsWith("ytm_")) {
-                        val vid = resolved.id.removePrefix("ytm_")
-                        resolveYoutubeAudioStream(vid)?.let { stream ->
-                            resolved.copy(streamUrl = stream, audioSpec = "YouTube Music · Full Audio")
-                        }
-                    } else {
-                        searchYoutubeMusicFull(resolved.title, resolved.artist, resolved.durationMs, limit = 2).firstOrNull()
-                    }
+                    MusicStreamProviders.findAudiusBestMatch(
+                        ultraFastClient,
+                        resolved.title,
+                        resolved.artist,
+                        resolved.durationMs
+                    )?.takeIf { it.streamUrl !in excludeUrls }
                 }
-            )
-            val matchedTrack = tier1 ?: raceNonNullTracks(
-                5_000L,
-                { MusicStreamProviders.findAudiusBestMatch(ultraFastClient, resolved.title, resolved.artist, resolved.durationMs) },
-                { findSoundCloudFullMatch(resolved.title, resolved.artist, resolved.durationMs) },
-                { findBilibiliFullMatch(resolved.title, resolved.artist, resolved.durationMs) }
             )
 
             if (matchedTrack != null && matchedTrack.streamUrl.isNotBlank() && !isShortPreviewUrl(matchedTrack.streamUrl)) {
                 val unwrapped = unwrapDirectPlayableUrl(matchedTrack.streamUrl) ?: matchedTrack.streamUrl
-                resolved = resolved.copy(
-                    artworkUrl = resolved.artworkUrl.ifBlank { matchedTrack.artworkUrl },
-                    streamUrl = unwrapped,
-                    durationMs = if (resolved.durationMs <= 0L) matchedTrack.durationMs else resolved.durationMs,
-                    audioSpec = matchedTrack.audioSpec.ifBlank { resolved.audioSpec }
-                )
+                if (unwrapped !in excludeUrls) {
+                    resolved = resolved.copy(
+                        artworkUrl = resolved.artworkUrl.ifBlank { matchedTrack.artworkUrl },
+                        streamUrl = unwrapped,
+                        durationMs = if (resolved.durationMs <= 0L) matchedTrack.durationMs else resolved.durationMs,
+                        audioSpec = matchedTrack.audioSpec.ifBlank { resolved.audioSpec }
+                    )
+                }
             }
         } else if (resolved.streamUrl.isNotBlank() && !resolved.streamUrl.startsWith("http", ignoreCase = true)) {
             unwrapDirectPlayableUrl(resolved.streamUrl)?.let { direct ->
@@ -640,17 +672,26 @@ class OnlineMusicRepository(private val context: Context) {
                     userAgent = IOS_YT_UA
                 )
             }
-            val referer = if (url.contains("bilivideo.", true) || url.contains("akamaized.net", true)) {
-                BILIBILI_ORIGIN
+            val referer = if (isBilibiliCdnUrl(url)) BILIBILI_ORIGIN else null
+            val urlsToTry = if (url.contains("saavncdn.com", ignoreCase = true)) {
+                MusicStreamProviders.jioSaavnFallbackUrls(url)
             } else {
-                null
+                listOf(url)
             }
-            downloadSingleHttpToCache(url, target, requireFullLength, referer = referer)
+            urlsToTry.any { candidateUrl ->
+                downloadSingleHttpToCache(candidateUrl, target, requireFullLength, referer = referer)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Stream cache download failed for $url", e)
             false
         }
     }
+
+    private fun isBilibiliCdnUrl(url: String): Boolean =
+        url.contains("bilivideo.", ignoreCase = true) ||
+            url.contains("akamaized.net", ignoreCase = true) ||
+            url.contains("acgvideo.", ignoreCase = true) ||
+            url.contains("hdslb.com", ignoreCase = true)
 
     private fun downloadSingleHttpToCache(
         url: String,
@@ -967,11 +1008,10 @@ class OnlineMusicRepository(private val context: Context) {
     }
 
     /**
-     * Unified official-song + lyric search:
-     * - When [lyricsOnly] is true, searches song lyrics directly via LRCLIB and resolves official tracks with artwork.
-     * - Otherwise queries Spotify Pathfinder, YouTube Music Official Songs, JioSaavn 320kbps Official Catalog,
-     *   AND LRCLIB lyric matches in parallel when the query looks like a lyric snippet (>= 3 words) or catalog hits are sparse.
-     * Zero 30-second previews are ever returned.
+     * Unified official-song + lyric search (YouTube Music, Spotify, Tidal, LRCLIB, JioSaavn):
+     * - Ranks results deterministically using exact title/artist match, lyric overlap, and multi-catalog consensus
+     *   so the original hit by the primary artist (e.g. Katy Perry - The One That Got Away) always ranks #1.
+     * - Zero 30-second previews are ever returned.
      */
     suspend fun searchOnlineMusic(query: String, lyricsOnly: Boolean = false): List<MusicTrack> =
         withContext(Dispatchers.IO) {
@@ -980,25 +1020,10 @@ class OnlineMusicRepository(private val context: Context) {
             val allowVariants = isLikelyNonOriginalVariant(cleanQuery)
             val wordCount = cleanQuery.split(Regex("""\s+""")).count { it.isNotBlank() }
 
-            if (lyricsOnly) {
-                val lyricHits = searchByLyrics(cleanQuery, limit = 20)
-                if (lyricHits.isNotEmpty()) return@withContext lyricHits
-            }
-
             coroutineScope {
-                val saavnDeferred = async {
-                    kotlinx.coroutines.withTimeoutOrNull(5_500L) {
-                        searchJioSaavnOfficial(cleanQuery, limit = 25)
-                    }.orEmpty()
-                }
-                val tidalDeferred = async {
-                    kotlinx.coroutines.withTimeoutOrNull(5_500L) {
-                        MusicStreamProviders.searchTidalHiFi(fastClient, cleanQuery, limit = 25, allowVariants = allowVariants)
-                    }.orEmpty()
-                }
                 val ytmDeferred = async {
                     kotlinx.coroutines.withTimeoutOrNull(6_000L) {
-                        searchYoutubeMusicOfficialSongs(cleanQuery, limit = 30)
+                        searchYoutubeMusicOfficialSongs(cleanQuery, limit = 25)
                     }.orEmpty()
                 }
                 val spotifyDeferred = async {
@@ -1006,92 +1031,73 @@ class OnlineMusicRepository(private val context: Context) {
                         searchSpotifyPathfinder(cleanQuery, limit = 25)
                     }.orEmpty()
                 }
-                val audiusDeferred = async {
-                    kotlinx.coroutines.withTimeoutOrNull(5_000L) {
-                        MusicStreamProviders.searchAudiusTracks(fastClient, cleanQuery, limit = 25, allowVariants = allowVariants)
-                    }.orEmpty()
-                }
-                val soundCloudDeferred = async {
+                val tidalDeferred = async {
                     kotlinx.coroutines.withTimeoutOrNull(5_500L) {
-                        searchSoundCloudCatalog(cleanQuery, limit = 25, allowVariants = allowVariants)
+                        MusicStreamProviders.searchTidalHiFi(fastClient, cleanQuery, limit = 20, allowVariants = allowVariants)
                     }.orEmpty()
                 }
-                val broadYtmDeferred = async {
-                    if (wordCount <= 2) {
-                        kotlinx.coroutines.withTimeoutOrNull(5_500L) {
-                            searchYoutubeMusicOfficialSongs("$cleanQuery hits", limit = 20)
-                        }.orEmpty()
-                    } else emptyList()
+                val saavnDeferred = async {
+                    kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                        searchJioSaavnOfficial(cleanQuery, limit = 18)
+                    }.orEmpty()
                 }
                 val lyricDeferred = async {
                     if (lyricsOnly || wordCount >= 3) {
+                        kotlinx.coroutines.withTimeoutOrNull(5_200L) {
+                            searchByLyrics(cleanQuery, limit = 16)
+                        }.orEmpty()
+                    } else emptyList()
+                }
+                val ytLyricFallbackDeferred = async {
+                    if (lyricsOnly || wordCount >= 4) {
+                        kotlinx.coroutines.withTimeoutOrNull(5_200L) {
+                            searchYoutubeMusicOfficialSongs("$cleanQuery lyrics", limit = 12)
+                        }.orEmpty()
+                    } else emptyList()
+                }
+                val audiusDeferred = async {
+                    if (!lyricsOnly) {
                         kotlinx.coroutines.withTimeoutOrNull(4_500L) {
-                            searchByLyrics(cleanQuery, limit = 14)
+                            MusicStreamProviders.searchAudiusTracks(fastClient, cleanQuery, limit = 12, allowVariants = allowVariants)
+                        }.orEmpty()
+                    } else emptyList()
+                }
+                val soundCloudDeferred = async {
+                    if (!lyricsOnly) {
+                        kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                            searchSoundCloudCatalog(cleanQuery, limit = 12, allowVariants = allowVariants)
                         }.orEmpty()
                     } else emptyList()
                 }
 
-                val saavnTracks = saavnDeferred.await()
-                val tidalTracks = tidalDeferred.await()
-                val ytmTracks = ytmDeferred.await()
-                val spotifyTracks = spotifyDeferred.await()
-                val audiusTracks = audiusDeferred.await()
-                val soundCloudTracks = soundCloudDeferred.await()
-                val broadYtmTracks = broadYtmDeferred.await()
-                val lyricTracks = lyricDeferred.await()
-
-                val prioritized = if (wordCount >= 4 && lyricTracks.isNotEmpty()) {
-                    lyricTracks + interleaveTrackLists(
-                        saavnTracks,
-                        ytmTracks,
-                        spotifyTracks,
-                        tidalTracks,
-                        audiusTracks,
-                        soundCloudTracks,
-                        broadYtmTracks
-                    )
-                } else {
-                    interleaveTrackLists(
-                        ytmTracks,
-                        spotifyTracks,
-                        tidalTracks,
-                        saavnTracks,
-                        audiusTracks,
-                        soundCloudTracks,
-                        broadYtmTracks
-                    ) + lyricTracks
-                }
-
-                val combined = prioritized
-                    .filter { allowVariants || !isLikelyNonOriginalVariant("${it.title} ${it.artist}") }
-                    .distinctBy { it.id }
-                    .distinctBy { "${it.title.lowercase().trim()}_${it.artist.lowercase().split(",").firstOrNull()?.trim()}" }
-                    .take(80)
-
-                if (combined.isNotEmpty()) return@coroutineScope combined
+                val ranked = rankOnlineSearchResults(
+                    query = cleanQuery,
+                    lyricsOnly = lyricsOnly,
+                    allowVariants = allowVariants,
+                    ytmTracks = ytmDeferred.await(),
+                    spotifyTracks = spotifyDeferred.await(),
+                    tidalTracks = tidalDeferred.await(),
+                    saavnTracks = saavnDeferred.await(),
+                    lyricTracks = lyricDeferred.await(),
+                    ytLyricTracks = ytLyricFallbackDeferred.await(),
+                    audiusTracks = audiusDeferred.await(),
+                    soundCloudTracks = soundCloudDeferred.await()
+                )
+                if (ranked.isNotEmpty()) return@coroutineScope ranked
             }
 
             // Final fallback: direct LRCLIB lyric match
             searchByLyrics(cleanQuery, limit = 20)
         }
 
-    private fun interleaveTrackLists(vararg lists: List<MusicTrack>): List<MusicTrack> {
-        val active = lists.filter { it.isNotEmpty() }
-        if (active.isEmpty()) return emptyList()
-        val maxLen = active.maxOf { it.size }
-        val result = ArrayList<MusicTrack>(active.sumOf { it.size })
-        for (i in 0 until maxLen) {
-            for (list in active) {
-                if (i < list.size) result.add(list[i])
-            }
-        }
-        return result
-    }
-
-    suspend fun searchByLyrics(query: String, limit: Int = 12): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val candidates = searchLyricsCandidates(query)
+    suspend fun searchByLyrics(query: String, limit: Int = 14): List<MusicTrack> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        val allowVariants = isLikelyNonOriginalVariant(cleanQuery)
+        val candidates = searchLyricsCandidates(cleanQuery)
             .filter { it.plainLyrics.isNotBlank() || it.syncedLyricsRaw.isNotBlank() }
-            .distinctBy { "${it.title.lowercase().trim()}_${it.artist.lowercase().trim()}" }
+            .filter { allowVariants || !isLikelyNonOriginalVariant("${it.title} ${it.artist} ${it.album}") }
+            .sortedByDescending { scoreLrcCandidate(it, cleanQuery) }
+            .distinctBy { "${normalizeKeyText(it.title)}_${normalizeArtistKey(it.artist)}" }
             .take(limit)
 
         if (candidates.isEmpty()) return@withContext emptyList()
@@ -1100,17 +1106,24 @@ class OnlineMusicRepository(private val context: Context) {
             candidates.mapIndexed { idx, cand ->
                 async {
                     val q = "${cand.title} ${cand.artist}".trim()
-                    // Fetch artwork & official metadata for top hits in parallel
-                    val officialMeta = if (idx < 8) {
-                        searchJioSaavnOfficial(q, limit = 1).firstOrNull()
-                            ?: searchSpotifyPathfinder(q, limit = 1).firstOrNull()
-                            ?: searchYoutubeMusicOfficialSongs(q, limit = 1).firstOrNull()
+                    val expectedDurMs = cand.durationSec * 1000L
+                    // Resolve artwork & stream ID from YTM/Spotify first; ONLY accept meta if title + artist actually match!
+                    val officialMeta = if (idx < 10) {
+                        val pool = (
+                            searchYoutubeMusicOfficialSongs(q, limit = 3) +
+                                searchSpotifyPathfinder(q, limit = 3) +
+                                searchJioSaavnOfficial(q, limit = 2)
+                            )
+                        pool.filter { meta ->
+                            val s = scoreTrackMatch(meta, cand.title, cand.artist, expectedDurMs)
+                            s >= 18 && (allowVariants || !isLikelyNonOriginalVariant("${meta.title} ${meta.artist} ${meta.album}"))
+                        }.maxByOrNull { scoreTrackMatch(it, cand.title, cand.artist, expectedDurMs) }
                     } else null
 
                     val snippet = extractMatchingLyricSnippet(
                         plainLyrics = cand.plainLyrics,
                         syncedRaw = cand.syncedLyricsRaw,
-                        query = query
+                        query = cleanQuery
                     )
                     val parsedSynced = parseLrc(cand.syncedLyricsRaw)
                     MusicTrack(
@@ -1196,12 +1209,21 @@ class OnlineMusicRepository(private val context: Context) {
                 }.orEmpty()
             }
 
-            val combined = interleaveTrackLists(
+            val chartBuckets = listOf(
                 chartsDeferred.await(),
                 ytmDeferred.await(),
                 tidalDeferred.await(),
                 saavnDeferred.await()
             )
+            val interleavedCharts = buildList {
+                val maxBucket = chartBuckets.maxOfOrNull { it.size } ?: 0
+                for (i in 0 until maxBucket) {
+                    chartBuckets.forEach { bucket ->
+                        bucket.getOrNull(i)?.let { add(it) }
+                    }
+                }
+            }
+            val combined = interleavedCharts
                 .filter { !isLikelyNonOriginalVariant("${it.title} ${it.artist}") }
                 .distinctBy { it.id }
                 .distinctBy { "${it.title.lowercase().trim()}_${it.artist.lowercase().split(",").firstOrNull()?.trim()}" }
@@ -1221,7 +1243,7 @@ class OnlineMusicRepository(private val context: Context) {
         val encoded = URLEncoder.encode(query, "UTF-8")
         try {
             val req = Request.Builder()
-                .url("https://saavn.dev/api/search/songs?query=$encoded&limit=$limit")
+                .url("https://saavn.sumit.co/api/search/songs?query=$encoded&limit=$limit")
                 .header("User-Agent", DESKTOP_WEB_UA)
                 .header("Accept", "application/json")
                 .build()
@@ -1247,16 +1269,16 @@ class OnlineMusicRepository(private val context: Context) {
         limit: Int
     ): List<MusicTrack> {
         val firstArtist = artist.split(",").firstOrNull()?.trim().orEmpty()
-        val normTitle = title.lowercase().replace(Regex("""\(.*?\)"""), "").trim()
-        val normArtist = firstArtist.lowercase()
-        val raw = searchJioSaavnOfficial("$title $firstArtist".trim(), limit = 8)
+        val normTitle = normalizeKeyText(title)
+        val normArtist = normalizeArtistKey(firstArtist)
+        val raw = searchJioSaavnOfficial("$title $firstArtist".trim(), limit = 10)
 
         return raw
             .filter { cand ->
                 if (cand.streamUrl.isBlank()) return@filter false
                 if (cand.durationMs < 70_000L) return@filter false
-                val ct = cand.title.lowercase()
-                val ca = cand.artist.lowercase()
+                val ct = normalizeKeyText(cand.title)
+                val ca = normalizeArtistKey(cand.artist)
                 val titleMatches = normTitle.isBlank() || ct.contains(normTitle) || normTitle.contains(ct)
                 val artistMatches = normArtist.isBlank() || ca.contains(normArtist) || normArtist.contains(ca)
                 titleMatches && artistMatches
@@ -1596,6 +1618,7 @@ class OnlineMusicRepository(private val context: Context) {
         val allowVariants = isLikelyNonOriginalVariant(query)
         val catalog = searchYoutubeMusicOfficialSongs(query, limit + 4)
             .filter { allowVariants || !isLikelyNonOriginalVariant("${it.title} ${it.artist}") }
+            .filter { scoreTrackMatch(it, title, firstArtist, expectedDurationMs) >= 12 }
             .sortedByDescending { candidate ->
                 scoreTrackMatch(candidate, title, firstArtist, expectedDurationMs)
             }
@@ -1618,16 +1641,19 @@ class OnlineMusicRepository(private val context: Context) {
         expectedDurationMs: Long = 0L
     ): Int {
         var score = 0
-        val ct = candidate.title.lowercase()
-        val ca = candidate.artist.lowercase()
-        val tt = targetTitle.lowercase().trim()
-        val ta = targetArtist.lowercase().trim()
-        if (tt.isNotBlank() && ct == tt) score += 12
-        else if (tt.isNotBlank() && (ct.contains(tt) || tt.contains(ct))) score += 6
+        val ct = normalizeKeyText(candidate.title)
+        val ca = normalizeArtistKey(candidate.artist)
+        val tt = normalizeKeyText(targetTitle)
+        val ta = normalizeArtistKey(targetArtist)
+        if (tt.isNotBlank() && ct == tt) score += 16
+        else if (tt.isNotBlank() && (ct.contains(tt) || tt.contains(ct))) score += 8
+        else return -20
+
         if (ta.isNotBlank()) {
-            val firstArtist = ta.split(",").firstOrNull()?.trim().orEmpty()
-            if (firstArtist.isNotBlank() && (ca.contains(firstArtist) || firstArtist.contains(ca))) {
-                score += 12
+            if (ca == ta || ca.contains(ta) || ta.contains(ca)) {
+                score += 14
+            } else {
+                score -= 10
             }
         }
         if (expectedDurationMs > 30_000L && candidate.durationMs > 30_000L) {
@@ -1635,7 +1661,7 @@ class OnlineMusicRepository(private val context: Context) {
             when {
                 diffSec <= 8L -> score += 12
                 diffSec <= 20L -> score += 5
-                diffSec > 45L -> score -= 12
+                diffSec > 45L -> score -= 14
             }
         }
         return score
@@ -1720,6 +1746,52 @@ class OnlineMusicRepository(private val context: Context) {
         return null
     }
 
+    private fun hasWebViewCookieStore(): Boolean {
+        return runCatching {
+            val dataDir = context.applicationInfo?.dataDir ?: return@runCatching false
+            File(dataDir, "app_webview/Default/Cookies").exists() ||
+                File(dataDir, "app_webview/Cookies").exists()
+        }.getOrDefault(false)
+    }
+
+    private fun readCookieSyncOnMain(block: (CookieManager) -> String): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching { block(CookieManager.getInstance()) }.getOrDefault("")
+        }
+        var result = ""
+        val latch = CountDownLatch(1)
+        val posted = runCatching {
+            Handler(Looper.getMainLooper()).post {
+                result = runCatching { block(CookieManager.getInstance()) }.getOrDefault("")
+                latch.countDown()
+            }
+        }.getOrDefault(false)
+        if (posted) {
+            runCatching { latch.await(600L, TimeUnit.MILLISECONDS) }
+        }
+        return result
+    }
+
+    private fun getYoutubeCookieAndAuth(): Pair<String, String> {
+        if (!hasWebViewCookieStore()) return "" to ""
+        val cookie = readCookieSyncOnMain { cm ->
+            val ytCookie = cm.getCookie("https://www.youtube.com").orEmpty()
+            val ytmCookie = cm.getCookie("https://music.youtube.com").orEmpty()
+            ytCookie.ifBlank { ytmCookie }
+        }
+        if (cookie.isBlank()) return "" to ""
+
+        val sapisid = Regex("""(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID)=([^;]+)""")
+            .find(cookie)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (sapisid.isBlank()) return cookie to ""
+
+        val ts = System.currentTimeMillis() / 1000L
+        val digest = MessageDigest.getInstance("SHA-1")
+            .digest("$ts $sapisid https://www.youtube.com".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return cookie to "SAPISIDHASH ${ts}_${digest}"
+    }
+
     private fun fetchYoutubeInnerTubeAudio(
         videoId: String,
         spec: InnerTubeClientSpec,
@@ -1753,6 +1825,7 @@ class OnlineMusicRepository(private val context: Context) {
                 put("context", contextObj)
             }.toString()
 
+            val (ytCookie, authHeader) = getYoutubeCookieAndAuth()
             val reqBuilder = Request.Builder()
                 .url(YT_PLAYER_URL)
                 .post(payload.toRequestBody("application/json".toMediaType()))
@@ -1763,22 +1836,42 @@ class OnlineMusicRepository(private val context: Context) {
             if (visitorData.isNotBlank()) {
                 reqBuilder.header("X-Goog-Visitor-Id", visitorData)
             }
+            if (ytCookie.isNotBlank()) {
+                reqBuilder.header("Cookie", ytCookie)
+            }
+            if (authHeader.isNotBlank()) {
+                reqBuilder.header("Authorization", authHeader)
+                reqBuilder.header("X-Origin", "https://www.youtube.com")
+                reqBuilder.header("Origin", "https://www.youtube.com")
+            }
             ultraFastClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val root = JSONObject(resp.body?.string().orEmpty())
-                pickBestAudioFromStreamingData(root.optJSONObject("streamingData"))
+                val status = root.optJSONObject("playabilityStatus")?.optString("status", "").orEmpty()
+                if (status != "OK" && status.isNotBlank()) return@use null
+                val candidateUrl = pickBestAudioFromStreamingData(root.optJSONObject("streamingData"))
+                    ?: return@use null
+                val playerUa = when {
+                    candidateUrl.contains("manifest.googlevideo.com", ignoreCase = true) -> IOS_YT_UA
+                    candidateUrl.contains("googlevideo.com", ignoreCase = true) -> ANDROID_VR_YT_UA
+                    else -> DESKTOP_WEB_UA
+                }
+                candidateUrl.takeIf {
+                    MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = playerUa)
+                }
             }
         }.getOrNull()
     }
 
     private fun scrapeYoutubeWatchPageAudio(videoId: String): String? {
         return runCatching {
-            val req = Request.Builder()
+            val (ytCookie, _) = getYoutubeCookieAndAuth()
+            val reqBuilder = Request.Builder()
                 .url("https://m.youtube.com/watch?v=$videoId")
                 .header("User-Agent", DESKTOP_WEB_UA)
                 .header("Accept-Language", "en-US,en;q=0.9")
-                .build()
-            ultraFastClient.newCall(req).execute().use { resp ->
+            if (ytCookie.isNotBlank()) reqBuilder.header("Cookie", ytCookie)
+            ultraFastClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val html = resp.body?.string().orEmpty()
                 val marker = "ytInitialPlayerResponse = "
@@ -1811,13 +1904,16 @@ class OnlineMusicRepository(private val context: Context) {
                 }
                 if (jsonEnd <= jsonStart) return@use null
                 val playerJson = JSONObject(html.substring(jsonStart, jsonEnd))
-                pickBestAudioFromStreamingData(playerJson.optJSONObject("streamingData"))
+                val url = pickBestAudioFromStreamingData(playerJson.optJSONObject("streamingData"))
+                    ?: return@use null
+                val playerUa = if (url.contains("manifest.googlevideo.com", true)) IOS_YT_UA else ANDROID_VR_YT_UA
+                url.takeIf { MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = playerUa) }
             }
         }.getOrNull()
     }
 
     private suspend fun resolveYoutubeAudioStream(videoId: String): String? {
-        val visitorData = ensureYoutubeVisitorData()
+        val visitorData = cachedYoutubeVisitorData
         val vrSpec = InnerTubeClientSpec(
             name = "ANDROID_VR",
             version = "1.65.10",
@@ -1829,15 +1925,26 @@ class OnlineMusicRepository(private val context: Context) {
             osName = "Android",
             osVersion = "12L"
         )
+        val androidSpec = InnerTubeClientSpec(
+            name = "ANDROID",
+            version = "20.10.38",
+            numericId = "3",
+            userAgent = ANDROID_YT_UA,
+            androidSdk = 34,
+            deviceMake = "Google",
+            deviceModel = "Pixel 8",
+            osName = "Android",
+            osVersion = "14"
+        )
         val iosSpec = InnerTubeClientSpec(
             name = "IOS",
-            version = "20.03.02",
+            version = "20.10.4",
             numericId = "5",
             userAgent = IOS_YT_UA,
             deviceMake = "Apple",
             deviceModel = "iPhone16,2",
             osName = "iPhone",
-            osVersion = "18.2.1.22C161"
+            osVersion = "18.3.2.22D82"
         )
         val ytmSpec = InnerTubeClientSpec(
             name = "ANDROID_MUSIC",
@@ -1852,9 +1959,10 @@ class OnlineMusicRepository(private val context: Context) {
         )
 
         val directWinner = MusicStreamProviders.raceNonNullString(
-            4_800L,
+            4_500L,
             listOf(
-                { fetchYoutubeInnerTubeAudio(videoId, vrSpec, visitorData) },
+                { fetchYoutubeInnerTubeAudio(videoId, vrSpec, visitorData.ifBlank { ensureYoutubeVisitorData() }) },
+                { fetchYoutubeInnerTubeAudio(videoId, androidSpec, visitorData) },
                 { fetchYoutubeInnerTubeAudio(videoId, ytmSpec, visitorData) },
                 { fetchYoutubeInnerTubeAudio(videoId, iosSpec, visitorData) },
                 { scrapeYoutubeWatchPageAudio(videoId) }
@@ -1862,25 +1970,21 @@ class OnlineMusicRepository(private val context: Context) {
         )
         if (!directWinner.isNullOrBlank()) return directWinner
 
-        // Fast parallel fallback across pre-seeded Piped / Invidious mirrors without blocking on registry discovery
-        val invHosts = cachedInvidiousHosts.ifEmpty {
-            listOf("https://inv.nadeko.net", "https://invidious.nerdvpn.de")
-        }.take(2)
-        val pipedHosts = cachedPipedHosts.ifEmpty {
-            listOf("https://pipedapi.kavin.rocks", "https://pipedapi.adminforge.de")
-        }.take(2)
+        val invHosts = getHealthyInvidiousHosts().take(3)
+        val pipedHosts = getHealthyPipedHosts().take(2)
 
         val mirrorProducers = invHosts.map { host ->
             suspend {
                 runCatching {
                     val req = Request.Builder()
                         .url("$host/api/v1/videos/$videoId")
-                        .header("User-Agent", LRCLIB_UA)
+                        .header("User-Agent", DESKTOP_WEB_UA)
                         .build()
                     ultraFastClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use null
-                        val adaptive = JSONObject(resp.body?.string().orEmpty()).optJSONArray("adaptiveFormats")
-                            ?: return@use null
+                        val body = resp.body?.string().orEmpty()
+                        if (!body.trimStart().startsWith("{")) return@use null
+                        val adaptive = JSONObject(body).optJSONArray("adaptiveFormats") ?: return@use null
                         val best = (0 until adaptive.length())
                             .mapNotNull { adaptive.optJSONObject(it) }
                             .filter { it.optString("type", "").startsWith("audio/") && it.optString("url", "").startsWith("http") }
@@ -1889,7 +1993,8 @@ class OnlineMusicRepository(private val context: Context) {
                                 val mime = it.optString("type", "")
                                 br + if (mime.contains("mp4", true)) 100_000L else 0L
                             }
-                        best?.optString("url", "")?.takeIf { it.isNotBlank() }
+                        val u = best?.optString("url", "")?.takeIf { it.isNotBlank() } ?: return@use null
+                        u.takeIf { MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = DESKTOP_WEB_UA) }
                     }
                 }.getOrNull()
             }
@@ -1898,12 +2003,13 @@ class OnlineMusicRepository(private val context: Context) {
                 runCatching {
                     val req = Request.Builder()
                         .url("$host/streams/$videoId")
-                        .header("User-Agent", LRCLIB_UA)
+                        .header("User-Agent", DESKTOP_WEB_UA)
                         .build()
                     ultraFastClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use null
-                        val audioStreams = JSONObject(resp.body?.string().orEmpty()).optJSONArray("audioStreams")
-                            ?: return@use null
+                        val body = resp.body?.string().orEmpty()
+                        if (!body.trimStart().startsWith("{")) return@use null
+                        val audioStreams = JSONObject(body).optJSONArray("audioStreams") ?: return@use null
                         val best = (0 until audioStreams.length())
                             .mapNotNull { audioStreams.optJSONObject(it) }
                             .filter { it.optString("url", "").startsWith("http") }
@@ -1912,7 +2018,8 @@ class OnlineMusicRepository(private val context: Context) {
                                 val mime = it.optString("mimeType", "")
                                 br + if (mime.contains("mp4", true) || mime.contains("m4a", true)) 100_000L else 0L
                             }
-                        best?.optString("url", "")?.takeIf { it.isNotBlank() }
+                        val u = best?.optString("url", "")?.takeIf { it.isNotBlank() } ?: return@use null
+                        u.takeIf { MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = DESKTOP_WEB_UA) }
                     }
                 }.getOrNull()
             }
@@ -1954,7 +2061,26 @@ class OnlineMusicRepository(private val context: Context) {
         title: String,
         artist: String,
         expectedDurationMs: Long
-    ): MusicTrack? = findBilibiliCandidates(title, artist, expectedDurationMs, limit = 1).firstOrNull()
+    ): MusicTrack? {
+        val candidates = findBilibiliCandidates(title, artist, expectedDurationMs, limit = 3)
+        for (cand in candidates) {
+            val bvid = cand.streamUrl.removePrefix("bili_full://").substringBefore("?")
+            val directUrls = resolveBilibiliPlayableUrls(bvid)
+            for (u in directUrls) {
+                if (MusicStreamProviders.verifyPlayableStreamUrl(
+                        http = ultraFastClient,
+                        url = u,
+                        userAgent = DESKTOP_WEB_UA,
+                        referer = BILIBILI_ORIGIN,
+                        cookie = cachedBilibiliCookie
+                    )
+                ) {
+                    return cand.copy(streamUrl = u)
+                }
+            }
+        }
+        return null
+    }
 
     private fun findBilibiliCandidates(
         title: String,
@@ -1964,12 +2090,15 @@ class OnlineMusicRepository(private val context: Context) {
     ): List<MusicTrack> {
         val cookie = ensureBilibiliCookie()
         val firstArtist = artist.split(",").firstOrNull()?.trim().orEmpty()
-        val queries = listOf("$title $firstArtist Official", "$title $firstArtist").distinct()
+        val queries = listOfNotNull(
+            "$title $firstArtist".trim().takeIf { it.isNotBlank() },
+            title.trim().takeIf { it.isNotBlank() && firstArtist.isNotBlank() }
+        ).distinct()
         val scored = mutableListOf<MusicTrack>()
         for (q in queries) {
             if (scored.size >= limit) break
             try {
-                val encoded = URLEncoder.encode(q.trim(), "UTF-8")
+                val encoded = URLEncoder.encode(q, "UTF-8")
                 val req = Request.Builder()
                     .url("$BILIBILI_SEARCH_URL$encoded")
                     .header("User-Agent", DESKTOP_WEB_UA)
@@ -1991,7 +2120,7 @@ class OnlineMusicRepository(private val context: Context) {
                 Log.w(TAG, "Bilibili full search failed for $q", e)
             }
         }
-        return scored.distinctBy { it.streamUrl }.take(limit)
+        return scored.distinctBy { it.id }.take(limit)
     }
 
     private fun resolveBilibiliPlayableUrls(bvid: String): List<String> {
@@ -2015,22 +2144,7 @@ class OnlineMusicRepository(private val context: Context) {
         if (cid <= 0L) return emptyList()
 
         val out = mutableListOf<String>()
-        runCatching {
-            val mp4Req = Request.Builder()
-                .url("https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=16&fnval=1&platform=html5&high_quality=1")
-                .header("User-Agent", DESKTOP_WEB_UA)
-                .header("Referer", BILIBILI_ORIGIN)
-                .header("Cookie", cookie)
-                .build()
-            ultraFastClient.newCall(mp4Req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val durl = JSONObject(resp.body?.string().orEmpty())
-                        .optJSONObject("data")?.optJSONArray("durl")
-                    val u = durl?.optJSONObject(0)?.optString("url", "").orEmpty()
-                    if (u.startsWith("http")) out.add(u)
-                }
-            }
-        }
+        // Prioritize lightweight DASH audio-only stream first for instant playback/caching
         runCatching {
             val dashReq = Request.Builder()
                 .url("https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=64&fnval=16")
@@ -2043,12 +2157,32 @@ class OnlineMusicRepository(private val context: Context) {
                     val audios = JSONObject(resp.body?.string().orEmpty())
                         .optJSONObject("data")?.optJSONObject("dash")?.optJSONArray("audio")
                     if (audios != null) {
-                        val best = (0 until audios.length())
+                        val sorted = (0 until audios.length())
                             .mapNotNull { audios.optJSONObject(it) }
-                            .maxByOrNull { it.optLong("bandwidth", 0L) }
-                        val bu = best?.optString("baseUrl", "").orEmpty()
-                            .ifBlank { best?.optString("base_url", "").orEmpty() }
-                        if (bu.startsWith("http")) out.add(bu)
+                            .sortedByDescending { it.optLong("bandwidth", 0L) }
+                        sorted.forEach { aud ->
+                            val bu = aud.optString("baseUrl", "").ifBlank { aud.optString("base_url", "") }
+                            if (bu.startsWith("http")) out.add(bu)
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback to muxed HTML5 MP4 if DASH audio is unavailable
+        if (out.isEmpty()) {
+            runCatching {
+                val mp4Req = Request.Builder()
+                    .url("https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=16&fnval=1&platform=html5&high_quality=1")
+                    .header("User-Agent", DESKTOP_WEB_UA)
+                    .header("Referer", BILIBILI_ORIGIN)
+                    .header("Cookie", cookie)
+                    .build()
+                ultraFastClient.newCall(mp4Req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val durl = JSONObject(resp.body?.string().orEmpty())
+                            .optJSONObject("data")?.optJSONArray("durl")
+                        val u = durl?.optJSONObject(0)?.optString("url", "").orEmpty()
+                        if (u.startsWith("http")) out.add(u)
                     }
                 }
             }
@@ -2091,7 +2225,16 @@ class OnlineMusicRepository(private val context: Context) {
         title: String,
         artist: String,
         expectedDurationMs: Long
-    ): MusicTrack? = findSoundCloudCandidates(title, artist, expectedDurationMs, limit = 1).firstOrNull()
+    ): MusicTrack? {
+        val candidates = findSoundCloudCandidates(title, artist, expectedDurationMs, limit = 3)
+        for (cand in candidates) {
+            val resolved = unwrapDirectPlayableUrl(cand.streamUrl) ?: continue
+            if (MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, resolved, userAgent = DESKTOP_WEB_UA)) {
+                return cand.copy(streamUrl = resolved)
+            }
+        }
+        return null
+    }
 
     private fun findSoundCloudCandidates(
         title: String,
@@ -2151,10 +2294,11 @@ class OnlineMusicRepository(private val context: Context) {
 
     suspend fun searchLyricsCandidates(query: String): List<LrcSearchCandidate> =
         withContext(Dispatchers.IO) {
-            if (query.isBlank()) return@withContext emptyList()
+            val clean = query.trim()
+            if (clean.isBlank()) return@withContext emptyList()
             try {
                 val req = Request.Builder()
-                    .url("$LRCLIB_BASE_URL/search?q=${URLEncoder.encode(query.trim(), "UTF-8")}")
+                    .url("$LRCLIB_BASE_URL/search?q=${URLEncoder.encode(clean, "UTF-8")}")
                     .header("User-Agent", LRCLIB_UA)
                     .build()
                 fastClient.newCall(req).execute().use { resp ->
@@ -2178,10 +2322,10 @@ class OnlineMusicRepository(private val context: Context) {
                             )
                         )
                     }
-                    out.distinctBy { it.id }.sortedByDescending { it.hasSynced }
+                    out.distinctBy { it.id }.sortedByDescending { scoreLrcCandidate(it, clean) }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "LRCLIB search failed for $query", e)
+                Log.w(TAG, "LRCLIB search failed for $clean", e)
                 emptyList()
             }
         }
@@ -2284,11 +2428,165 @@ class OnlineMusicRepository(private val context: Context) {
             return best.take(72)
         }
 
+        private fun normalizeKeyText(raw: String): String =
+            raw.lowercase()
+                .replace(Regex("""\s*[\(\[][^)\]]*?(remaster|deluxe|explicit|version|edit|feat\.?|ft\.?|from\s|audio|official|lyric)[^)\]]*?[\)\]]"""), " ")
+                .replace(Regex("""[^a-z0-9\s]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+
+        private fun normalizeArtistKey(raw: String): String =
+            raw.lowercase()
+                .split(",", "&", "feat.", "ft.", " x ")
+                .firstOrNull()
+                ?.replace(Regex("""[^a-z0-9\s]"""), " ")
+                ?.replace(Regex("""\s+"""), " ")
+                ?.trim()
+                .orEmpty()
+
+        private fun scoreLrcCandidate(cand: LrcSearchCandidate, query: String): Int {
+            val qNorm = normalizeKeyText(query)
+            val tNorm = normalizeKeyText(cand.title)
+            val aNorm = normalizeArtistKey(cand.artist)
+            val qTokens = qNorm.split(" ").filter { it.length >= 2 }
+            val allowVariants = isLikelyNonOriginalVariant(query)
+
+            var score = 0
+            if (qNorm.isNotBlank() && tNorm == qNorm) score += 160
+            else if (qNorm.isNotBlank() && tNorm.startsWith(qNorm)) score += 90
+            else if (qTokens.isNotEmpty() && qTokens.all { tNorm.contains(it) }) score += 65
+
+            if (qNorm.isNotBlank() && aNorm.isNotBlank() && qNorm.contains(aNorm)) score += 65
+
+            val lyricBody = cand.plainLyrics.ifBlank { cand.syncedLyricsRaw }.lowercase()
+            if (qNorm.isNotBlank() && lyricBody.contains(query.lowercase().trim())) {
+                score += 110
+            } else if (qTokens.isNotEmpty()) {
+                val matched = qTokens.count { lyricBody.contains(it) }
+                score += (matched * 60) / qTokens.size
+            }
+
+            if (!allowVariants && isLikelyNonOriginalVariant("${cand.title} ${cand.artist} ${cand.album}")) {
+                score -= 220
+            }
+            if (cand.title.length <= 42 && !cand.title.contains("(")) score += 12
+            if (cand.hasSynced) score += 10
+            if (cand.durationSec in 90L..420L) score += 8
+            return score
+        }
+
+        fun rankOnlineSearchResults(
+            query: String,
+            lyricsOnly: Boolean = false,
+            allowVariants: Boolean = isLikelyNonOriginalVariant(query),
+            ytmTracks: List<MusicTrack> = emptyList(),
+            spotifyTracks: List<MusicTrack> = emptyList(),
+            tidalTracks: List<MusicTrack> = emptyList(),
+            saavnTracks: List<MusicTrack> = emptyList(),
+            lyricTracks: List<MusicTrack> = emptyList(),
+            ytLyricTracks: List<MusicTrack> = emptyList(),
+            audiusTracks: List<MusicTrack> = emptyList(),
+            soundCloudTracks: List<MusicTrack> = emptyList()
+        ): List<MusicTrack> {
+            val qNorm = normalizeKeyText(query)
+            val qRawLower = query.lowercase().trim()
+            val qTokens = qNorm.split(" ").filter { it.length >= 2 }
+
+            data class ScoredEntry(
+                val track: MusicTrack,
+                val canonicalKey: String,
+                val sourceTag: String,
+                val baseScore: Int
+            )
+
+            val entries = mutableListOf<ScoredEntry>()
+
+            fun collectSource(list: List<MusicTrack>, tag: String, authorityBonus: Int, rankDecay: Int) {
+                list.forEachIndexed { idx, track ->
+                    if (!allowVariants && isLikelyNonOriginalVariant("${track.title} ${track.artist} ${track.album}")) {
+                        return@forEachIndexed
+                    }
+                    val tNorm = normalizeKeyText(track.title)
+                    val aNorm = normalizeArtistKey(track.artist)
+                    val cKey = "${tNorm}_${aNorm}".ifBlank { track.id }
+
+                    var score = authorityBonus + (rankDecay - idx * 3).coerceAtLeast(0)
+                    if (qNorm.isNotBlank()) {
+                        when {
+                            tNorm == qNorm -> score += 180
+                            tNorm.startsWith(qNorm) -> score += 115
+                            qTokens.isNotEmpty() && qTokens.all { tNorm.contains(it) } -> score += 85
+                            qTokens.isNotEmpty() -> {
+                                val titleHits = qTokens.count { tNorm.contains(it) }
+                                score += (titleHits * 42) / qTokens.size
+                            }
+                        }
+                        if (aNorm.isNotBlank() && (qNorm.contains(aNorm) || qTokens.any { aNorm.contains(it) && it.length >= 3 })) {
+                            score += 90
+                        }
+                    }
+
+                    val lyricHaystack = buildString {
+                        if (track.matchedLyricSnippet.isNotBlank()) append(track.matchedLyricSnippet).append('\n')
+                        if (track.plainLyrics.isNotBlank()) append(track.plainLyrics)
+                    }.lowercase()
+                    if (lyricHaystack.isNotBlank()) {
+                        if (qRawLower.length >= 4 && lyricHaystack.contains(qRawLower)) {
+                            score += if (lyricsOnly) 170 else 120
+                        } else if (qTokens.isNotEmpty()) {
+                            val hits = qTokens.count { lyricHaystack.contains(it) }
+                            score += (hits * (if (lyricsOnly) 90 else 55)) / qTokens.size
+                        }
+                    }
+
+                    if (!track.title.contains("(") && !track.title.contains(" - ")) score += 14
+                    if (track.artworkUrl.isNotBlank()) score += 6
+                    if (track.syncedLyrics.isNotEmpty()) score += 8
+
+                    entries += ScoredEntry(track, cKey, tag, score)
+                }
+            }
+
+            collectSource(ytmTracks, "ytm", authorityBonus = 52, rankDecay = 32)
+            collectSource(spotifyTracks, "sp", authorityBonus = 50, rankDecay = 28)
+            collectSource(tidalTracks, "td", authorityBonus = 44, rankDecay = 24)
+            collectSource(lyricTracks, "lrc", authorityBonus = if (lyricsOnly) 60 else 40, rankDecay = 24)
+            collectSource(ytLyricTracks, "ytlrc", authorityBonus = if (lyricsOnly) 48 else 26, rankDecay = 18)
+            collectSource(saavnTracks, "sv", authorityBonus = 22, rankDecay = 14)
+            collectSource(audiusTracks, "aud", authorityBonus = 6, rankDecay = 8)
+            collectSource(soundCloudTracks, "sc", authorityBonus = 6, rankDecay = 8)
+
+            if (entries.isEmpty()) return emptyList()
+
+            val grouped = entries.groupBy { it.canonicalKey }
+            return grouped.values.map { group ->
+                val officialSources = group.map { it.sourceTag }.distinct().count { it in setOf("ytm", "sp", "td", "lrc") }
+                val consensusBoost = if (officialSources >= 2) (officialSources - 1) * 95 else 0
+                val best = group.maxBy { it.baseScore }
+                val mergedLyricsTrack = group.firstOrNull { it.track.syncedLyrics.isNotEmpty() || it.track.matchedLyricSnippet.isNotBlank() }?.track
+                val mergedArtwork = group.firstOrNull { it.track.artworkUrl.isNotBlank() }?.track?.artworkUrl.orEmpty()
+                val mergedStream = group.firstOrNull { it.track.streamUrl.startsWith("http") }?.track?.streamUrl.orEmpty()
+                val mergedTrack = best.track.copy(
+                    artworkUrl = best.track.artworkUrl.ifBlank { mergedArtwork },
+                    streamUrl = best.track.streamUrl.ifBlank { mergedStream },
+                    syncedLyrics = if (best.track.syncedLyrics.isNotEmpty()) best.track.syncedLyrics else mergedLyricsTrack?.syncedLyrics.orEmpty(),
+                    plainLyrics = best.track.plainLyrics.ifBlank { mergedLyricsTrack?.plainLyrics.orEmpty() },
+                    matchedLyricSnippet = best.track.matchedLyricSnippet.ifBlank { mergedLyricsTrack?.matchedLyricSnippet.orEmpty() }
+                )
+                (best.baseScore + consensusBoost) to mergedTrack
+            }
+                .sortedByDescending { it.first }
+                .map { it.second }
+                .distinctBy { it.id }
+                .take(80)
+        }
+
         fun isLikelyNonOriginalVariant(text: String): Boolean {
             val lower = text.lowercase()
             return listOf(
                 "karaoke",
                 "8d audio",
+                "8d ",
                 "ringtone",
                 "tribute",
                 "lullaby",
@@ -2299,16 +2597,34 @@ class OnlineMusicRepository(private val context: Context) {
                 "remix",
                 "bootleg",
                 "mashup",
-                "instrumental cover",
+                "instrumental",
                 "piano cover",
+                "piano version",
                 "acoustic cover",
+                "acoustic version",
                 "guitar cover",
                 "violin cover",
                 "ai cover",
                 "cover by",
+                "cover version",
                 "cover)",
+                "(cover",
+                "originally performed",
+                "made famous by",
+                "in the style of",
+                "kidz bop",
+                "glee cast",
+                "the hit crew",
+                "music box",
+                "synthesia",
                 "tutorial",
-                "reaction"
+                "reaction",
+                "unplugged",
+                "parody",
+                "ambient version",
+                "super slowed",
+                "lofi",
+                "lo-fi"
             ).any { lower.contains(it) }
         }
 
@@ -2624,8 +2940,8 @@ class OnlineMusicRepository(private val context: Context) {
                 "karaoke", "slowed", "nightcore", "sped up", "spead up", "lofi",
                 "8d", "remix", "cover", "tab", "live", "现场", "piano", "acoustic", "reaction"
             )
-            val normTitle = targetTitle.lowercase().replace(Regex("""\(.*?\)"""), "").trim()
-            val normArtist = targetArtist.lowercase().split(",").firstOrNull()?.trim().orEmpty()
+            val normTitle = normalizeKeyText(targetTitle)
+            val normArtist = normalizeArtistKey(targetArtist)
             val candidates = mutableListOf<Pair<Int, MusicTrack>>()
 
             runCatching {
@@ -2651,19 +2967,35 @@ class OnlineMusicRepository(private val context: Context) {
                     val durMs = parseDurationMs(item.optString("duration", "0:00"))
                     if (durMs < 75_000L || durMs > 600_000L) continue
 
-                    // Require BOTH title AND artist match (when artist is known) so covers never sneak in
-                    if (normTitle.isNotBlank() && !lower.contains(normTitle)) continue
-                    val authorLower = item.optString("author", "").lowercase()
-                    if (normArtist.isNotBlank() && !lower.contains(normArtist) && !authorLower.contains(normArtist)) continue
+                    val cleanNormTitle = cleanTitle.lowercase()
+                        .replace(Regex("""[^a-z0-9\s]"""), " ")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                    val authorNorm = item.optString("author", "").lowercase()
+                        .replace(Regex("""[^a-z0-9\s]"""), " ")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
 
-                    var score = 30
-                    if (lower.contains("hi-res") || lower.contains("无损") || lower.contains("official")) {
-                        score += 10
+                    if (normTitle.isNotBlank() && !cleanNormTitle.contains(normTitle)) continue
+                    val artistMatches = normArtist.isBlank() ||
+                        cleanNormTitle.contains(normArtist) ||
+                        authorNorm.contains(normArtist)
+                    val titleWordCount = normTitle.split(" ").count { it.isNotBlank() }
+                    val tightDuration = expectedDurationMs >= 60_000L && abs(durMs - expectedDurationMs) <= 10_000L
+                    if (!artistMatches && !(titleWordCount >= 3 && tightDuration)) continue
+
+                    var score = if (artistMatches) 40 else 18
+                    if (lower.contains("hi-res") || lower.contains("无损") || lower.contains("official") || lower.contains("audio")) {
+                        score += 12
                     }
                     if (expectedDurationMs >= 60_000L) {
                         val diffSec = abs(durMs - expectedDurationMs) / 1000L
-                        if (diffSec > 18L) continue
-                        score += if (diffSec <= 6L) 35 else 20
+                        if (diffSec > 20L) continue
+                        score += when {
+                            diffSec <= 4L -> 40
+                            diffSec <= 10L -> 24
+                            else -> 8
+                        }
                     }
 
                     var pic = item.optString("pic", "")

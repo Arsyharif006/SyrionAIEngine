@@ -16,6 +16,7 @@ data class BunnyPreferences(
     val systemOverlayEnabled: Boolean = false,
     val lyricBubbleEnabled: Boolean = true,
     val lyricScale: Float = DEFAULT_LYRIC_SCALE,
+    val bubbleScale: Float = DEFAULT_BUBBLE_SCALE,
     val wakeWordEnabled: Boolean = false,
     val aiEngineEnabled: Boolean = true,
     val selectedAiModelId: String = "gemini-4-hydrogen",
@@ -27,6 +28,9 @@ data class BunnyPreferences(
         const val MIN_LYRIC_SCALE = 0.70f
         const val MAX_LYRIC_SCALE = 1.35f
         const val DEFAULT_LYRIC_SCALE = 0.85f
+        const val MIN_BUBBLE_SCALE = 0.70f
+        const val MAX_BUBBLE_SCALE = 1.35f
+        const val DEFAULT_BUBBLE_SCALE = 1.00f
     }
 }
 
@@ -37,6 +41,7 @@ class AppPreferencesRepository(private val context: Context) {
         val SYSTEM_OVERLAY_ENABLED = booleanPreferencesKey("system_overlay_enabled")
         val LYRIC_BUBBLE_ENABLED = booleanPreferencesKey("lyric_bubble_enabled")
         val LYRIC_SCALE = floatPreferencesKey("lyric_scale")
+        val BUBBLE_SCALE = floatPreferencesKey("bubble_scale")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val AI_ENGINE_ENABLED = booleanPreferencesKey("ai_engine_enabled")
         val SELECTED_AI_MODEL = stringPreferencesKey("selected_ai_model")
@@ -52,6 +57,8 @@ class AppPreferencesRepository(private val context: Context) {
             lyricBubbleEnabled = prefs[Keys.LYRIC_BUBBLE_ENABLED] ?: true,
             lyricScale = (prefs[Keys.LYRIC_SCALE] ?: BunnyPreferences.DEFAULT_LYRIC_SCALE)
                 .coerceIn(BunnyPreferences.MIN_LYRIC_SCALE, BunnyPreferences.MAX_LYRIC_SCALE),
+            bubbleScale = (prefs[Keys.BUBBLE_SCALE] ?: BunnyPreferences.DEFAULT_BUBBLE_SCALE)
+                .coerceIn(BunnyPreferences.MIN_BUBBLE_SCALE, BunnyPreferences.MAX_BUBBLE_SCALE),
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             aiEngineEnabled = prefs[Keys.AI_ENGINE_ENABLED] ?: true,
             selectedAiModelId = prefs[Keys.SELECTED_AI_MODEL] ?: "gemini-4-hydrogen",
@@ -76,6 +83,11 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setLyricScale(scale: Float) {
         val clamped = scale.coerceIn(BunnyPreferences.MIN_LYRIC_SCALE, BunnyPreferences.MAX_LYRIC_SCALE)
         context.bunnyDataStore.edit { it[Keys.LYRIC_SCALE] = clamped }
+    }
+
+    suspend fun setBubbleScale(scale: Float) {
+        val clamped = scale.coerceIn(BunnyPreferences.MIN_BUBBLE_SCALE, BunnyPreferences.MAX_BUBBLE_SCALE)
+        context.bunnyDataStore.edit { it[Keys.BUBBLE_SCALE] = clamped }
     }
 
     suspend fun setWakeWordEnabled(enabled: Boolean) {

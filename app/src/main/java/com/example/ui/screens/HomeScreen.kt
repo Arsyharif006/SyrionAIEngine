@@ -123,6 +123,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import coil.compose.AsyncImage
 import com.example.audio.AudioPlaybackState
@@ -146,7 +147,8 @@ fun HomeScreen(
     onSelectAiModel: (String) -> Unit,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onNextTrack: () -> Unit
+    onNextTrack: () -> Unit,
+    onStopPlayback: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     var showSiteSearch by remember { mutableStateOf(false) }
@@ -363,6 +365,7 @@ fun HomeScreen(
                     onClick = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
                     onNextTrack = onNextTrack,
+                    onStopPlayback = onStopPlayback,
                     modifier = Modifier.homeStaggeredEntrance(2)
                 )
             }
@@ -1150,6 +1153,7 @@ private fun HomeNowPlayingCard(
     onClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNextTrack: () -> Unit,
+    onStopPlayback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -1262,6 +1266,17 @@ private fun HomeNowPlayingCard(
                         imageVector = Icons.Filled.SkipNext,
                         contentDescription = "Lagu berikutnya",
                         tint = BunnyWhite
+                    )
+                }
+
+                IconButton(
+                    onClick = onStopPlayback,
+                    modifier = Modifier.testTag("home_now_playing_stop")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Stop,
+                        contentDescription = "Matikan musik",
+                        tint = Color(0xFFFF8896)
                     )
                 }
             }

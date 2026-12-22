@@ -53,6 +53,7 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     val pendingVoiceCommand = MutableStateFlow<VoiceDispatchEvent?>(null)
 
     private var voiceMusicJob: Job? = null
+    private val failedUrlsByTrackId = java.util.Collections.synchronizedMap(mutableMapOf<String, MutableSet<String>>())
 
     init {
         voiceAssistant.onCommandRecognized = { command ->
@@ -83,14 +84,36 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
 
         audioPlayer.onSourcePlaybackFailed = { failedTrack ->
             graphScope.launch {
-                val recovered = withTimeoutOrNull(22_000L) {
+                val excludedSnapshot = synchronized(failedUrlsByTrackId) {
+                    if (failedUrlsByTrackId.size > 40) {
+                        failedUrlsByTrackId.clear()
+                    }
+                    val set = failedUrlsByTrackId.getOrPut(failedTrack.id) { mutableSetOf() }
+                    if (failedTrack.streamUrl.isNotBlank()) {
+                        set.add(failedTrack.streamUrl)
+                    }
+                    set.toSet()
+                }
+
+                val altResolved = withTimeoutOrNull(11_500L) {
+                    musicRepo.resolvePlayableTrack(
+                        track = failedTrack,
+                        forceRefresh = true,
+                        excludeUrls = excludedSnapshot
+                    )
+                }?.takeIf {
+                    musicRepo.hasValidDirectStream(it) && it.streamUrl !in excludedSnapshot
+                }
+
+                val recovered = altResolved ?: withTimeoutOrNull(18_000L) {
                     musicRepo.cacheStreamLocallyOrFallback(failedTrack, forceRefresh = true)
                 }
+
                 withContext(Dispatchers.Main) {
                     if (recovered != null && audioPlayer.state.value.currentTrack?.id == failedTrack.id) {
                         audioPlayer.playRecoveredTrack(recovered)
                     } else if (audioPlayer.state.value.currentTrack?.id == failedTrack.id) {
-                        audioPlayer.markPlaybackError("Audio tidak tersedia saat ini")
+                        audioPlayer.markPlaybackError("Gagal memuat audio. Coba lagu atau sumber lain.")
                     }
                 }
                 if (recovered != null && recovered.syncedLyrics.isEmpty() && recovered.plainLyrics.isBlank()) {
@@ -133,6 +156,7 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     }
 
     suspend fun resolveAndPlayTrack(target: MusicTrack, queue: List<MusicTrack>) {
+        failedUrlsByTrackId.remove(target.id)
         val activeQueue = queue.ifEmpty { listOf(target) }
         if (musicRepo.hasValidDirectStream(target)) {
             withContext(Dispatchers.Main) {

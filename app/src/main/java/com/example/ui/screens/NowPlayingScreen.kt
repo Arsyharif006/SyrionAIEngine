@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
@@ -60,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -124,8 +127,14 @@ fun NowPlayingScreen(
     onUpdateDsp: ((DspSettings) -> DspSettings) -> Unit,
     onSearchLyrics: (String) -> Unit,
     onSelectLyricsCandidate: (MusicTrack, LrcSearchCandidate) -> Unit,
-    onSaveEditedLyrics: (MusicTrack, String) -> Unit
+    onSaveEditedLyrics: (MusicTrack, String) -> Unit,
+    onStopPlayback: () -> Unit = {}
 ) {
+    LaunchedEffect(playback.currentTrack) {
+        if (playback.currentTrack == null) {
+            onBack()
+        }
+    }
     val track = playback.currentTrack ?: return
     var showDspSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
@@ -288,15 +297,48 @@ fun NowPlayingScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("player_back_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = "Tutup",
-                                tint = BunnyWhite
-                            )
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("player_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = "Tutup",
+                                    tint = BunnyWhite
+                                )
+                            }
+
+                            Surface(
+                                onClick = onStopPlayback,
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color(0x38FF5468),
+                                border = BorderStroke(1.dp, Color(0xAAFF6A7A)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("player_stop_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Stop,
+                                        contentDescription = "Matikan musik",
+                                        tint = BunnyWhite,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Matikan",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = BunnyWhite
+                                    )
+                                }
+                            }
                         }
                     }
 

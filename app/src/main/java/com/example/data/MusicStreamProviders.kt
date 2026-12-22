@@ -32,22 +32,37 @@ private const val JIOSAAVN_WEB_UA =
  */
 object MusicStreamProviders {
 
-    private val tidalHosts = listOf(
-        "https://singapore-1.monochrome.tf",
+    private val defaultTidalHosts = listOf(
         "https://api.monochrome.tf",
-        "https://frankfurt-1.monochrome.tf",
-        "https://ohio-1.monochrome.tf",
+        "https://eu-central.monochrome.tf",
+        "https://us-west.monochrome.tf",
+        "https://arran.monochrome.tf",
         "https://triton.squid.wtf",
-        "https://tidal.qqdl.site"
+        "https://wolf.qqdl.site",
+        "https://maus.qqdl.site",
+        "https://vogel.qqdl.site",
+        "https://hund.qqdl.site"
     )
 
+    private const val MONOCHROME_INSTANCES_URL =
+        "https://raw.githubusercontent.com/monochrome-music/monochrome/main/public/instances.json"
+
     @Volatile
-    private var preferredTidalHost: String = tidalHosts.first()
+    private var dynamicTidalHosts: List<String> = emptyList()
+
+    @Volatile
+    private var tidalHostsFetchedAtMs: Long = 0L
+
+    @Volatile
+    private var preferredTidalHost: String = defaultTidalHosts.first()
 
     @Volatile
     private var preferredTidalCheckedAtMs: Long = 0L
 
-    fun decryptJioSaavnMediaUrl(encryptedUrl: String?): String? {
+    fun decryptJioSaavnMediaUrl(encryptedUrl: String?): String? =
+        decryptJioSaavnMediaUrl(encryptedUrl, prefer320 = true)
+
+    fun decryptJioSaavnMediaUrl(encryptedUrl: String?, prefer320: Boolean): String? {
         if (encryptedUrl.isNullOrBlank()) return null
         return runCatching {
             val decoded = Base64.decode(encryptedUrl.trim(), Base64.DEFAULT)
@@ -56,11 +71,68 @@ object MusicStreamProviders {
             cipher.init(Cipher.DECRYPT_MODE, keySpec)
             val plain = String(cipher.doFinal(decoded), Charsets.UTF_8).trim()
             if (!plain.startsWith("http", ignoreCase = true)) return null
-            plain
-                .replace("_96.mp4", "_320.mp4")
-                .replace("_160.mp4", "_320.mp4")
-                .replace("http://", "https://")
+            val upgraded = if (prefer320) {
+                plain.replace("_96.mp4", "_320.mp4").replace("_160.mp4", "_320.mp4")
+            } else {
+                plain.replace("_96.mp4", "_160.mp4")
+            }
+            upgraded.replace("http://", "https://")
         }.getOrNull()
+    }
+
+    fun jioSaavnFallbackUrls(primaryUrl: String): List<String> {
+        if (primaryUrl.isBlank()) return emptyList()
+        val variants = linkedSetOf(primaryUrl)
+        if (primaryUrl.contains("_320.mp4")) {
+            variants += primaryUrl.replace("_320.mp4", "_160.mp4")
+            variants += primaryUrl.replace("_320.mp4", "_96.mp4")
+        } else if (primaryUrl.contains("_160.mp4")) {
+            variants += primaryUrl.replace("_160.mp4", "_96.mp4")
+        }
+        return variants.toList()
+    }
+
+    fun verifyPlayableStreamUrl(
+        http: OkHttpClient,
+        url: String,
+        userAgent: String = JIOSAAVN_WEB_UA,
+        referer: String? = null,
+        cookie: String? = null
+    ): Boolean {
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            return false
+        }
+        return runCatching {
+            val isManifest = url.contains(".m3u8", ignoreCase = true) ||
+                url.contains("manifest.googlevideo.com", ignoreCase = true) ||
+                url.contains("soundcloud.cloud", ignoreCase = true)
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "*/*")
+            if (!isManifest) {
+                reqBuilder.header("Range", "bytes=0-1023")
+            }
+            if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
+            if (!cookie.isNullOrBlank()) reqBuilder.header("Cookie", cookie)
+
+            http.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val cType = resp.header("Content-Type").orEmpty().lowercase()
+                if (cType.contains("text/html") || cType.contains("application/json")) {
+                    return@use false
+                }
+                if (isManifest) {
+                    val snippet = resp.body?.string()?.take(256).orEmpty().trimStart()
+                    return@use snippet.startsWith("#EXTM3U") || cType.contains("mpegurl")
+                }
+                val bytesRead = resp.body?.byteStream()?.use { input ->
+                    val buf = ByteArray(64)
+                    input.read(buf)
+                } ?: 0
+                bytesRead > 0
+            }
+        }.getOrDefault(false)
     }
 
     fun searchJioSaavnDirect(
@@ -124,7 +196,9 @@ object MusicStreamProviders {
 
                 val encryptedUrl = more?.optString("encrypted_media_url", "").orEmpty()
                     .ifBlank { item.optString("encrypted_media_url", "") }
-                val streamUrl = decryptJioSaavnMediaUrl(encryptedUrl).orEmpty()
+                val has320Flag = more?.optString("320kbps", "")
+                val prefer320 = has320Flag != "false"
+                val streamUrl = decryptJioSaavnMediaUrl(encryptedUrl, prefer320 = prefer320).orEmpty()
                 if (streamUrl.isBlank()) continue
 
                 val album = decodeHtmlEntities(
@@ -134,7 +208,7 @@ object MusicStreamProviders {
                     .replace("150x150", "500x500")
                     .replace("50x50", "500x500")
                     .replace("http://", "https://")
-                val is320 = more?.optString("320kbps", "") == "true" || streamUrl.contains("_320.")
+                val is320 = has320Flag == "true" || streamUrl.contains("_320.")
 
                 out.add(
                     MusicTrack(
@@ -147,7 +221,7 @@ object MusicStreamProviders {
                         streamUrl = streamUrl,
                         genre = "Official",
                         audioSpec = if (is320) "JioSaavn 320kbps · AAC" else "JioSaavn 160kbps · AAC",
-                        isHiRes = true
+                        isHiRes = is320
                     )
                 )
             }
@@ -162,8 +236,8 @@ object MusicStreamProviders {
         allowVariants: Boolean
     ): List<MusicTrack> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val orderedHosts = buildOrderedTidalHosts()
-        for (host in orderedHosts.take(2)) {
+        val orderedHosts = buildOrderedTidalHosts(http)
+        for (host in orderedHosts.take(3)) {
             val hits = runCatching {
                 val req = Request.Builder()
                     .url("$host/search/?s=$encoded&limit=$limit")
@@ -172,7 +246,11 @@ object MusicStreamProviders {
                     .build()
                 http.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) emptyList()
-                    else parseTidalSearchResults(resp.body?.string().orEmpty(), allowVariants).take(limit)
+                    else {
+                        val body = resp.body?.string().orEmpty()
+                        if (!body.trimStart().startsWith("{")) emptyList()
+                        else parseTidalSearchResults(body, allowVariants).take(limit)
+                    }
                 }
             }.getOrDefault(emptyList())
             if (hits.isNotEmpty()) {
@@ -195,31 +273,32 @@ object MusicStreamProviders {
         val candidates = searchTidalHiFi(http, "$title $firstArtist".trim(), limit = 6, allowVariants = allowVariants)
         if (candidates.isEmpty()) return null
 
-        val normTitle = title.lowercase().replace(Regex("""\(.*?\)"""), "").trim()
-        val normArtist = firstArtist.lowercase()
+        val normTitle = normalizeLoose(title)
+        val normArtist = normalizeLoose(firstArtist)
         val best = candidates
-            .filter { cand ->
-                val ct = cand.title.lowercase()
-                val ca = cand.artist.lowercase()
+            .firstOrNull { cand ->
+                val ct = normalizeLoose(cand.title)
+                val ca = normalizeLoose(cand.artist)
                 val titleOk = normTitle.isBlank() || ct.contains(normTitle) || normTitle.contains(ct)
                 val artistOk = normArtist.isBlank() || ca.contains(normArtist) || normArtist.contains(ca)
                 val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 22_000L
                 titleOk && artistOk && durOk
-            }
-            .firstOrNull() ?: return null
+            } ?: return null
 
         val tidalId = best.id.removePrefix("td_")
         val streamUrl = resolveTidalStreamUrl(http, tidalId) ?: return null
+        if (!verifyPlayableStreamUrl(http, streamUrl)) return null
         return best.copy(streamUrl = streamUrl)
     }
 
     suspend fun resolveTidalStreamUrl(http: OkHttpClient, tidalTrackId: String): String? {
         if (tidalTrackId.isBlank()) return null
-        val orderedHosts = buildOrderedTidalHosts()
-        return raceNonNullString(4_500L, orderedHosts.take(3).map { host ->
+        val orderedHosts = buildOrderedTidalHosts(http)
+        return raceNonNullString(3_500L, orderedHosts.take(4).map { host ->
             suspend {
-                fetchTidalTrackFromHost(http, host, tidalTrackId, "HIGH")
+                val url = fetchTidalTrackFromHost(http, host, tidalTrackId, "HIGH")
                     ?: fetchTidalTrackFromHost(http, host, tidalTrackId, "LOSSLESS")
+                url?.takeIf { verifyPlayableStreamUrl(http, it) }
             }
         })
     }
@@ -238,7 +317,9 @@ object MusicStreamProviders {
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                parseTidalTrackManifest(resp.body?.string().orEmpty())?.also {
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return@use null
+                parseTidalTrackManifest(body)?.also {
                     preferredTidalHost = host
                     preferredTidalCheckedAtMs = System.currentTimeMillis()
                 }
@@ -355,17 +436,18 @@ object MusicStreamProviders {
     ): MusicTrack? {
         val firstArtist = artist.split(",").firstOrNull()?.trim().orEmpty()
         val allowVariants = OnlineMusicRepository.isLikelyNonOriginalVariant("$title $firstArtist")
-        val hits = searchAudiusTracks(http, "$title $firstArtist".trim(), limit = 6, allowVariants = allowVariants)
-        val normTitle = title.lowercase().replace(Regex("""\(.*?\)"""), "").trim()
-        val normArtist = firstArtist.lowercase()
-        return hits.firstOrNull { cand ->
-            val ct = cand.title.lowercase()
-            val ca = cand.artist.lowercase()
+        val hits = searchAudiusTracks(http, "$title $firstArtist".trim(), limit = 8, allowVariants = allowVariants)
+        val normTitle = normalizeLoose(title)
+        val normArtist = normalizeLoose(firstArtist)
+        val match = hits.firstOrNull { cand ->
+            val ct = normalizeLoose(cand.title)
+            val ca = normalizeLoose(cand.artist)
             val titleOk = normTitle.isBlank() || ct.contains(normTitle) || normTitle.contains(ct)
             val artistOk = normArtist.isBlank() || ca.contains(normArtist) || normArtist.contains(ca)
             val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 22_000L
             titleOk && artistOk && durOk
-        }
+        } ?: return null
+        return match.takeIf { verifyPlayableStreamUrl(http, it.streamUrl) }
     }
 
     fun parseAudiusTracks(jsonBody: String, allowVariants: Boolean = false): List<MusicTrack> {
@@ -409,12 +491,40 @@ object MusicStreamProviders {
         return out
     }
 
-    private fun buildOrderedTidalHosts(): List<String> {
+    private fun buildOrderedTidalHosts(http: OkHttpClient): List<String> {
         val now = System.currentTimeMillis()
-        return if (now - preferredTidalCheckedAtMs < 15 * 60_000L) {
-            listOf(preferredTidalHost) + tidalHosts.filter { it != preferredTidalHost }
+        if (dynamicTidalHosts.isEmpty() || now - tidalHostsFetchedAtMs > 15 * 60_000L) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(MONOCHROME_INSTANCES_URL)
+                    .header("User-Agent", JIOSAAVN_WEB_UA)
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val obj = JSONObject(resp.body?.string().orEmpty())
+                        val combined = mutableListOf<String>()
+                        listOf("streaming", "api").forEach { key ->
+                            val arr = obj.optJSONArray(key)
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val u = arr.optString(i, "").trim().trimEnd('/')
+                                    if (u.startsWith("https://")) combined.add(u)
+                                }
+                            }
+                        }
+                        if (combined.isNotEmpty()) {
+                            dynamicTidalHosts = combined.distinct()
+                            tidalHostsFetchedAtMs = now
+                        }
+                    }
+                }
+            }
+        }
+        val pool = (dynamicTidalHosts + defaultTidalHosts).distinct()
+        return if (now - preferredTidalCheckedAtMs < 15 * 60_000L && preferredTidalHost.isNotBlank()) {
+            listOf(preferredTidalHost) + pool.filter { it != preferredTidalHost }
         } else {
-            tidalHosts
+            pool
         }
     }
 
@@ -445,6 +555,13 @@ object MusicStreamProviders {
             }
         }
     }
+
+    private fun normalizeLoose(raw: String): String =
+        raw.lowercase()
+            .replace(Regex("""\s*[\(\[][^)\]]*[\)\]]"""), " ")
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
 
     private fun decodeHtmlEntities(raw: String): String = raw
         .replace("&quot;", "\"")

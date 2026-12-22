@@ -143,7 +143,8 @@ fun MusicLibraryScreen(
     onNext: () -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onToggleTrackInPlaylist: (String, String) -> Unit,
-    onImportLocalAudio: (List<Uri>) -> Unit
+    onImportLocalAudio: (List<Uri>) -> Unit,
+    onStopPlayback: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Lagu, 1 = Playlist
     var showSearch by remember { mutableStateOf(false) }
@@ -907,7 +908,8 @@ fun MusicLibraryScreen(
                             onOpenNowPlaying = onOpenNowPlaying,
                             onTogglePlayPause = onTogglePlayPause,
                             onPrevious = onPrevious,
-                            onNext = onNext
+                            onNext = onNext,
+                            onStop = onStopPlayback
                         )
                     }
                 }

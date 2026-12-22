@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.CookieManager
@@ -32,6 +34,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "MediaExtractorRepo"
@@ -926,7 +929,27 @@ class MediaExtractorRepository(
     }
 
     private fun getCookieHeaderForUrl(url: String): String {
-        return runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        val hasStore = runCatching {
+            val dataDir = context.applicationInfo?.dataDir ?: return@runCatching false
+            File(dataDir, "app_webview/Default/Cookies").exists() ||
+                File(dataDir, "app_webview/Cookies").exists()
+        }.getOrDefault(false)
+        if (!hasStore) return ""
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        }
+        var result = ""
+        val latch = CountDownLatch(1)
+        val posted = runCatching {
+            Handler(Looper.getMainLooper()).post {
+                result = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+                latch.countDown()
+            }
+        }.getOrDefault(false)
+        if (posted) {
+            runCatching { latch.await(600L, TimeUnit.MILLISECONDS) }
+        }
+        return result
     }
 
     private fun fetchInstagramMedia(sourceUrl: String, detectedStream: String?): MediaLinkInfo? {

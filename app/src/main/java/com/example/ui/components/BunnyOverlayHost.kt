@@ -48,10 +48,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -72,9 +72,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,6 +119,10 @@ import com.example.ui.theme.BunnyGreenReady
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
+import com.example.ui.theme.SyrionElectricBlue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -129,6 +135,7 @@ fun BunnyOverlayHost(
     overlayMode: OverlayMode,
     lyricBubbleEnabled: Boolean,
     lyricScale: Float = 0.85f,
+    bubbleScale: Float = 1.00f,
     playback: AudioPlaybackState,
     sites: List<SiteShortcut>,
     activeSite: SiteShortcut?,
@@ -138,12 +145,17 @@ fun BunnyOverlayHost(
     hideLyricPill: Boolean,
     onBubbleSingleTap: () -> Unit,
     onBubbleDoubleTap: () -> Unit,
+    onBubbleTripleTap: () -> Unit = {},
+    onBubbleLongPress: () -> Unit = {},
     onCloseOverlay: () -> Unit,
     onSwitchOverlayMode: (OverlayMode) -> Unit,
     onOpenSite: (SiteShortcut) -> Unit,
     onLongPressSite: (SiteShortcut) -> Unit,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onNextTrack: () -> Unit = {},
+    onToggleLyricBubble: () -> Unit = {},
+    onStopPlayback: () -> Unit = {},
     onDesktopToggle: () -> Unit,
     onDownloadClick: () -> Unit,
     onAdBlockToggle: () -> Unit,
@@ -159,12 +171,20 @@ fun BunnyOverlayHost(
 
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val hasActiveTrack = playback.currentTrack != null
+    val scaleFactor = bubbleScale.coerceIn(0.70f, 1.35f)
+    val scaledDiscDp = (54f * scaleFactor).dp
+    val scaledLogoDp = (58f * scaleFactor).dp
+    val scaledHubDiscDp = (56f * scaleFactor).dp
+    val scaledHubLogoDp = (58f * scaleFactor).dp
 
     var anchoredLeft by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var dragXFromLeft by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
+    var tapCount by remember { mutableIntStateOf(0) }
+    var tapDispatchJob by remember { mutableStateOf<Job?>(null) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -173,7 +193,7 @@ fun BunnyOverlayHost(
     ) {
         val maxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val maxHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val activeBubbleDp = if (hasActiveTrack) 78.dp else 58.dp
+        val activeBubbleDp = if (hasActiveTrack) (scaledDiscDp + 24.dp) else scaledLogoDp.coerceAtLeast(48.dp)
         val bubblePx = with(density) { activeBubbleDp.toPx() }
         val edgeMarginPx = with(density) { 10.dp.toPx() }
         val minBubbleX = edgeMarginPx
@@ -225,7 +245,7 @@ fun BunnyOverlayHost(
         val railAnchorPivot = TransformOrigin(if (isBubbleOnLeft) 0.1f else 0.9f, 0.5f)
         val safeLyricMaxWidthDp = (this@BoxWithConstraints.maxWidth - activeBubbleDp - 28.dp).coerceIn(132.dp, 210.dp)
 
-        // Single floating bubble (always anchored from CenterStart while hidden/dragging so crossing midpoint never jumps or stalls)
+        // Single floating bubble (Syrion logo when idle -> Vinyl when song active)
         AnimatedVisibility(
             visible = overlayMode == OverlayMode.HIDDEN,
             enter = fadeIn(tween(130, delayMillis = 110)) + scaleIn(
@@ -261,10 +281,13 @@ fun BunnyOverlayHost(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .offset { IntOffset(currentXFromLeft.roundToInt(), dragY.roundToInt()) }
+                        .size(width = activeBubbleDp.coerceAtLeast(48.dp), height = activeBubbleDp.coerceAtLeast(48.dp))
                         .zIndex(2f)
                         .pointerInput(maxWidthPx, maxBubbleX, maxHeightPx) {
                             detectDragGestures(
                                 onDragStart = {
+                                    tapDispatchJob?.cancel()
+                                    tapCount = 0
                                     isDragging = true
                                     dragXFromLeft = animatedBubbleX
                                 },
@@ -287,10 +310,37 @@ fun BunnyOverlayHost(
                         }
                         .pointerInput(hasActiveTrack) {
                             detectTapGestures(
-                                onTap = { onBubbleSingleTap() },
-                                onDoubleTap = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onBubbleDoubleTap()
+                                onLongPress = {
+                                    if (!isDragging) {
+                                        tapDispatchJob?.cancel()
+                                        tapCount = 0
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onBubbleLongPress()
+                                    }
+                                },
+                                onTap = {
+                                    if (isDragging) return@detectTapGestures
+                                    tapDispatchJob?.cancel()
+                                    val nextCount = tapCount + 1
+                                    if (nextCount >= 3) {
+                                        tapCount = 0
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onBubbleTripleTap()
+                                    } else {
+                                        tapCount = nextCount
+                                        tapDispatchJob = scope.launch {
+                                            delay(260L)
+                                            val resolvedCount = tapCount
+                                            tapCount = 0
+                                            when (resolvedCount) {
+                                                1 -> onBubbleSingleTap()
+                                                2 -> {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onBubbleDoubleTap()
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -300,16 +350,16 @@ fun BunnyOverlayHost(
                     if (hasActiveTrack) {
                         VinylDiscBubble(
                             playback = playback,
-                            discSize = 54.dp,
+                            discSize = scaledDiscDp,
                             showDottedHandle = true,
                             isBubbleOnLeft = isBubbleOnLeft
                         )
                     } else {
                         Image(
                             painter = painterResource(id = R.drawable.syrion_logo),
-                            contentDescription = "Ketuk 1x buka menu, ketuk 2x toggle lirik",
+                            contentDescription = "Ketuk 1x menu, 2x Chat AI, 3x Musik, tahan Opsi",
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(58.dp)
+                            modifier = Modifier.size(scaledLogoDp)
                         )
                     }
                 }
@@ -347,7 +397,6 @@ fun BunnyOverlayHost(
 
                     var hoveredItemId by remember { mutableStateOf<String?>(null) }
                     val itemBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
-                    val closeKey = "__close__"
 
                     Column(
                         horizontalAlignment = if (isBubbleOnLeft) Alignment.Start else Alignment.End,
@@ -383,11 +432,7 @@ fun BunnyOverlayHost(
                                             }
                                             PointerEventType.Release -> {
                                                 if (slidBetween && matchedId != null) {
-                                                    if (matchedId == closeKey) {
-                                                        onCloseOverlay()
-                                                    } else {
-                                                        railSites.firstOrNull { it.id == matchedId }?.let { onOpenSite(it) }
-                                                    }
+                                                    railSites.firstOrNull { it.id == matchedId }?.let { onOpenSite(it) }
                                                 }
                                                 slidBetween = false
                                                 hoveredItemId = null
@@ -416,61 +461,60 @@ fun BunnyOverlayHost(
                             )
                         }
 
-                        // Dark monochrome close circle (no longer permanently white/hovered!)
-                        MonochromeRailActionRow(
-                            label = "Tutup",
-                            isHovered = hoveredItemId == closeKey,
-                            isBubbleOnLeft = isBubbleOnLeft,
-                            testTag = "overlay_close_button",
-                            onPositioned = { top, bottom -> itemBounds[closeKey] = top to bottom },
-                            onClick = onCloseOverlay
-                        ) { tint ->
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Tutup",
-                                tint = tint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        // Center Hub Icon: tapping the Bunny / Vinyl hub pauses or plays active music
-                        @OptIn(ExperimentalFoundationApi::class)
-                        Box(
-                            modifier = Modifier
-                                .combinedClickable(
-                                    onClick = {
-                                        if (hasActiveTrack) {
-                                            onTogglePlayPause()
-                                        } else if (isOnBrowser) {
-                                            onSwitchOverlayMode(OverlayMode.BROWSER_TOOLS)
-                                        } else {
-                                            onCloseOverlay()
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (isOnBrowser) {
-                                            onSwitchOverlayMode(OverlayMode.BROWSER_TOOLS)
-                                        } else if (hasActiveTrack) {
+                        // Center Hub: Vinyl Disc when track active, or Syrion Logo when idle (no extra music title bar)
+                        if (hasActiveTrack) {
+                            @OptIn(ExperimentalFoundationApi::class)
+                            Box(
+                                modifier = Modifier
+                                    .size(width = scaledHubDiscDp.coerceAtLeast(48.dp), height = scaledHubDiscDp.coerceAtLeast(48.dp))
+                                    .combinedClickable(
+                                        onClick = onOpenNowPlaying,
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onOpenNowPlaying()
                                         }
-                                    }
-                                )
-                                .testTag("overlay_center_bunny"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (hasActiveTrack) {
+                                    )
+                                    .testTag("overlay_center_bunny"),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 VinylDiscBubble(
                                     playback = playback,
-                                    discSize = 56.dp,
+                                    discSize = scaledHubDiscDp,
                                     showDottedHandle = false,
                                     isBubbleOnLeft = isBubbleOnLeft
                                 )
-                            } else {
+                            }
+                        } else {
+                            // Idle Center Hub: Pure Syrion Logo (tap closes menu or opens browser tools in browser)
+                            @OptIn(ExperimentalFoundationApi::class)
+                            Box(
+                                modifier = Modifier
+                                    .size(width = scaledHubLogoDp.coerceAtLeast(48.dp), height = scaledHubLogoDp.coerceAtLeast(48.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isOnBrowser) {
+                                                onSwitchOverlayMode(OverlayMode.BROWSER_TOOLS)
+                                            } else {
+                                                onCloseOverlay()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (isOnBrowser) {
+                                                onSwitchOverlayMode(OverlayMode.BROWSER_TOOLS)
+                                            } else {
+                                                onBubbleLongPress()
+                                            }
+                                        }
+                                    )
+                                    .testTag("overlay_center_bunny"),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Image(
                                     painter = painterResource(id = R.drawable.syrion_logo),
                                     contentDescription = "Syrion",
                                     contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(58.dp)
+                                    modifier = Modifier.size(scaledHubLogoDp)
                                 )
                             }
                         }
@@ -518,10 +562,11 @@ fun BunnyOverlayHost(
                                 onClick = onSaveSessionClick,
                                 shape = RoundedCornerShape(14.dp),
                                 color = Color(0xCC111115),
-                                border = BorderStroke(1.dp, BunnyBorder)
+                                border = BorderStroke(1.dp, BunnyBorder),
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -545,7 +590,7 @@ fun BunnyOverlayHost(
                                     .testTag("overlay2_ai_page_btn")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
@@ -559,16 +604,24 @@ fun BunnyOverlayHost(
                                 }
                             }
 
-                            Surface(
-                                onClick = onCloseOverlay,
-                                shape = CircleShape,
-                                color = Color(0xCC111115),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("overlay2_close_btn")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "Tutup", tint = BunnyWhite)
+                            if (hasActiveTrack) {
+                                Surface(
+                                    onClick = onStopPlayback,
+                                    shape = CircleShape,
+                                    color = Color(0xEE180B10),
+                                    border = BorderStroke(1.dp, Color(0xFF8A3A4A)),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("overlay2_stop_music_btn")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.Stop,
+                                            contentDescription = "Matikan lagu",
+                                            tint = BunnyWhite,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -743,18 +796,26 @@ fun BunnyOverlayHost(
                             }
 
                             val centerHubButton: @Composable () -> Unit = {
+                                @OptIn(ExperimentalFoundationApi::class)
                                 Box(
                                     modifier = Modifier
-                                        .clickable {
-                                            if (hasActiveTrack) onTogglePlayPause() else onCloseOverlay()
-                                        }
+                                        .size(width = scaledHubLogoDp.coerceAtLeast(48.dp), height = scaledHubLogoDp.coerceAtLeast(48.dp))
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (hasActiveTrack) onTogglePlayPause() else onCloseOverlay()
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (hasActiveTrack) onStopPlayback() else onCloseOverlay()
+                                            }
+                                        )
                                         .testTag("overlay2_center_bunny"),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (hasActiveTrack) {
                                         VinylDiscBubble(
                                             playback = playback,
-                                            discSize = 58.dp,
+                                            discSize = scaledHubDiscDp,
                                             showDottedHandle = false,
                                             isBubbleOnLeft = isBubbleOnLeft
                                         )
@@ -763,7 +824,7 @@ fun BunnyOverlayHost(
                                             painter = painterResource(id = R.drawable.syrion_logo),
                                             contentDescription = "Tutup overlay",
                                             contentScale = ContentScale.Fit,
-                                            modifier = Modifier.size(58.dp)
+                                            modifier = Modifier.size(scaledHubLogoDp)
                                         )
                                     }
                                 }

@@ -36,17 +36,21 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `cookie vault defaults bubble menu to youtube facebook chatgpt claude`() {
+  fun `cookie vault defaults bubble menu cleanly with zero pre-seeded sessions`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val vault = CookieVaultManager(context)
     val bubbleIds = vault.sites.value.filter { it.showInBubble }.map { it.id }
     assertEquals(listOf("youtube", "facebook", "chatgpt", "claude"), bubbleIds)
+    assertTrue(vault.sites.value.all { it.sessions.isEmpty() && it.activeSessionId == null })
 
     vault.toggleShowInBubble("instagram")
     assertTrue(vault.sites.value.first { it.id == "instagram" }.showInBubble)
 
     vault.addCustomSite("Perplexity", "https://perplexity.ai", showInBubble = true)
-    assertTrue(vault.sites.value.any { it.name == "Perplexity" && it.showInBubble })
+    val added = vault.sites.value.first { it.name == "Perplexity" }
+    assertTrue(added.showInBubble)
+    assertTrue(added.sessions.isEmpty())
+    assertEquals(null, added.activeSessionId)
   }
 
   @Test
@@ -144,6 +148,21 @@ class ExampleRobolectricTest {
     assertEquals(207_000L, biliMatches.first().durationMs)
     assertEquals("https://i0.hdslb.com/cover.jpg", biliMatches.first().artworkUrl)
 
+    val biliPunctJson = """
+      {"data":{"result":[
+        {"bvid":"BV1tulus01","title":"TULUS - Hati Hati Di Jalan (Official Audio)","author":"Tulus","duration":"04:02","pic":"//i0.hdslb.com/tulus.jpg"},
+        {"bvid":"BV1tulus02","title":"TULUS - Hati-Hati di Jalan Acoustic Cover","author":"CoverUser","duration":"04:00","pic":"//i0.hdslb.com/cov.jpg"}
+      ]}}
+    """.trimIndent()
+    val biliPunctMatches = OnlineMusicRepository.parseAndScoreBilibiliSearch(
+      jsonBody = biliPunctJson,
+      targetTitle = "Hati-Hati di Jalan",
+      targetArtist = "TULUS",
+      expectedDurationMs = 242_000L
+    )
+    assertEquals(1, biliPunctMatches.size)
+    assertEquals("bili_BV1tulus01", biliPunctMatches.first().id)
+
     val scJson = """
       {"collection":[
         {"id":1001,"title":"Another Life (Remix)","policy":"ALLOW","duration":205000,"user":{"username":"DJ"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/1/stream/hls","format":{"protocol":"hls","mime_type":"audio/mpeg"}}]}},
@@ -164,18 +183,25 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `lyric bubble scale defaults compact and persists clamped bounds`() = runBlocking {
+  fun `lyric and bubble scales persist within clamped bounds`() = runBlocking {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = AppPreferencesRepository(context)
     val initial = repo.preferencesFlow.first()
     assertEquals(BunnyPreferences.DEFAULT_LYRIC_SCALE, initial.lyricScale, 0.001f)
     assertTrue(initial.lyricScale < 1.0f)
+    assertEquals(BunnyPreferences.DEFAULT_BUBBLE_SCALE, initial.bubbleScale, 0.001f)
 
     repo.setLyricScale(0.50f)
     assertEquals(BunnyPreferences.MIN_LYRIC_SCALE, repo.preferencesFlow.first().lyricScale, 0.001f)
 
     repo.setLyricScale(1.15f)
     assertEquals(1.15f, repo.preferencesFlow.first().lyricScale, 0.001f)
+
+    repo.setBubbleScale(0.40f)
+    assertEquals(BunnyPreferences.MIN_BUBBLE_SCALE, repo.preferencesFlow.first().bubbleScale, 0.001f)
+
+    repo.setBubbleScale(1.20f)
+    assertEquals(1.20f, repo.preferencesFlow.first().bubbleScale, 0.001f)
   }
 
   @Test
@@ -216,6 +242,18 @@ class ExampleRobolectricTest {
     assertEquals(
       "https://aac.saavncdn.com/demo/song_320.mp4",
       com.example.data.MusicStreamProviders.decryptJioSaavnMediaUrl(encryptedB64)
+    )
+    assertEquals(
+      "https://aac.saavncdn.com/demo/song_160.mp4",
+      com.example.data.MusicStreamProviders.decryptJioSaavnMediaUrl(encryptedB64, prefer320 = false)
+    )
+    assertEquals(
+      listOf(
+        "https://aac.saavncdn.com/demo/song_320.mp4",
+        "https://aac.saavncdn.com/demo/song_160.mp4",
+        "https://aac.saavncdn.com/demo/song_96.mp4"
+      ),
+      com.example.data.MusicStreamProviders.jioSaavnFallbackUrls("https://aac.saavncdn.com/demo/song_320.mp4")
     )
 
     val directSaavnJson = """
@@ -358,5 +396,128 @@ class ExampleRobolectricTest {
     assertEquals("sc_2001", tracks.first().id)
     assertEquals("Metamorphosis Phonk", tracks.first().title)
     assertEquals("INTERWORLD", tracks.first().artist)
+  }
+
+  @Test
+  fun `rankOnlineSearchResults puts original primary artist #1 for title and lyric searches`() {
+    val katyYtm = com.example.model.MusicTrack(
+      id = "ytm_katy",
+      title = "The One That Got Away",
+      artist = "Katy Perry",
+      album = "Teenage Dream",
+      durationMs = 227_000L
+    )
+    val katySp = com.example.model.MusicTrack(
+      id = "sp_katy",
+      title = "The One That Got Away",
+      artist = "Katy Perry",
+      album = "Teenage Dream",
+      artworkUrl = "https://i.scdn.co/image/katy",
+      durationMs = 227_000L
+    )
+    val coverInd = com.example.model.MusicTrack(
+      id = "aud_cover",
+      title = "The One That Got Away (Acoustic Cover)",
+      artist = "Random Cover Artist",
+      durationMs = 210_000L
+    )
+    val saavnOther = com.example.model.MusicTrack(
+      id = "sv_other",
+      title = "The One",
+      artist = "Some Indie Act",
+      durationMs = 200_000L
+    )
+    val lrcKaty = com.example.model.MusicTrack(
+      id = "lrc_katy",
+      title = "The One That Got Away",
+      artist = "Katy Perry",
+      matchedLyricSnippet = "Summer after high school when we first met",
+      plainLyrics = "Summer after high school when we first met\nWe'd make out in your Mustang to Radiohead",
+      durationMs = 227_000L
+    )
+
+    val titleRanked = OnlineMusicRepository.rankOnlineSearchResults(
+      query = "The One That Got Away",
+      lyricsOnly = false,
+      ytmTracks = listOf(katyYtm),
+      spotifyTracks = listOf(katySp),
+      saavnTracks = listOf(saavnOther),
+      audiusTracks = listOf(coverInd)
+    )
+    assertTrue(titleRanked.isNotEmpty())
+    assertEquals("Katy Perry", titleRanked.first().artist)
+    assertEquals("The One That Got Away", titleRanked.first().title)
+    assertEquals("https://i.scdn.co/image/katy", titleRanked.first().artworkUrl)
+
+    val lyricRanked = OnlineMusicRepository.rankOnlineSearchResults(
+      query = "summer after high school when we first met",
+      lyricsOnly = true,
+      lyricTracks = listOf(lrcKaty),
+      saavnTracks = listOf(saavnOther),
+      audiusTracks = listOf(coverInd)
+    )
+    assertTrue(lyricRanked.isNotEmpty())
+    assertEquals("Katy Perry", lyricRanked.first().artist)
+    assertEquals("The One That Got Away", lyricRanked.first().title)
+  }
+
+  @Test
+  fun `audio player stopPlayback clears active track so bubble returns to idle logo`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val player = com.example.audio.BunnyAudioPlayer(context)
+    val sample = com.example.model.MusicTrack(
+      id = "sp_test",
+      title = "The One That Got Away",
+      artist = "Katy Perry",
+      durationMs = 227_000L
+    )
+    player.toggleShuffle()
+    player.setQueueAndPlay(sample, listOf(sample), awaitExternalResolve = true)
+    assertEquals("sp_test", player.state.value.currentTrack?.id)
+
+    player.stopPlayback()
+    assertEquals(null, player.state.value.currentTrack)
+    assertTrue(player.state.value.queue.isEmpty())
+    assertTrue(!player.state.value.isPlaying)
+    assertTrue(!player.state.value.isBuffering)
+    assertTrue(player.state.value.shuffleEnabled)
+  }
+
+  @Test
+  fun `music bubble gestures control play, lyrics, menu, now playing, and stop returns idle`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.viewmodel.BunnyViewModel(app)
+    val sample = com.example.model.MusicTrack(
+      id = "sp_bubble_test",
+      title = "Another Life",
+      artist = "Motionless In White",
+      durationMs = 205_000L
+    )
+
+    // Idle gestures: 1x menu, 2x Chat AI, 3x Online Music, long press Settings
+    vm.onBubbleDoubleTap()
+    assertEquals(com.example.model.AppTab.CHAT_AI, vm.currentTab.value)
+    vm.onBubbleLongPress()
+    assertEquals(com.example.model.AppTab.SETTINGS, vm.currentTab.value)
+
+    // Active music gestures: 1x toggle play/pause, 2x lyric pill, 3x menu rail, long press Now Playing
+    vm.audioPlayer.setQueueAndPlay(sample, listOf(sample), awaitExternalResolve = true)
+    vm.navigateTo(com.example.model.AppTab.HOME)
+    assertEquals(com.example.model.OverlayMode.HIDDEN, vm.overlayMode.value)
+
+    vm.onBubbleTapped()
+    assertEquals(com.example.model.OverlayMode.HIDDEN, vm.overlayMode.value)
+
+    vm.onBubbleTripleTap()
+    assertEquals(com.example.model.OverlayMode.MENU_RAIL, vm.overlayMode.value)
+
+    vm.onBubbleLongPress()
+    assertEquals(com.example.model.AppTab.NOW_PLAYING, vm.currentTab.value)
+    assertEquals(com.example.model.OverlayMode.HIDDEN, vm.overlayMode.value)
+
+    // Stop music resets track and pops NOW_PLAYING back to previous screen
+    vm.stopMusicPlayback()
+    assertEquals(null, vm.playbackState.value.currentTrack)
+    assertEquals(com.example.model.AppTab.HOME, vm.currentTab.value)
   }
 }
