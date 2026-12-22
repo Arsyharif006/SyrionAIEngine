@@ -31,14 +31,31 @@ object DeviceAppLauncher {
         "yt" to listOf("youtube"),
         "yutub" to listOf("youtube"),
         "tt" to listOf("tiktok"),
+        "tik tok" to listOf("tiktok"),
         "fb" to listOf("facebook"),
         "tele" to listOf("telegram"),
         "tg" to listOf("telegram"),
+        "ml" to listOf("mobile legends", "mobile legends: bang bang"),
+        "mlbb" to listOf("mobile legends", "mobile legends: bang bang"),
+        "mobile legend" to listOf("mobile legends", "mobile legends: bang bang"),
+        "ff" to listOf("free fire", "garena free fire"),
+        "pubg" to listOf("pubg mobile"),
+        "codm" to listOf("call of duty"),
+        "genshin" to listOf("genshin impact"),
         "galeri" to listOf("gallery", "photos", "google photos", "galeri"),
         "kamera" to listOf("camera", "kamera"),
         "kalkulator" to listOf("calculator", "kalkulator"),
         "pengaturan" to listOf("settings", "setelan"),
-        "telepon" to listOf("phone", "telepon", "dialer")
+        "telepon" to listOf("phone", "telepon", "dialer"),
+        "maps" to listOf("google maps", "maps"),
+        "chrome" to listOf("chrome", "google chrome"),
+        "spotify" to listOf("spotify"),
+        "discord" to listOf("discord"),
+        "roblox" to listOf("roblox"),
+        "shopee" to listOf("shopee"),
+        "tokopedia" to listOf("tokopedia"),
+        "gojek" to listOf("gojek"),
+        "grab" to listOf("grab")
     )
 
     fun listInstalledApps(context: Context): List<InstalledAppInfo> {
@@ -60,15 +77,22 @@ object DeviceAppLauncher {
             .sortedBy { it.label.lowercase() }
     }
 
+    private fun normalizeAlphaNum(text: String): String {
+        return text.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     fun resolveInstalledApp(context: Context, appQuery: String): InstalledAppInfo? {
-        val clean = appQuery.trim().lowercase()
+        val clean = normalizeAlphaNum(appQuery)
         if (clean.isBlank()) return null
 
         val apps = listInstalledApps(context)
         val candidateNames = buildList {
             add(clean)
-            APP_ALIASES[clean]?.let { addAll(it) }
-        }
+            APP_ALIASES[clean]?.forEach { add(normalizeAlphaNum(it)) }
+        }.distinct()
 
         // Exact package-aware fast matches
         if (clean in setOf("wa", "whatsapp", "watsap", "whats app")) {
@@ -82,15 +106,29 @@ object DeviceAppLauncher {
             apps.firstOrNull { it.packageName == "com.instagram.android" }?.let { return it }
         }
 
+        // 1. Exact label match (normalized)
         for (target in candidateNames) {
-            apps.firstOrNull { it.label.equals(target, ignoreCase = true) }?.let { return it }
+            apps.firstOrNull { normalizeAlphaNum(it.label) == target }?.let { return it }
         }
+        // 2. Prefix match
         for (target in candidateNames) {
-            apps.firstOrNull { it.label.lowercase().startsWith(target) }?.let { return it }
+            apps.firstOrNull { normalizeAlphaNum(it.label).startsWith(target) }?.let { return it }
         }
+        // 3. Substring match
         for (target in candidateNames) {
-            apps.firstOrNull { it.label.lowercase().contains(target) }?.let { return it }
+            apps.firstOrNull { normalizeAlphaNum(it.label).contains(target) }?.let { return it }
         }
+        // 4. All-token match (e.g., "mobile legends" matches "Mobile Legends: Bang Bang")
+        for (target in candidateNames) {
+            val tokens = target.split(" ").filter { it.length >= 2 }
+            if (tokens.size >= 2) {
+                apps.firstOrNull { app ->
+                    val normLabel = normalizeAlphaNum(app.label)
+                    tokens.all { normLabel.contains(it) }
+                }?.let { return it }
+            }
+        }
+        // 5. Package name match
         return apps.firstOrNull { app ->
             val pkgLow = app.packageName.lowercase()
             candidateNames.any { pkgLow.contains(it.replace(" ", "")) }
@@ -128,7 +166,7 @@ object DeviceAppLauncher {
         if (!started) {
             return DeviceExecutionResult(
                 launched = false,
-                message = "Gagal membuka ${resolvedApp.label}."
+                message = "Gagal membuka ${resolvedApp.label}. Pastikan izin Overlay atau Aksesibilitas Syrion aktif."
             )
         }
 
@@ -159,7 +197,7 @@ object DeviceAppLauncher {
             val encoded = URLEncoder.encode(plan.searchQuery, "UTF-8")
             val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
                 setPackage(pkg)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             if (tryStartActivity(context, ytIntent)) return true
 
@@ -175,19 +213,28 @@ object DeviceAppLauncher {
         if (pkg == "com.instagram.android" && plan.tabTarget.equals("reels", ignoreCase = true)) {
             val reelsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.instagram.com/reels/")).apply {
                 setPackage(pkg)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             if (tryStartActivity(context, reelsIntent)) return true
         }
 
         // 3. Generic app launcher
         val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         } ?: return false
         return tryStartActivity(context, launchIntent)
     }
 
     private fun tryStartActivity(context: Context, intent: Intent): Boolean {
+        // AccessibilityService context is exempt from Android background activity launch restrictions
+        val a11yContext = SyrionAccessibilityService.getInstance()
+        if (a11yContext != null) {
+            val ok = runCatching {
+                a11yContext.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
         return runCatching {
             context.startActivity(intent)
             true

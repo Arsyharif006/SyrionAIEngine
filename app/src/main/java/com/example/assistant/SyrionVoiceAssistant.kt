@@ -34,8 +34,8 @@ data class VoiceAssistantUiState(
 )
 
 /**
- * Background / Always-available "Hai Syrion" wake-word & command listener using Android SpeechRecognizer.
- * Automatically pauses when Chat AI's manual mic button is active so SpeechRecognizer never collides.
+ * Background / Always-available "Hello Syrion" / "Hai Syrion" wake-word & command listener using Android SpeechRecognizer.
+ * Stops synchronously when Chat AI's manual mic button is active so SpeechRecognizer never collides.
  */
 class SyrionVoiceAssistant(private val appContext: Context) {
 
@@ -47,6 +47,7 @@ class SyrionVoiceAssistant(private val appContext: Context) {
     private val isPausedForExternalMic = AtomicBoolean(false)
     private var shouldRun = false
     private var restartScheduled = false
+    private var activeSessionSeq = 0
 
     var onCommandRecognized: ((String) -> Unit)? = null
 
@@ -60,15 +61,20 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun isCurrentlyActive(): Boolean {
+        return shouldRun && !isPausedForExternalMic.get() && (recognizer != null || _state.value.isListeningWake)
+    }
+
     fun setWakeWordEnabled(enabled: Boolean) {
         shouldRun = enabled
         _state.value = _state.value.copy(
             wakeWordEnabled = enabled,
             isListeningWake = false,
             isAwaitingCommand = false,
-            statusBadge = if (enabled) "Siap dipanggil \"Hai Syrion\"" else ""
+            statusBadge = if (enabled) "Siap dipanggil \"Hello Syrion\"" else ""
         )
-        mainHandler.post {
+        runOnMainSyncOrPost {
+            cancelScheduledRestart()
             if (enabled && hasRecordPermission() && !isPausedForExternalMic.get()) {
                 startListeningCycle()
             } else {
@@ -79,7 +85,8 @@ class SyrionVoiceAssistant(private val appContext: Context) {
 
     fun pauseForExternalMic() {
         isPausedForExternalMic.set(true)
-        mainHandler.post {
+        runOnMainSyncOrPost {
+            cancelScheduledRestart()
             stopRecognizerInternal()
         }
     }
@@ -87,10 +94,23 @@ class SyrionVoiceAssistant(private val appContext: Context) {
     fun resumeAfterExternalMic() {
         isPausedForExternalMic.set(false)
         mainHandler.post {
-            if (shouldRun && hasRecordPermission()) {
-                scheduleRestart(350L)
+            if (shouldRun && hasRecordPermission() && !isPausedForExternalMic.get()) {
+                scheduleRestart(400L)
             }
         }
+    }
+
+    private fun runOnMainSyncOrPost(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    private fun cancelScheduledRestart() {
+        restartScheduled = false
+        mainHandler.removeCallbacksAndMessages(null)
     }
 
     private fun startListeningCycle() {
@@ -103,14 +123,16 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         stopRecognizerInternal()
 
         val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }.getOrNull() ?: return
+        val sessionId = ++activeSessionSeq
         recognizer = rec
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                if (sessionId != activeSessionSeq) return
                 val awaiting = System.currentTimeMillis() < awaitingCommandUntilMs
                 _state.value = _state.value.copy(
                     isListeningWake = true,
                     isAwaitingCommand = awaiting,
-                    statusBadge = if (awaiting) "Syrion mendengarkan perintah..." else "Aktif · Ucapkan \"Hai Syrion\""
+                    statusBadge = if (awaiting) "Syrion aktif · Katakan perintahmu..." else "Aktif · Ucapkan \"Hello Syrion\""
                 )
             }
 
@@ -120,33 +142,38 @@ class SyrionVoiceAssistant(private val appContext: Context) {
             override fun onEndOfSpeech() {}
 
             override fun onError(error: Int) {
+                if (sessionId != activeSessionSeq) return
                 _state.value = _state.value.copy(isListeningWake = false)
+                if (isPausedForExternalMic.get() || !shouldRun) return
                 val delayMs = when (error) {
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1200L
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_AUDIO -> 1200L
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                         shouldRun = false
                         _state.value = _state.value.copy(wakeWordEnabled = false, statusBadge = "Izin mikrofon ditolak")
                         return
                     }
-                    else -> 420L
+                    else -> 380L
                 }
                 scheduleRestart(delayMs)
             }
 
             override fun onResults(results: Bundle?) {
+                if (sessionId != activeSessionSeq) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                val text = matches.firstOrNull().orEmpty().trim()
-                if (text.isNotBlank()) {
-                    handleTranscript(text, isFinal = true)
+                if (matches.isNotEmpty()) {
+                    handleTranscriptCandidates(matches, isFinal = true)
                 }
-                scheduleRestart(260L)
+                if (!isPausedForExternalMic.get() && shouldRun) {
+                    scheduleRestart(220L)
+                }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (sessionId != activeSessionSeq) return
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-                val text = matches.firstOrNull().orEmpty().trim()
-                if (text.isNotBlank()) {
-                    handleTranscript(text, isFinal = false)
+                if (matches.isNotEmpty()) {
+                    handleTranscriptCandidates(matches, isFinal = false)
                 }
             }
 
@@ -158,8 +185,11 @@ class SyrionVoiceAssistant(private val appContext: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2200L)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
         }
         runCatching {
             rec.startListening(intent)
@@ -169,41 +199,63 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         }
     }
 
-    private fun handleTranscript(text: String, isFinal: Boolean) {
+    private fun handleTranscriptCandidates(candidates: List<String>, isFinal: Boolean) {
+        val cleanedCandidates = candidates.map { it.trim() }.filter { it.isNotBlank() }
+        if (cleanedCandidates.isEmpty()) return
+
+        // Check all STT hypotheses for wake word (e.g. "Hello Syrion" / "Hello Shirien")
+        for (candidate in cleanedCandidates) {
+            val wake = VoiceCommandParser.parseWakeWordTrigger(candidate)
+            if (wake.triggered) {
+                handleTriggeredWake(candidate, wake, isFinal)
+                return
+            }
+        }
+
+        // No wake word in this utterance; process if we are already awaiting a follow-up command
+        val primary = cleanedCandidates.first()
+        val now = System.currentTimeMillis()
+        if (now < awaitingCommandUntilMs) {
+            if (isFinal) {
+                awaitingCommandUntilMs = 0L
+                dispatchCommand(primary)
+            } else {
+                // Extend follow-up window while user is actively speaking
+                awaitingCommandUntilMs = now + 8_000L
+                _state.value = _state.value.copy(
+                    isAwaitingCommand = true,
+                    lastHeardText = primary,
+                    statusBadge = "Mendengarkan: \"$primary\""
+                )
+            }
+        }
+    }
+
+    private fun handleTriggeredWake(fullText: String, wake: WakeParseResult, isFinal: Boolean) {
         val now = System.currentTimeMillis()
         val awaiting = now < awaitingCommandUntilMs
 
-        val wake = VoiceCommandParser.parseWakeWordTrigger(text)
-        if (wake.triggered) {
-            if (wake.trailingCommand.isBlank()) {
-                // User only said "Hai Syrion" -> chime and open follow-up window
-                if (!awaiting) {
-                    playWakeChimeAndHaptic()
-                }
-                awaitingCommandUntilMs = now + 10_000L
-                _state.value = _state.value.copy(
-                    isAwaitingCommand = true,
-                    lastHeardText = text,
-                    statusBadge = "Hai! Katakan perintahmu..."
-                )
-            } else if (isFinal) {
+        if (wake.trailingCommand.isBlank()) {
+            if (!awaiting) {
                 playWakeChimeAndHaptic()
-                awaitingCommandUntilMs = 0L
-                dispatchCommand(wake.trailingCommand)
-            } else {
-                // Show live partial feedback while user speaks the command
-                _state.value = _state.value.copy(
-                    isAwaitingCommand = true,
-                    lastHeardText = wake.trailingCommand,
-                    statusBadge = "Mendengarkan: \"${wake.trailingCommand}\""
-                )
             }
-            return
-        }
-
-        if (awaiting && isFinal) {
+            awaitingCommandUntilMs = now + 12_000L
+            _state.value = _state.value.copy(
+                isAwaitingCommand = true,
+                lastHeardText = fullText,
+                statusBadge = "Syrion aktif! Katakan perintahmu..."
+            )
+        } else if (isFinal) {
+            playWakeChimeAndHaptic()
             awaitingCommandUntilMs = 0L
-            dispatchCommand(text)
+            dispatchCommand(wake.trailingCommand)
+        } else {
+            awaitingCommandUntilMs = now + 10_000L
+            _state.value = _state.value.copy(
+                isAwaitingCommand = true,
+                lastHeardText = wake.trailingCommand,
+                statusBadge = "Mendengarkan: \"${wake.trailingCommand}\""
+            )
         }
     }
 
@@ -234,12 +286,16 @@ class SyrionVoiceAssistant(private val appContext: Context) {
     }
 
     private fun stopRecognizerInternal() {
-        runCatching {
-            recognizer?.stopListening()
-            recognizer?.cancel()
-            recognizer?.destroy()
-        }
+        activeSessionSeq++
+        val old = recognizer
         recognizer = null
+        if (old != null) {
+            runCatching {
+                old.stopListening()
+                old.cancel()
+                old.destroy()
+            }
+        }
         _state.value = _state.value.copy(isListeningWake = false)
     }
 
@@ -268,7 +324,7 @@ class SyrionVoiceAssistant(private val appContext: Context) {
 
     fun release() {
         shouldRun = false
-        mainHandler.removeCallbacksAndMessages(null)
-        mainHandler.post { stopRecognizerInternal() }
+        cancelScheduledRestart()
+        runOnMainSyncOrPost { stopRecognizerInternal() }
     }
 }

@@ -189,9 +189,9 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SettingsToggleCard(
-                title = "Panggil \"Hai Syrion\" (Voice Wake)",
+                title = "Panggil \"Hello Syrion\" (Voice Wake)",
                 subtitle = if (hasRecordAudio && prefs.wakeWordEnabled) {
-                    "Aktif · Ucapkan \"Hai Syrion, buka WhatsApp lalu buka chat dari Ibu\" tanpa buka Chat AI"
+                    "Aktif · Ucapkan \"Hello Syrion, buka WhatsApp dan buka chat dari Ibu\" di mana saja"
                 } else {
                     "Aktifkan asisten suara terintegrasi agar Syrion bisa dipanggil kapan saja"
                 },

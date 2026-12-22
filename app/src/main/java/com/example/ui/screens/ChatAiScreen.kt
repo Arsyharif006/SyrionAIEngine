@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -69,9 +73,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,102 +140,216 @@ fun ChatAiScreen(
     onNextTrack: () -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var input by remember { mutableStateOf("") }
     var isSttListening by remember { mutableStateOf(false) }
     var sttPartialText by remember { mutableStateOf("") }
     var sttErrorText by remember { mutableStateOf<String?>(null) }
     var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var sttSessionId by remember { mutableIntStateOf(0) }
+    var sttStartJob by remember { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
 
-    fun stopManualStt() {
-        runCatching {
-            activeRecognizer?.stopListening()
-            activeRecognizer?.cancel()
-            activeRecognizer?.destroy()
-        }
+    fun releaseRecognizerOnly() {
+        sttSessionId++
+        sttStartJob?.cancel()
+        sttStartJob = null
+        val old = activeRecognizer
         activeRecognizer = null
+        if (old != null) {
+            runCatching {
+                old.stopListening()
+                old.cancel()
+            }
+            mainHandler.post {
+                runCatching { old.destroy() }
+            }
+        }
+    }
+
+    fun stopManualStt() {
+        releaseRecognizerOnly()
         isSttListening = false
         sttPartialText = ""
         onPauseWakeWordForStt(false)
     }
 
-    fun startManualStt() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            sttErrorText = "Speech-to-Text tidak tersedia di perangkat ini"
-            return
+    val systemVoiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        isSttListening = false
+        sttPartialText = ""
+        onPauseWakeWordForStt(false)
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                input = ""
+                onSendMessage(spoken)
+            }
         }
-        stopManualStt()
-        sttErrorText = null
-        onPauseWakeWordForStt(true)
-        val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
-        if (rec == null) {
-            sttErrorText = "Gagal memulai mikrofon Speech-to-Text"
-            onPauseWakeWordForStt(false)
-            return
-        }
-        activeRecognizer = rec
-        isSttListening = true
-        rec.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                sttPartialText = "Mendengarkan..."
-            }
+    }
 
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-
-            override fun onError(error: Int) {
-                isSttListening = false
-                sttPartialText = ""
-                activeRecognizer?.destroy()
-                activeRecognizer = null
-                onPauseWakeWordForStt(false)
-                if (error != SpeechRecognizer.ERROR_CLIENT && error != SpeechRecognizer.ERROR_NO_MATCH) {
-                    sttErrorText = "Suara kurang jelas, silakan coba lagi"
-                }
-            }
-
-            override fun onResults(results: Bundle?) {
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
-                isSttListening = false
-                sttPartialText = ""
-                activeRecognizer?.destroy()
-                activeRecognizer = null
-                onPauseWakeWordForStt(false)
-                if (spoken.isNotBlank()) {
-                    input = ""
-                    onSendMessage(spoken)
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
-                if (partial.isNotBlank()) {
-                    sttPartialText = partial
-                    input = partial
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
+    fun launchSystemVoiceDialog() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara perintah atau pertanyaan untuk Syrion...")
         }
-        runCatching { rec.startListening(intent) }.onFailure {
-            stopManualStt()
-            sttErrorText = "Mikrofon sedang sibuk"
+        onPauseWakeWordForStt(true)
+        runCatching {
+            systemVoiceLauncher.launch(intent)
+        }.onFailure {
+            isSttListening = false
+            sttPartialText = ""
+            onPauseWakeWordForStt(false)
+            sttErrorText = "Layanan Speech-to-Text tidak ditemukan di perangkat ini"
+        }
+    }
+
+    fun startManualStt() {
+        releaseRecognizerOnly()
+        sttErrorText = null
+        onPauseWakeWordForStt(true)
+
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            launchSystemVoiceDialog()
+            return
+        }
+
+        isSttListening = true
+        sttPartialText = "Menyiapkan mikrofon..."
+        val sessionId = sttSessionId
+
+        sttStartJob = coroutineScope.launch {
+            // Give the wake-word recognizer time to release the mic & binder if it was active
+            if (wakeWordEnabled) {
+                delay(240L)
+            }
+            if (sessionId != sttSessionId) return@launch
+
+            val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+            if (rec == null) {
+                isSttListening = false
+                sttPartialText = ""
+                launchSystemVoiceDialog()
+                return@launch
+            }
+
+            activeRecognizer = rec
+            val startedAtMs = SystemClock.elapsedRealtime()
+            var hasSpeechStarted = false
+
+            rec.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (sessionId != sttSessionId) return
+                    sttPartialText = "Mendengarkan..."
+                }
+
+                override fun onBeginningOfSpeech() {
+                    if (sessionId != sttSessionId) return
+                    hasSpeechStarted = true
+                }
+
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+
+                override fun onError(error: Int) {
+                    if (sessionId != sttSessionId) return
+                    val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+                    if (activeRecognizer === rec) {
+                        activeRecognizer = null
+                    }
+                    mainHandler.post { runCatching { rec.destroy() } }
+                    isSttListening = false
+                    sttPartialText = ""
+
+                    val isEarlyStartupFailure = !hasSpeechStarted && elapsedMs < 1400L && (
+                        error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == SpeechRecognizer.ERROR_AUDIO ||
+                            error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == 12 || error == 13
+                        )
+                    if (isEarlyStartupFailure) {
+                        launchSystemVoiceDialog()
+                        return
+                    }
+
+                    onPauseWakeWordForStt(false)
+                    sttErrorText = when (error) {
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Koneksi internet diperlukan untuk Speech-to-Text"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Izin mikrofon diperlukan untuk perintah suara"
+                        SpeechRecognizer.ERROR_AUDIO -> "Mikrofon sedang digunakan aplikasi lain"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Layanan suara sedang sibuk, silakan coba lagi"
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                        SpeechRecognizer.ERROR_NO_MATCH -> "Suara kurang jelas, silakan coba lagi"
+                        else -> "Gagal mengenali suara (kode $error)"
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    if (sessionId != sttSessionId) return
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (activeRecognizer === rec) {
+                        activeRecognizer = null
+                    }
+                    mainHandler.post { runCatching { rec.destroy() } }
+                    isSttListening = false
+                    sttPartialText = ""
+                    onPauseWakeWordForStt(false)
+                    if (spoken.isNotBlank()) {
+                        input = ""
+                        onSendMessage(spoken)
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (sessionId != sttSessionId) return
+                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    if (partial.isNotBlank()) {
+                        hasSpeechStarted = true
+                        sttPartialText = partial
+                        input = partial
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+            }
+            runCatching { rec.startListening(intent) }.onFailure {
+                if (activeRecognizer === rec) {
+                    activeRecognizer = null
+                }
+                mainHandler.post { runCatching { rec.destroy() } }
+                isSttListening = false
+                sttPartialText = ""
+                launchSystemVoiceDialog()
+            }
         }
     }
 
@@ -396,8 +519,8 @@ fun ChatAiScreen(
                         Text(
                             text = when {
                                 voiceState.isAwaitingCommand -> "Katakan perintah..."
-                                isWakeActive -> "\"Hai Syrion\" Aktif"
-                                else -> "Aktifkan \"Hai Syrion\""
+                                isWakeActive -> "\"Hello Syrion\" Aktif"
+                                else -> "Aktifkan \"Hello Syrion\""
                             },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                             color = BunnyWhite
@@ -556,9 +679,10 @@ fun ChatAiScreen(
         // Quick Prompts (visible when conversation is fresh or user wants instant music/library/app actions)
         val prompts = remember(libraryCount, playback.currentTrack) {
             buildList {
+                add("Buka WhatsApp dan buka chat dari Ibu")
+                add("Buka Instagram dan buka tab Reels")
+                add("Setelkan lagu In Another Life")
                 add("Buka YouTube lalu search channel droomp")
-                add("Buka Instagram buka tab Reels")
-                add("Buka WhatsApp lalu buka chat dari Ibu")
                 add("Pilihkan 5 lagu chill malam ini")
                 if (libraryCount > 0) {
                     add("Buat antrean dari Music Library saya")

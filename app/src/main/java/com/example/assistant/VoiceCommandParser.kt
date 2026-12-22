@@ -15,10 +15,15 @@ data class DeviceCommandPlan(
     val preferChannel: Boolean = false
 )
 
+data class MusicCommandPlan(
+    val query: String,
+    val preferLibraryOnly: Boolean = false
+)
+
 object VoiceCommandParser {
 
     private val WAKE_REGEX = Regex(
-        """\b(?:hai|hey|halo|hello|hi|oke|ok|oy|eh)\s+(?:syrion|sirion|syirion|serion|suryon|cyrion|syrian|siri\s*on|siriyon)\b[\s,.:;!?-]*(.*)""",
+        """\b(?:hai|hey|halo|hello|hi|oke|ok|oy|eh)[\s,.:;!?-]+(?:syrion|sirion|syirion|shirien|shirion|shyrion|shirin|syrien|serion|serian|sirian|cerion|suryon|cyrion|syrian|siri\s*on|siriyon|siren|sarion|cireon)\b[\s,.:;!?-]*(.*)""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 
@@ -74,30 +79,63 @@ object VoiceCommandParser {
         }
     }
 
-    fun parseHeuristicDeviceCommand(rawInput: String): DeviceCommandPlan? {
-        val normalized = rawInput.trim()
-            .replace(Regex("""^(?:tolong|coba|please|bisa|ayo|silakan)\s+""", RegexOption.IGNORE_CASE), "")
-            .trim()
+    fun parseHeuristicMusicCommand(rawInput: String): MusicCommandPlan? {
+        val normalized = stripLeadingPoliteFillers(rawInput)
         if (normalized.isBlank()) return null
 
-        // Must express an open/launch/search/tab/chat action intent
+        val musicMatch = Regex(
+            """^(?:setel(?:kan|in)?|stel(?:kan|in)?|putar(?:kan|in)?|mainkan|play|dengar(?:kan|in)?|dengerin|nyalakan)\s+(.+)""",
+            RegexOption.IGNORE_CASE
+        ).find(normalized) ?: return null
+
+        var body = musicMatch.groupValues[1].trim()
+        if (body.isBlank()) return null
+
+        // Do not hijack game/app launches like "mainkan game Mobile Legends"
+        if (Regex("""^(?:game|gim|permainan|aplikasi|app)\b""", RegexOption.IGNORE_CASE).containsMatchIn(body)) {
+            return null
+        }
+
+        val preferLibraryOnly = Regex("""\b(?:di|dari)\s+(?:library|koleksi|musik saya)\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(body)
+
+        body = body
+            .replace(Regex("""^(?:lagu|musik|song|track|audio)(?:\s+(?:berjudul|judul))?\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:di|dari)\s+(?:library(?:\s+aplikasi)?(?:\s+syrion)?|aplikasi\s+syrion|syrion|koleksi(?:\s+saya)?)\b.*$""", RegexOption.IGNORE_CASE), "")
+            .let { cleanTrailingFillers(it) }
+
+        if (body.length < 2) return null
+        if (body.lowercase() in setOf("lagu", "musik", "song", "music", "video", "youtube", "instagram", "tiktok")) {
+            return null
+        }
+
+        return MusicCommandPlan(
+            query = body,
+            preferLibraryOnly = preferLibraryOnly
+        )
+    }
+
+    fun parseHeuristicDeviceCommand(rawInput: String): DeviceCommandPlan? {
+        val normalized = stripLeadingPoliteFillers(rawInput)
+        if (normalized.isBlank()) return null
+
+        // Support "buka...", "bukakan...", "open...", "jalankan...", "pindah ke...", "mainkan game ..."
         val openMatch = Regex(
-            """^(?:buka(?:kan|in)?|open|jalankan|launch)\s+(.+)""",
+            """^(?:buka(?:kan|in)?|open|jalankan|launch|pindah(?:\s+ke)?|ganti(?:\s+ke)?|switch(?:\s+to)?|mainkan(?=\s+(?:game|gim|permainan)\b))\s+(.+)""",
             RegexOption.IGNORE_CASE
         ).find(normalized) ?: return null
 
         val body = openMatch.groupValues[1].trim()
         if (body.isBlank()) return null
 
-        // Split multi-step connectors: "lalu", "terus", "kemudian", "dan", "then", comma, or second "buka"
+        // Split multi-step connectors: "lalu", "terus", "dan buka...", comma, or second action verb
         val stepSplitRegex = Regex(
-            """\s+(?:lalu|terus|trs|kemudian|habis itu|lanjut|then|and then|,)\s+|\s+(?=(?:buka|cari|search|ketik|pilih|masuk ke|tab|chat|grup|group)\b)""",
+            """\s+(?:lalu|terus|trs|kemudian|habis itu|lanjut|then|and then|,)\s+|\s+(?:dan|and)\s+(?=(?:buka|bukakan|bukain|cari|carikan|search|ketik|pilih|masuk|ke|tab|chat|grup|group)\b)|\s+(?=(?:buka|bukakan|bukain|cari|carikan|search|ketik|pilih|masuk ke|tab|chat|grup|group)\b)""",
             RegexOption.IGNORE_CASE
         )
         val parts = body.split(stepSplitRegex).map { it.trim() }.filter { it.isNotBlank() }
         if (parts.isEmpty()) return null
 
-        // Guard against web/in-app music commands unless clearly targeting a phone app
         val firstPart = cleanAppTarget(parts.first())
         if (firstPart.isBlank()) return null
 
@@ -110,7 +148,7 @@ object VoiceCommandParser {
             val s = step.trim()
             // 1. Tab target: "buka tab reels", "ke tab reels", "tab shorts"
             val tabMatch = Regex(
-                """(?:buka\s+|ke\s+|pilih\s+|masuk\s+)?tab\s+(.+)""",
+                """(?:buka(?:kan|in)?\s+|ke\s+|pilih\s+|masuk(?:\s+ke)?\s+)?tab\s+(.+)""",
                 RegexOption.IGNORE_CASE
             ).find(s)
             if (tabMatch != null) {
@@ -120,7 +158,7 @@ object VoiceCommandParser {
 
             // 2. Chat / group target: "buka chat dari ibu", "chat ibu", "buka grup FBI", "kirim pesan ke ibu"
             val chatMatch = Regex(
-                """(?:buka\s+|cari\s+|masuk\s+ke\s+)?(?:chat|obrolan|pesan|kontak|grup|group)\s+(?:dari\s+|ke\s+|sama\s+|dengan\s+|bernama\s+)?(.+)""",
+                """(?:buka(?:kan|in)?\s+|cari(?:kan|in)?\s+|masuk\s+ke\s+|kirim\s+)?(?:chat|obrolan|pesan|kontak|grup|group)\s+(?:dari\s+|ke\s+|sama\s+|dengan\s+|bernama\s+)?(.+)""",
                 RegexOption.IGNORE_CASE
             ).find(s)
             if (chatMatch != null) {
@@ -143,8 +181,8 @@ object VoiceCommandParser {
                 continue
             }
 
-            // 4. Bare "buka reels" right after "buka instagram"
-            val bareOpenMatch = Regex("""^(?:buka(?:kan|in)?|ke|pilih)\s+(.+)""", RegexOption.IGNORE_CASE).find(s)
+            // 4. Bare "buka reels" or "masuk ke reels" right after "buka instagram"
+            val bareOpenMatch = Regex("""^(?:buka(?:kan|in)?|ke|pilih|masuk(?:\s+ke)?)\s+(.+)""", RegexOption.IGNORE_CASE).find(s)
             if (bareOpenMatch != null) {
                 val target = cleanTrailingFillers(bareOpenMatch.groupValues[1])
                 if (target.equals("reels", true) || target.equals("shorts", true) ||
@@ -174,15 +212,26 @@ object VoiceCommandParser {
         )
     }
 
+    private fun stripLeadingPoliteFillers(rawInput: String): String {
+        var cur = rawInput.trim()
+        val prefixRegex = Regex("""^(?:tolong(?:\s+dong)?|coba|please|bisa|ayo|silakan|minta\s+tolong)\s+""", RegexOption.IGNORE_CASE)
+        repeat(3) {
+            val next = cur.replace(prefixRegex, "").trim()
+            if (next == cur) return cur
+            cur = next
+        }
+        return cur
+    }
+
     private fun cleanAppTarget(raw: String): String {
         return raw
-            .replace(Regex("""^(?:aplikasi|app)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^(?:aplikasi|app|game|gim|permainan)\s+""", RegexOption.IGNORE_CASE), "")
             .let { cleanTrailingFillers(it) }
     }
 
     private fun cleanTrailingFillers(raw: String): String {
         return raw.trim()
-            .replace(Regex("""\s+(?:dong|ya|yah|deh|sih|tolong|please)$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:dong|ya|yah|deh|sih|tolong|please|sekarang)$""", RegexOption.IGNORE_CASE), "")
             .trim(',', '.', '!', '?', '"', '\'', ' ')
     }
 }

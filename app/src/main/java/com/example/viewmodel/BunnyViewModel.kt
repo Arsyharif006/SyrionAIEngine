@@ -792,14 +792,34 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 isUser = true,
                 text = event.command
             )
+            val recList = event.playedTrack?.let { t ->
+                val inLib = libraryTracks.value.any { it.id == t.id }
+                listOf(
+                    AiRecommendedTrack(
+                        id = "voice_${t.id}",
+                        title = t.title,
+                        artist = t.artist,
+                        artworkUrl = t.artworkUrl,
+                        durationMs = t.durationMs,
+                        resolvedTrack = t,
+                        isInLibrary = inLib,
+                        isResolving = false
+                    )
+                )
+            }.orEmpty()
             val botMsg = ChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
-                text = result.message
+                text = result.message,
+                recommendedTracks = recList
             )
             _chatMessages.value = _chatMessages.value + userMsg + botMsg
             saveChatHistoryAsync()
             showToast(result.message)
+        } else if (result != null && result.message.isNotBlank()) {
+            showToast(result.message)
+            navigateTo(AppTab.CHAT_AI)
+            sendChatMessage(event.command)
         } else {
             navigateTo(AppTab.CHAT_AI)
             sendChatMessage(event.command)
@@ -811,7 +831,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         val cleanPrompt = prompt.trim()
         val attachedCtx = _activePageContext.value
 
-        // Fast-path: execute clear device app automation commands immediately
+        // Fast-path 1: execute clear device app automation commands immediately
         val heuristicPlan = if (attachedCtx == null) {
             VoiceCommandParser.parseHeuristicDeviceCommand(cleanPrompt)
         } else {
@@ -835,6 +855,17 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 showToast(execResult.message)
                 return
             }
+        }
+
+        // Fast-path 2: execute direct music play commands (search Library first, then online, then auto-play)
+        val musicPlan = if (attachedCtx == null) {
+            VoiceCommandParser.parseHeuristicMusicCommand(cleanPrompt)
+        } else {
+            null
+        }
+        if (musicPlan != null) {
+            executeDirectChatMusicPlay(cleanPrompt, musicPlan.query, musicPlan.preferLibraryOnly)
+            return
         }
 
         val userMsg = ChatMessage(
@@ -938,6 +969,96 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 Log.e(TAG, "Chat failed", e)
                 _chatError.value = e.localizedMessage ?: "Gagal terhubung ke Gemini AI"
                 _chatMessages.value = _chatMessages.value.filterNot { it.id == botId }
+            } finally {
+                _isChatGenerating.value = false
+            }
+        }
+    }
+
+    private fun executeDirectChatMusicPlay(
+        rawPrompt: String,
+        query: String,
+        preferLibraryOnly: Boolean
+    ) {
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = rawPrompt
+        )
+        val botId = UUID.randomUUID().toString()
+        val pendingBot = ChatMessage(
+            id = botId,
+            isUser = false,
+            text = "Mencari \"$query\" di Library Syrion...",
+            isStreaming = true
+        )
+        _chatMessages.value = _chatMessages.value + userMsg + pendingBot
+        _isChatGenerating.value = true
+        _chatError.value = null
+
+        viewModelScope.launch {
+            try {
+                val libMatch = graph.findBestTrackInLibrary(query)
+                if (libMatch != null) {
+                    val rec = AiRecommendedTrack(
+                        id = "lib_${libMatch.id}",
+                        title = libMatch.title,
+                        artist = libMatch.artist,
+                        artworkUrl = libMatch.artworkUrl,
+                        durationMs = libMatch.durationMs,
+                        resolvedTrack = libMatch,
+                        isInLibrary = true,
+                        isResolving = false
+                    )
+                    val msgText = "Memutar \"${libMatch.title}\" - ${libMatch.artist} dari Library Syrion."
+                    _chatMessages.value = _chatMessages.value.map {
+                        if (it.id == botId) it.copy(text = msgText, isStreaming = false, recommendedTracks = listOf(rec)) else it
+                    }
+                    saveChatHistoryAsync()
+                    playTrack(libMatch, libraryTracks.value)
+                    showToast(msgText)
+                    return@launch
+                }
+
+                if (preferLibraryOnly) {
+                    val msgText = "Lagu \"$query\" belum ditemukan di Music Library kamu."
+                    _chatMessages.value = _chatMessages.value.map {
+                        if (it.id == botId) it.copy(text = msgText, isStreaming = false) else it
+                    }
+                    saveChatHistoryAsync()
+                    return@launch
+                }
+
+                val onlineHits = withContext(Dispatchers.IO) {
+                    runCatching { musicRepo.searchOnlineMusic(query) }.getOrDefault(emptyList())
+                }
+                val best = onlineHits.firstOrNull()
+                if (best != null) {
+                    val inLib = libraryTracks.value.any { it.id == best.id }
+                    val rec = AiRecommendedTrack(
+                        id = "online_${best.id}",
+                        title = best.title,
+                        artist = best.artist,
+                        artworkUrl = best.artworkUrl,
+                        durationMs = best.durationMs,
+                        resolvedTrack = best,
+                        isInLibrary = inLib,
+                        isResolving = false
+                    )
+                    val msgText = "Lagu tidak ada di Library, langsung memutar \"${best.title}\" - ${best.artist}."
+                    _chatMessages.value = _chatMessages.value.map {
+                        if (it.id == botId) it.copy(text = msgText, isStreaming = false, recommendedTracks = listOf(rec)) else it
+                    }
+                    saveChatHistoryAsync()
+                    playTrack(best, onlineHits)
+                    showToast("Memutar \"${best.title}\"")
+                } else {
+                    val msgText = "Lagu \"$query\" belum ditemukan di Library maupun katalog online."
+                    _chatMessages.value = _chatMessages.value.map {
+                        if (it.id == botId) it.copy(text = msgText, isStreaming = false) else it
+                    }
+                    saveChatHistoryAsync()
+                }
             } finally {
                 _isChatGenerating.value = false
             }
@@ -1310,9 +1431,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 if (graph.voiceAssistant.hasRecordPermission()) {
                     BunnyAssistantOverlayService.start(getApplication())
-                    showToast("Asisten suara \"Hai Syrion\" aktif")
+                    showToast("Asisten suara \"Hello Syrion\" aktif")
                 } else {
-                    showToast("Berikan izin mikrofon agar \"Hai Syrion\" dapat mendengar")
+                    showToast("Berikan izin mikrofon agar \"Hello Syrion\" dapat mendengar")
                 }
             } else if (!preferences.value.systemOverlayEnabled) {
                 BunnyAssistantOverlayService.stop(getApplication())

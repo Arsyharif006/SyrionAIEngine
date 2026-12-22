@@ -88,7 +88,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        BunnyServiceGraph.get(this).isAppForeground.value = true
+        val graph = BunnyServiceGraph.get(this)
+        graph.isAppForeground.value = true
+        val prefs = viewModel.preferences.value
+        val needOverlay = prefs.overlayEnabled && prefs.systemOverlayEnabled && Settings.canDrawOverlays(this)
+        val needWake = prefs.wakeWordEnabled && graph.voiceAssistant.hasRecordPermission()
+        if (needOverlay || needWake) {
+            BunnyAssistantOverlayService.start(this)
+        }
     }
 
     override fun onStop() {
@@ -99,7 +106,7 @@ class MainActivity : ComponentActivity() {
         val needOverlay = prefs.overlayEnabled && prefs.systemOverlayEnabled && Settings.canDrawOverlays(this)
         val needWake = prefs.wakeWordEnabled && graph.voiceAssistant.hasRecordPermission()
         if (needOverlay || needWake) {
-            BunnyAssistantOverlayService.start(this)
+            runCatching { BunnyAssistantOverlayService.start(this) }
         }
     }
 

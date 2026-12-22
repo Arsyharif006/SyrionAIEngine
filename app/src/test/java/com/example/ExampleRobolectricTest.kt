@@ -302,6 +302,35 @@ class ExampleRobolectricTest {
     assertEquals("whatsapp", waGroupPlan?.appQuery)
     assertEquals("FBI", waGroupPlan?.chatTarget)
 
+    val wakeShirien = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger(
+      "Hello Shirien tolong buka WhatsApp dan buka chat dari Ibu"
+    )
+    assertTrue(wakeShirien.triggered)
+    assertEquals("tolong buka WhatsApp dan buka chat dari Ibu", wakeShirien.trailingCommand)
+
+    val waDanPlan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      wakeShirien.trailingCommand
+    )
+    assertEquals("WhatsApp", waDanPlan?.appQuery)
+    assertEquals("Ibu", waDanPlan?.chatTarget)
+
+    val igDanPlan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "buka Instagram dan buka tab Reels"
+    )
+    assertEquals("Instagram", igDanPlan?.appQuery)
+    assertEquals("Reels", igDanPlan?.tabTarget)
+
+    val mlPlan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "tolong bukakan game Mobile Legends"
+    )
+    assertEquals("Mobile Legends", mlPlan?.appQuery)
+
+    val musicPlan = com.example.assistant.VoiceCommandParser.parseHeuristicMusicCommand(
+      "tolong setelkan lagu In Another Life"
+    )
+    assertEquals("In Another Life", musicPlan?.query)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseHeuristicMusicCommand("mainkan game Mobile Legends") == null)
+
     val aiRaw = """
       Baik, saya buka Instagram ke tab Reels untukmu.
       [[ACTION: {"app":"Instagram","search":"","tab":"Reels","chat":""}]]

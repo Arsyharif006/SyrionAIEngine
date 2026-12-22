@@ -120,12 +120,27 @@ class SyrionAccessibilityService : AccessibilityService() {
         repeat(8) {
             val root = rootInActiveWindow ?: return@repeat
             val nodes = collectAllNodes(root)
-            val candidate = nodes.firstOrNull { node ->
+            val matching = nodes.filter { node ->
                 val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
                 (text == normalized || desc == normalized ||
                     text.contains(normalized) || desc.contains(normalized)) &&
                     (node.isClickable || findClickableParent(node) != null)
+            }
+            val candidate = matching.minByOrNull { node ->
+                val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val isNavId = viewId.contains("tab") || viewId.contains("clips") ||
+                    viewId.contains("reels") || viewId.contains("nav") || viewId.contains("bottom")
+                val isExact = text == normalized || desc == normalized
+                when {
+                    isExact && isNavId -> 0
+                    isExact && !node.isSelected -> 1
+                    isExact -> 2
+                    isNavId -> 3
+                    else -> 4
+                }
             }
             if (candidate != null && clickNodeOrAncestor(candidate)) {
                 Log.i(A11Y_TAG, "Clicked tab '$tabTarget'")
@@ -217,12 +232,14 @@ class SyrionAccessibilityService : AccessibilityService() {
     private fun findSearchInputNode(): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
         val nodes = collectAllNodes(root)
-        return nodes.firstOrNull { node ->
+        val editables = nodes.filter { node ->
             val cls = node.className?.toString().orEmpty()
-            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-            val isEditable = node.isEditable || cls.contains("EditText", ignoreCase = true)
-            isEditable && (viewId.contains("search") || viewId.isBlank() || node.isFocused || true)
+            node.isEditable || cls.contains("EditText", ignoreCase = true)
         }
+        return editables.firstOrNull {
+            val viewId = it.viewIdResourceName?.lowercase().orEmpty()
+            it.isFocused || viewId.contains("search")
+        } ?: editables.firstOrNull()
     }
 
     private fun findResultNodeByQuery(
@@ -298,6 +315,8 @@ class SyrionAccessibilityService : AccessibilityService() {
         val isServiceConnected: StateFlow<Boolean> = _isServiceConnected.asStateFlow()
 
         fun isEnabled(): Boolean = instance != null
+
+        fun getInstance(): SyrionAccessibilityService? = instance
 
         fun enqueueTask(task: AutomationTask) {
             pendingTask = task

@@ -200,7 +200,7 @@ class BunnyAssistantOverlayService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val wakeText = if (graph.voiceAssistant.state.value.wakeWordEnabled) {
-            "Panggil \"Hai Syrion\" kapan saja atau ketuk bubble"
+            "Ucapkan \"Hello Syrion\" kapan saja atau ketuk bubble"
         } else {
             "Ketuk 1x bubble untuk menu, 2x untuk lirik mengambang"
         }
@@ -481,6 +481,9 @@ class BunnyAssistantOverlayService : Service() {
                 if (lastWakePref != prefs.wakeWordEnabled) {
                     lastWakePref = prefs.wakeWordEnabled
                     graph.voiceAssistant.setWakeWordEnabled(prefs.wakeWordEnabled)
+                    startForegroundSafe()
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm?.notify(NOTIFICATION_ID, buildNotification())
                 }
 
                 val canOverlay = Settings.canDrawOverlays(this@BunnyAssistantOverlayService)
