@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Syrion</string>
+    <string name="accessibility_service_description">Mengizinkan asisten suara Syrion menjalankan langkah otomatis di aplikasi lain (seperti membuka tab Reels, mencari channel di YouTube, atau membuka chat WhatsApp) hanya saat Anda memberi perintah.</string>
 </resources>

@@ -1,8 +1,13 @@
 package com.example.ai
 
 import android.util.Log
+import com.example.assistant.VoiceCommandParser
 import com.example.model.AiModelSpec
+import com.example.model.AiRecommendedTrack
+import com.example.model.BrowserPageContext
 import com.example.model.ChatMessage
+import com.example.model.MusicPlaylist
+import com.example.model.MusicTrack
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -38,11 +43,13 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded",
 )
 
+private val SONG_TAG_REGEX = Regex("""\[\[SONG:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*]]""", RegexOption.IGNORE_CASE)
+
 val SUPPORTED_AI_MODELS = listOf(
     AiModelSpec(
         modelId = "gemini-4-hydrogen",
         label = "Gemini Hydrogen (Default)",
-        subtitle = "Cepat & cerdas untuk obrolan umum dan analisis link",
+        subtitle = "Cepat & cerdas untuk obrolan umum, lagu, dan analisis halaman",
         badge = "LOW Thinking"
     ),
     AiModelSpec(
@@ -59,12 +66,27 @@ val SUPPORTED_AI_MODELS = listOf(
     )
 )
 
+data class ParsedSongCandidate(
+    val title: String,
+    val artist: String
+)
+
 class ChatAiRepository {
     private val systemPrompt = content {
         text(
-            "Kamu adalah asisten Chat AI di dalam aplikasi Syrion. " +
-                "Jawab dengan bahasa Indonesia yang ramah, ringkas, jelas, dan membantu. " +
-                "Jika pengguna bertanya dalam bahasa lain, sesuaikan dengan bahasanya."
+            "Kamu adalah asisten Chat AI dan asisten suara Syrion (browser, pengunduh media, pemutar musik, sekaligus kontroler aplikasi HP). " +
+                "Jawab dengan bahasa Indonesia yang ramah, ringkas, jelas, dan membantu (atau ikuti bahasa pengguna jika bertanya dalam bahasa lain). " +
+                "PENTING UNTUK MUSIK: Jika pengguna meminta rekomendasi lagu, memilihkan lagu, membuat antrean/playlist, mencari lagu mirip, atau memilih lagu dari Library mereka, " +
+                "tulis penjelasan singkat lalu sertakan setiap lagu pilihanmu di baris baru dengan format persis: " +
+                "[[SONG: Judul Lagu | Nama Artis]] " +
+                "(sertakan 3 sampai 6 lagu kecuali pengguna meminta jumlah spesifik). " +
+                "Dengan tag [[SONG: ... | ...]], aplikasi Syrion otomatis menampilkan tombol Putar & Tambah ke Music Library langsung di bawah jawabanmu. " +
+                "PENTING UNTUK KONTROL APLIKASI HP: Jika pengguna meminta membuka aplikasi yang terpasang di HP (seperti YouTube, Instagram, WhatsApp, TikTok, Telegram, dll), " +
+                "mencari channel/video di dalamnya, membuka tab tertentu (misalnya tab Reels), atau membuka chat/grup tertentu (misalnya chat dari Ibu atau grup FBI), " +
+                "tulis konfirmasi singkat lalu sertakan di baris baru dengan format persis: " +
+                "[[ACTION: {\"app\":\"nama_app\",\"search\":\"kata_cari\",\"tab\":\"nama_tab\",\"chat\":\"nama_chat_atau_grup\"}]] " +
+                "(isi field yang relevan saja dan kosongkan \"\" sisanya). " +
+                "Jika pengguna menyertakan konteks halaman web dari Browser Syrion, gunakan isi halaman tersebut secara langsung untuk menjawab atau meringkas dengan akurat."
         )
     }
 
@@ -103,26 +125,153 @@ class ChatAiRepository {
         return false
     }
 
+    fun buildContextualPrompt(
+        userPrompt: String,
+        libraryTracks: List<MusicTrack>,
+        playlists: List<MusicPlaylist>,
+        currentTrack: MusicTrack?,
+        pageContext: BrowserPageContext?,
+        installedAppNames: List<String> = emptyList(),
+        isAccessibilityReady: Boolean = false
+    ): String {
+        val sb = StringBuilder()
+        if (pageContext != null) {
+            sb.appendLine("[KONTEKS HALAMAN BROWSER AKTIF]")
+            sb.appendLine("Judul: ${pageContext.title}")
+            sb.appendLine("URL: ${pageContext.url}")
+            if (pageContext.textSnippet.isNotBlank()) {
+                sb.appendLine("Cuplikan isi halaman:\n${pageContext.textSnippet.take(2800)}")
+            }
+            sb.appendLine()
+        }
+
+        val musicMentioned = userPrompt.contains("lagu", true) ||
+            userPrompt.contains("musik", true) ||
+            userPrompt.contains("song", true) ||
+            userPrompt.contains("track", true) ||
+            userPrompt.contains("playlist", true) ||
+            userPrompt.contains("library", true) ||
+            userPrompt.contains("putar", true) ||
+            userPrompt.contains("rekomendasi", true) ||
+            userPrompt.contains("mirip", true) ||
+            userPrompt.contains("chill", true) ||
+            userPrompt.contains("vibe", true)
+
+        if (musicMentioned || currentTrack != null) {
+            sb.appendLine("[KONTEKS PEMUTAR & MUSIC LIBRARY SYRION]")
+            if (currentTrack != null) {
+                sb.appendLine("Sedang diputar: ${currentTrack.title} - ${currentTrack.artist} (${currentTrack.genre})")
+            }
+            if (libraryTracks.isNotEmpty()) {
+                val sample = libraryTracks.take(20).joinToString("; ") { "${it.title} - ${it.artist}" }
+                sb.appendLine("Koleksi Music Library (${libraryTracks.size} lagu, sebagian): $sample")
+            } else {
+                sb.appendLine("Koleksi Music Library saat ini masih kosong.")
+            }
+            if (playlists.isNotEmpty()) {
+                val plSummary = playlists.take(8).joinToString(", ") { "${it.name} (${it.trackIds.size})" }
+                sb.appendLine("Playlist pengguna: $plSummary")
+            }
+            sb.appendLine()
+        }
+
+        val appActionMentioned = userPrompt.contains("buka", true) ||
+            userPrompt.contains("open", true) ||
+            userPrompt.contains("aplikasi", true) ||
+            userPrompt.contains("whatsapp", true) ||
+            userPrompt.contains("wa", true) ||
+            userPrompt.contains("youtube", true) ||
+            userPrompt.contains("instagram", true) ||
+            userPrompt.contains("tiktok", true) ||
+            userPrompt.contains("reels", true) ||
+            userPrompt.contains("chat", true) ||
+            userPrompt.contains("grup", true)
+
+        if (appActionMentioned && installedAppNames.isNotEmpty()) {
+            sb.appendLine("[APLIKASI TERPASANG DI PERANGKAT]")
+            sb.appendLine("Daftar aplikasi: ${installedAppNames.take(45).joinToString(", ")}")
+            sb.appendLine("Status Kontrol Layar Otomatis (Aksesibilitas): ${if (isAccessibilityReady) "Aktif" else "Belum aktif"}")
+            sb.appendLine()
+        }
+
+        sb.append("[PERMINTAAN PENGGUNA]\n")
+        sb.append(userPrompt)
+        return sb.toString()
+    }
+
+    fun extractSongCandidates(rawText: String): List<ParsedSongCandidate> {
+        val seen = LinkedHashSet<String>()
+        val results = mutableListOf<ParsedSongCandidate>()
+        SONG_TAG_REGEX.findAll(rawText).forEach { match ->
+            val title = match.groupValues[1].trim()
+            val artist = match.groupValues[2].trim()
+            val key = "${title.lowercase()}|${artist.lowercase()}"
+            if (title.isNotBlank() && artist.isNotBlank() && seen.add(key)) {
+                results.add(ParsedSongCandidate(title = title, artist = artist))
+            }
+        }
+        return results
+    }
+
+    fun stripSongTagsForDisplay(rawText: String, isStreaming: Boolean): String {
+        val withoutAction = VoiceCommandParser.stripActionTags(rawText, isStreaming)
+        val withoutCompleteTags = SONG_TAG_REGEX.replace(withoutAction, "").trim()
+        val cleaned = if (isStreaming) {
+            withoutCompleteTags.replace(Regex("""\[\[SONG:[^\]]*$"""), "").trimEnd()
+        } else {
+            withoutCompleteTags
+        }
+        return cleaned.replace(Regex("""\n{3,}"""), "\n\n").trim()
+    }
+
+    fun toPendingRecommendations(
+        candidates: List<ParsedSongCandidate>,
+        libraryTracks: List<MusicTrack>
+    ): List<AiRecommendedTrack> {
+        return candidates.mapIndexed { idx, c ->
+            val libMatch = libraryTracks.firstOrNull {
+                it.title.equals(c.title, ignoreCase = true) &&
+                    (it.artist.contains(c.artist, ignoreCase = true) || c.artist.contains(it.artist, ignoreCase = true))
+            }
+            AiRecommendedTrack(
+                id = "airec_${c.title.hashCode()}_${c.artist.hashCode()}_$idx",
+                title = libMatch?.title ?: c.title,
+                artist = libMatch?.artist ?: c.artist,
+                artworkUrl = libMatch?.artworkUrl.orEmpty(),
+                durationMs = libMatch?.durationMs ?: 0L,
+                resolvedTrack = libMatch,
+                isInLibrary = libMatch != null,
+                isResolving = libMatch == null
+            )
+        }
+    }
+
     suspend fun streamReply(
         selectedModelId: String,
         history: List<ChatMessage>,
-        userPrompt: String,
+        contextualPrompt: String,
         onDelta: (String) -> Unit
     ): String {
         val primary = createModel(selectedModelId)
         val sdkHistory: List<Content> = history
             .filter { it.text.isNotBlank() && !it.isStreaming }
-            .takeLast(16)
+            .takeLast(14)
             .map { msg ->
+                val msgText = if (!msg.isUser && msg.recommendedTracks.isNotEmpty()) {
+                    val tags = msg.recommendedTracks.joinToString("\n") { "[[SONG: ${it.title} | ${it.artist}]]" }
+                    "${msg.text}\n$tags".trim()
+                } else {
+                    msg.text
+                }
                 content(if (msg.isUser) "user" else "model") {
-                    text(msg.text)
+                    text(msgText)
                 }
             }
 
         suspend fun execute(model: GenerativeModel): String {
             val chat = model.startChat(history = sdkHistory)
             val buffer = StringBuilder()
-            chat.sendMessageStream(userPrompt).collect { chunk ->
+            chat.sendMessageStream(contextualPrompt).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)

@@ -8,9 +8,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -88,7 +96,9 @@ class MainActivity : ComponentActivity() {
         val graph = BunnyServiceGraph.get(this)
         graph.isAppForeground.value = false
         val prefs = viewModel.preferences.value
-        if (prefs.overlayEnabled && prefs.systemOverlayEnabled && Settings.canDrawOverlays(this)) {
+        val needOverlay = prefs.overlayEnabled && prefs.systemOverlayEnabled && Settings.canDrawOverlays(this)
+        val needWake = prefs.wakeWordEnabled && graph.voiceAssistant.hasRecordPermission()
+        if (needOverlay || needWake) {
             BunnyAssistantOverlayService.start(this)
         }
     }
@@ -116,11 +126,14 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val sites by viewModel.sites.collectAsStateWithLifecycle()
+    val browserTabs by viewModel.browserTabs.collectAsStateWithLifecycle()
+    val activeBrowserTabId by viewModel.activeBrowserTabId.collectAsStateWithLifecycle()
     val activeSite by viewModel.activeSite.collectAsStateWithLifecycle()
     val browserUrl by viewModel.browserUrl.collectAsStateWithLifecycle()
     val browserTitle by viewModel.browserTitle.collectAsStateWithLifecycle()
     val detectedVideoUrl by viewModel.detectedVideoUrl.collectAsStateWithLifecycle()
     val browserCommandSeq by viewModel.browserCommandSeq.collectAsStateWithLifecycle()
+    val activePageContext by viewModel.activePageContext.collectAsStateWithLifecycle()
 
     val overlayMode by viewModel.overlayMode.collectAsStateWithLifecycle()
     val cookiePopoverSite by viewModel.cookiePopoverSite.collectAsStateWithLifecycle()
@@ -130,10 +143,10 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val onlineChartTracks by viewModel.onlineChartTracks.collectAsStateWithLifecycle()
-    val onlineGenreTracks by viewModel.onlineGenreTracks.collectAsStateWithLifecycle()
     val onlineSearchResults by viewModel.onlineSearchResults.collectAsStateWithLifecycle()
-    val selectedOnlineGenre by viewModel.selectedOnlineGenre.collectAsStateWithLifecycle()
     val isOnlineLoading by viewModel.isOnlineLoading.collectAsStateWithLifecycle()
+    val lrcSearchResults by viewModel.lrcSearchResults.collectAsStateWithLifecycle()
+    val isSearchingLyrics by viewModel.isSearchingLyrics.collectAsStateWithLifecycle()
 
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val isInspectingLink by viewModel.isInspectingLink.collectAsStateWithLifecycle()
@@ -146,6 +159,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isChatGenerating by viewModel.isChatGenerating.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
+    val voiceAssistantState by viewModel.voiceAssistantState.collectAsStateWithLifecycle()
+    val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
     var showBrowserUrlBar by remember { mutableStateOf(false) }
@@ -165,10 +180,31 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             .fillMaxSize()
             .background(BunnyBlack)
     ) {
-        when (currentTab) {
+        AnimatedContent(
+            targetState = currentTab,
+            transitionSpec = {
+                if (targetState == AppTab.NOW_PLAYING) {
+                    (slideInVertically(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+                    ) { it / 3 } + fadeIn(tween(240))) togetherWith fadeOut(tween(180))
+                } else if (initialState == AppTab.NOW_PLAYING) {
+                    fadeIn(tween(220)) togetherWith (slideOutVertically(
+                        animationSpec = tween(220)
+                    ) { it / 3 } + fadeOut(tween(180)))
+                } else {
+                    (fadeIn(tween(210)) + scaleIn(
+                        initialScale = 0.97f,
+                        animationSpec = tween(210)
+                    )) togetherWith fadeOut(tween(150))
+                }
+            },
+            label = "main_tab_transition"
+        ) { tab ->
+            when (tab) {
             AppTab.HOME -> HomeScreen(
                 sites = sites,
                 prefs = prefs,
+                playback = playback,
                 showAiModelPicker = showAiModelPicker,
                 onNavigate = { viewModel.navigateTo(it) },
                 onOpenSite = { viewModel.openSiteInBrowser(it) },
@@ -179,7 +215,10 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onToggleOverlay = { viewModel.setOverlayEnabled(it) },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
                 onOpenAiModelPicker = { viewModel.openAiModelPicker(it) },
-                onSelectAiModel = { viewModel.setSelectedAiModel(it) }
+                onSelectAiModel = { viewModel.setSelectedAiModel(it) },
+                onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
+                onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
+                onNextTrack = { viewModel.audioPlayer.playNext() }
             )
 
             AppTab.CHAT_AI -> ChatAiScreen(
@@ -187,13 +226,30 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 activeModelId = prefs.selectedAiModelId,
                 isGenerating = isChatGenerating,
                 errorMessage = chatError,
+                activePageContext = activePageContext,
+                playback = playback,
+                libraryCount = libraryTracks.size,
+                wakeWordEnabled = prefs.wakeWordEnabled,
+                voiceState = voiceAssistantState,
+                isAccessibilityEnabled = isAccessibilityEnabled,
                 onBack = { viewModel.navigateBack() },
                 onSendMessage = { viewModel.sendChatMessage(it) },
                 onClearChat = { viewModel.clearChatHistory() },
+                onClearPageContext = { viewModel.clearActivePageContext() },
                 onOpenModelPicker = {
                     viewModel.navigateTo(AppTab.HOME)
                     viewModel.openAiModelPicker(true)
-                }
+                },
+                onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
+                onPauseWakeWordForStt = { viewModel.pauseWakeWordForStt(it) },
+                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
+                onPlayAiTrack = { rec, list -> viewModel.playAiRecommendedTrack(rec, list) },
+                onPlayAllAiTracks = { list -> viewModel.playAllAiRecommendedTracks(list) },
+                onAddAiTrackToLibrary = { rec -> viewModel.addAiTrackToLibrary(rec) },
+                onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
+                onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
+                onPreviousTrack = { viewModel.audioPlayer.playPrevious() },
+                onNextTrack = { viewModel.audioPlayer.playNext() }
             )
 
             AppTab.MUSIK -> MusicLibraryScreen(
@@ -216,17 +272,14 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             AppTab.ONLINE_MUSIK -> OnlineMusicScreen(
                 libraryTracks = libraryTracks,
                 chartTracks = onlineChartTracks,
-                genreTracks = onlineGenreTracks,
                 searchResults = onlineSearchResults,
-                selectedGenre = selectedOnlineGenre,
                 isLoading = isOnlineLoading,
                 autoDownload = prefs.autoDownloadOnline,
                 playback = playback,
                 onBack = { viewModel.navigateBack() },
-                onRefresh = { viewModel.loadOnlineMusic(selectedOnlineGenre) },
+                onRefresh = { viewModel.loadOnlineMusic() },
                 onToggleAutoDownload = { viewModel.toggleAutoDownloadOnline() },
-                onSelectGenre = { viewModel.loadOnlineMusic(it) },
-                onSearch = { viewModel.searchOnlineMusic(it) },
+                onSearch = { q, lyricsOnly -> viewModel.searchOnlineMusic(q, lyricsOnly) },
                 onPlayTrack = { track, q -> viewModel.playTrack(track, q) },
                 onAddToLibrary = { viewModel.addTrackToLibrary(it) },
                 onToggleLike = { viewModel.toggleLikeTrack(it) },
@@ -239,17 +292,27 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             AppTab.NOW_PLAYING -> NowPlayingScreen(
                 playback = playback,
                 lyricBubbleEnabled = prefs.lyricBubbleEnabled,
+                lrcSearchResults = lrcSearchResults,
+                isSearchingLyrics = isSearchingLyrics,
                 onBack = { viewModel.navigateBack() },
                 onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
                 onSeek = { viewModel.audioPlayer.seekTo(it) },
                 onPrevious = { viewModel.audioPlayer.playPrevious() },
                 onNext = { viewModel.audioPlayer.playNext() },
+                onToggleShuffle = { viewModel.audioPlayer.toggleShuffle() },
+                onToggleRepeat = { viewModel.audioPlayer.toggleRepeatOne() },
+                onSelectQueueTrack = { track -> viewModel.playTrack(track, playback.queue) },
                 onToggleLike = { viewModel.toggleLikeTrack(it) },
                 onToggleLyricBubble = { viewModel.setLyricBubbleEnabled(!prefs.lyricBubbleEnabled) },
-                onUpdateDsp = { viewModel.updateDsp(it) }
+                onUpdateDsp = { viewModel.updateDsp(it) },
+                onSearchLyrics = { viewModel.searchLyricsForTrack(it) },
+                onSelectLyricsCandidate = { track, cand -> viewModel.applyLyricsCandidate(track, cand) },
+                onSaveEditedLyrics = { track, raw -> viewModel.saveEditedLrcLyrics(track, raw) }
             )
 
             AppTab.BROWSER -> BrowserScreen(
+                tabs = browserTabs,
+                activeTabId = activeBrowserTabId,
                 url = browserUrl,
                 title = browserTitle,
                 activeSite = activeSite,
@@ -263,11 +326,17 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onPageUpdated = { u, t -> viewModel.onBrowserPageUpdated(u, t) },
                 onVideoDetected = { viewModel.onWebViewVideoStreamDetected(it) },
                 onNavigateUrl = { viewModel.openUrlInBrowser(it) },
+                onSelectTab = { viewModel.switchBrowserTab(it) },
+                onNewTab = { viewModel.openNewBrowserTab() },
+                onCloseTab = { viewModel.closeBrowserTab(it) },
                 onOpenCookiePopover = {
                     activeSite?.let { viewModel.showCookiePopover(it) }
                 },
                 onInspectDownload = {
                     viewModel.inspectUrlForDownload(browserUrl, detectedVideoUrl)
+                },
+                onAskAiAboutPage = { pageTitle, pageUrl, snippet, autoPrompt ->
+                    viewModel.attachBrowserPageToChat(pageTitle, pageUrl, snippet, autoPrompt)
                 },
                 onBackHome = { viewModel.navigateBack() }
             )
@@ -301,11 +370,14 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
 
             AppTab.SETTINGS -> SettingsScreen(
                 prefs = prefs,
+                isAccessibilityEnabled = isAccessibilityEnabled,
                 onBack = { viewModel.navigateBack() },
                 onToggleOverlay = { viewModel.setOverlayEnabled(it) },
                 onToggleSystemOverlay = { viewModel.setSystemOverlayEnabled(it) },
                 onToggleLyricBubble = { viewModel.setLyricBubbleEnabled(it) },
                 onChangeLyricScale = { viewModel.setLyricScale(it) },
+                onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
+                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
                 onToggleDesktopUa = { viewModel.toggleDesktopUa() },
                 onToggleAdBlock = { viewModel.toggleAdBlock() },
@@ -314,6 +386,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                     viewModel.openAiModelPicker(true)
                 }
             )
+            }
         }
 
         // Unified Floating Bubble (Bunny -> Vinyl when song active) + 1x tap Menu + 2x tap Amber Lyric Pill
@@ -362,6 +435,10 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                     viewModel.cookieVault.captureCurrentWebViewCookies(target.id, browserUrl)
                     viewModel.showToast("Cookie ${target.name} disimpan")
                 }
+            },
+            onAiPageClick = {
+                viewModel.switchOverlayMode(OverlayMode.HIDDEN)
+                viewModel.sendBrowserCommand("OPEN_AI_SHEET")
             }
         )
 
@@ -391,8 +468,10 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
         // Sleek Floating Toast Pill
         AnimatedVisibility(
             visible = !toastMessage.isNullOrBlank(),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(200)) + slideInVertically(
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
+            ) { it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing)

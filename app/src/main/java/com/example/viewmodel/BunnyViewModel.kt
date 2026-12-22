@@ -1,22 +1,34 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.ChatAiRepository
+import com.example.assistant.DeviceAppLauncher
+import com.example.assistant.SyrionAccessibilityService
+import com.example.assistant.VoiceAssistantUiState
+import com.example.assistant.VoiceCommandParser
 import com.example.audio.AudioPlaybackState
 import com.example.data.BunnyPreferences
 import com.example.data.BunnyServiceGraph
+import com.example.data.OnlineMusicRepository
+import com.example.data.VoiceDispatchEvent
 import com.example.data.WatchPlugin
+import com.example.model.AiRecommendedTrack
 import com.example.model.AppTab
+import com.example.model.BrowserPageContext
+import com.example.model.BrowserTab
 import com.example.model.ChatMessage
 import com.example.model.DownloadItem
 import com.example.model.DownloadMediaType
 import com.example.model.DownloadStatus
 import com.example.model.DspSettings
+import com.example.model.LrcSearchCandidate
+import com.example.model.LyricLine
 import com.example.model.MediaLinkInfo
 import com.example.model.MusicPlaylist
 import com.example.model.MusicTrack
@@ -25,13 +37,22 @@ import com.example.model.SiteShortcut
 import com.example.model.WatchItem
 import com.example.overlay.BunnyAssistantOverlayService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 private const val TAG = "BunnyViewModel"
@@ -55,6 +76,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val playlists: StateFlow<List<MusicPlaylist>> = musicRepo.playlists
     val downloads: StateFlow<List<DownloadItem>> = extractorRepo.downloads
     val playbackState: StateFlow<AudioPlaybackState> = audioPlayer.state
+    val voiceAssistantState: StateFlow<VoiceAssistantUiState> = graph.voiceAssistant.state
+    val isAccessibilityEnabled: StateFlow<Boolean> = SyrionAccessibilityService.isServiceConnected
 
     private val _tabStack = MutableStateFlow(listOf(AppTab.HOME))
     val currentTab: StateFlow<AppTab> = _tabStack
@@ -76,14 +99,26 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val _showAiModelPicker = MutableStateFlow(false)
     val showAiModelPicker: StateFlow<Boolean> = _showAiModelPicker.asStateFlow()
 
-    // Browser states
+    // Browser multi-tab states
+    private val initialBrowserTab = BrowserTab(
+        id = "tab_initial",
+        title = "YouTube",
+        url = "https://m.youtube.com/",
+        activeSiteId = "youtube"
+    )
+    private val _browserTabs = MutableStateFlow(listOf(initialBrowserTab))
+    val browserTabs: StateFlow<List<BrowserTab>> = _browserTabs.asStateFlow()
+
+    private val _activeBrowserTabId = MutableStateFlow(initialBrowserTab.id)
+    val activeBrowserTabId: StateFlow<String> = _activeBrowserTabId.asStateFlow()
+
     private val _activeSite = MutableStateFlow<SiteShortcut?>(null)
     val activeSite: StateFlow<SiteShortcut?> = _activeSite.asStateFlow()
 
-    private val _browserUrl = MutableStateFlow("https://m.youtube.com/")
+    private val _browserUrl = MutableStateFlow(initialBrowserTab.url)
     val browserUrl: StateFlow<String> = _browserUrl.asStateFlow()
 
-    private val _browserTitle = MutableStateFlow("YouTube")
+    private val _browserTitle = MutableStateFlow(initialBrowserTab.title)
     val browserTitle: StateFlow<String> = _browserTitle.asStateFlow()
 
     private val _detectedVideoUrl = MutableStateFlow<String?>(null)
@@ -93,6 +128,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val browserCommandSeq: StateFlow<Int> = _browserCommandSeq.asStateFlow()
     var lastBrowserCommand: String = ""
         private set
+
+    private val _activePageContext = MutableStateFlow<BrowserPageContext?>(null)
+    val activePageContext: StateFlow<BrowserPageContext?> = _activePageContext.asStateFlow()
 
     // Download inspection bottom sheet
     private val _isInspectingLink = MutableStateFlow(false)
@@ -111,17 +149,18 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val _onlineChartTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
     val onlineChartTracks: StateFlow<List<MusicTrack>> = _onlineChartTracks.asStateFlow()
 
-    private val _onlineGenreTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
-    val onlineGenreTracks: StateFlow<List<MusicTrack>> = _onlineGenreTracks.asStateFlow()
-
     private val _onlineSearchResults = MutableStateFlow<List<MusicTrack>>(emptyList())
     val onlineSearchResults: StateFlow<List<MusicTrack>> = _onlineSearchResults.asStateFlow()
 
     private val _isOnlineLoading = MutableStateFlow(false)
     val isOnlineLoading: StateFlow<Boolean> = _isOnlineLoading.asStateFlow()
 
-    private val _selectedOnlineGenre = MutableStateFlow("Pop")
-    val selectedOnlineGenre: StateFlow<String> = _selectedOnlineGenre.asStateFlow()
+    // Auto lyrics search state
+    private val _lrcSearchResults = MutableStateFlow<List<LrcSearchCandidate>>(emptyList())
+    val lrcSearchResults: StateFlow<List<LrcSearchCandidate>> = _lrcSearchResults.asStateFlow()
+
+    private val _isSearchingLyrics = MutableStateFlow(false)
+    val isSearchingLyrics: StateFlow<Boolean> = _isSearchingLyrics.asStateFlow()
 
     // Tonton / Watch discovery
     val watchPlugins: List<WatchPlugin> = watchRepo.plugins
@@ -134,16 +173,17 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val _isWatchLoading = MutableStateFlow(false)
     val isWatchLoading: StateFlow<Boolean> = _isWatchLoading.asStateFlow()
 
-    // Chat AI
-    private val _chatMessages = MutableStateFlow(
-        listOf(
-            ChatMessage(
-                id = "welcome",
-                isUser = false,
-                text = "Halo! Aku asisten Chat AI Syrion bertenaga Gemini. Tanyakan apa saja, ringkas halaman, atau bantu cari ide musik dan video."
-            )
-        )
+    // Chat AI (persisted locally)
+    private val chatHistoryFile: File
+        get() = File(getApplication<Application>().filesDir, "chat_history_v1.json")
+
+    private val defaultWelcomeMessage = ChatMessage(
+        id = "welcome",
+        isUser = false,
+        text = "Halo! Aku asisten Chat AI Syrion bertenaga Gemini. Aku bisa bantu pilihkan & putar lagu langsung ke Music Library, atau meringkas halaman browser yang sedang kamu buka."
     )
+
+    private val _chatMessages = MutableStateFlow(listOf(defaultWelcomeMessage))
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
 
     private val _isChatGenerating = MutableStateFlow(false)
@@ -156,9 +196,20 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private var activePlayJob: Job? = null
+
     init {
+        audioPlayer.onRequestPlayTrack = { targetTrack, targetQueue ->
+            playTrack(targetTrack, targetQueue)
+        }
+        loadChatHistory()
         viewModelScope.launch {
             musicRepo.hydrateUnresolvedLibraryTracks()
+        }
+        viewModelScope.launch {
+            libraryTracks.collect { lib ->
+                syncRecommendationLibraryBadges(lib)
+            }
         }
         viewModelScope.launch {
             graph.pendingExternalSite.collect { site ->
@@ -192,7 +243,24 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        loadOnlineMusic("Pop")
+        viewModelScope.launch {
+            var lastWakeEnabled: Boolean? = null
+            prefsRepo.preferencesFlow.collect { prefs ->
+                if (lastWakeEnabled != prefs.wakeWordEnabled) {
+                    lastWakeEnabled = prefs.wakeWordEnabled
+                    graph.voiceAssistant.setWakeWordEnabled(prefs.wakeWordEnabled)
+                }
+            }
+        }
+        viewModelScope.launch {
+            graph.pendingVoiceCommand.collect { event ->
+                if (event != null) {
+                    graph.pendingVoiceCommand.value = null
+                    handleIncomingVoiceCommand(event)
+                }
+            }
+        }
+        loadOnlineMusic()
         loadWatchCatalog(watchRepo.plugins.first(), "Trending Now", "")
     }
 
@@ -226,23 +294,114 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
+    private fun syncActiveTabState(tab: BrowserTab) {
+        _activeBrowserTabId.value = tab.id
+        _browserUrl.value = tab.url
+        _browserTitle.value = tab.title
+        _detectedVideoUrl.value = tab.detectedVideoUrl
+        _activeSite.value = tab.activeSiteId?.let { id -> sites.value.find { it.id == id } }
+            ?: sites.value.find { tab.url.contains(it.domain, ignoreCase = true) }
+    }
+
     fun openSiteInBrowser(site: SiteShortcut) {
-        _activeSite.value = site
-        _browserUrl.value = site.url
-        _browserTitle.value = site.name
-        _detectedVideoUrl.value = null
+        val existing = _browserTabs.value.firstOrNull {
+            it.activeSiteId == site.id || it.url.contains(site.domain, ignoreCase = true)
+        }
+        val targetTab = if (existing != null) {
+            existing.copy(url = site.url, title = site.name, activeSiteId = site.id, detectedVideoUrl = null)
+        } else {
+            BrowserTab(
+                id = "tab_${UUID.randomUUID().toString().take(8)}",
+                title = site.name,
+                url = site.url,
+                activeSiteId = site.id
+            )
+        }
+        _browserTabs.value = if (existing != null) {
+            _browserTabs.value.map { if (it.id == existing.id) targetTab else it }
+        } else {
+            _browserTabs.value + targetTab
+        }
+        syncActiveTabState(targetTab)
         _cookiePopoverSite.value = null
         _overlayMode.value = OverlayMode.HIDDEN
         navigateTo(AppTab.BROWSER)
     }
 
-    fun openUrlInBrowser(url: String, title: String = "Browser") {
-        val clean = if (url.startsWith("http")) url else "https://www.google.com/search?q=${java.net.URLEncoder.encode(url, "UTF-8")}"
-        _browserUrl.value = clean
-        _browserTitle.value = title
-        _detectedVideoUrl.value = null
+    fun openUrlInBrowser(url: String, title: String = "Browser", openInNewTab: Boolean = false) {
+        val clean = if (url.startsWith("http://") || url.startsWith("https://")) {
+            url
+        } else if (url.contains(".") && !url.contains(" ")) {
+            "https://$url"
+        } else {
+            "https://www.google.com/search?q=${java.net.URLEncoder.encode(url, "UTF-8")}"
+        }
+        val matchedSite = sites.value.find { clean.contains(it.domain, ignoreCase = true) }
+        val updatedTab = if (openInNewTab) {
+            val fresh = BrowserTab(
+                id = "tab_${UUID.randomUUID().toString().take(8)}",
+                title = title,
+                url = clean,
+                activeSiteId = matchedSite?.id
+            )
+            _browserTabs.value = _browserTabs.value + fresh
+            fresh
+        } else {
+            val activeId = _activeBrowserTabId.value
+            val current = _browserTabs.value.firstOrNull { it.id == activeId }
+                ?: _browserTabs.value.first()
+            val modified = current.copy(
+                url = clean,
+                title = title,
+                activeSiteId = matchedSite?.id,
+                detectedVideoUrl = null
+            )
+            _browserTabs.value = _browserTabs.value.map { if (it.id == modified.id) modified else it }
+            modified
+        }
+        syncActiveTabState(updatedTab)
         _overlayMode.value = OverlayMode.HIDDEN
         navigateTo(AppTab.BROWSER)
+    }
+
+    fun openNewBrowserTab(
+        url: String = "https://www.google.com/",
+        title: String = "Tab Baru"
+    ) {
+        val newTab = BrowserTab(
+            id = "tab_${UUID.randomUUID().toString().take(8)}",
+            title = title,
+            url = url,
+            activeSiteId = sites.value.find { url.contains(it.domain, ignoreCase = true) }?.id
+        )
+        _browserTabs.value = _browserTabs.value + newTab
+        syncActiveTabState(newTab)
+    }
+
+    fun switchBrowserTab(tabId: String) {
+        val target = _browserTabs.value.firstOrNull { it.id == tabId } ?: return
+        syncActiveTabState(target)
+    }
+
+    fun closeBrowserTab(tabId: String) {
+        val currentList = _browserTabs.value
+        if (currentList.size <= 1) {
+            val reset = BrowserTab(
+                id = currentList.first().id,
+                title = "Google",
+                url = "https://www.google.com/"
+            )
+            _browserTabs.value = listOf(reset)
+            syncActiveTabState(reset)
+            return
+        }
+        val idx = currentList.indexOfFirst { it.id == tabId }
+        val remaining = currentList.filterNot { it.id == tabId }
+        _browserTabs.value = remaining
+        if (_activeBrowserTabId.value == tabId) {
+            val next = remaining.getOrElse((idx - 1).coerceAtLeast(0)) { remaining.first() }
+            syncActiveTabState(next)
+        }
     }
 
     fun onBubbleTapped() {
@@ -315,13 +474,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onBrowserPageUpdated(url: String, title: String) {
-        _browserUrl.value = url
-        if (title.isNotBlank()) _browserTitle.value = title
+        val activeId = _activeBrowserTabId.value
         val matchingSite = sites.value.find { url.contains(it.domain, ignoreCase = true) }
-        if (matchingSite != null) {
-            _activeSite.value = matchingSite
-            cookieVault.captureCurrentWebViewCookies(matchingSite.id, url)
-        }
         val looksLikeVideoPage = url.contains("youtube.com/watch", true) ||
             url.contains("youtube.com/shorts", true) ||
             url.contains("youtu.be/", true) ||
@@ -330,13 +484,43 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             url.contains("kick.com/", true) ||
             url.contains("facebook.com/watch", true) ||
             url.contains("facebook.com/reel", true)
-        if (looksLikeVideoPage && _detectedVideoUrl.value == null) {
-            _detectedVideoUrl.value = url
+
+        _browserUrl.value = url
+        if (title.isNotBlank()) _browserTitle.value = title
+        if (matchingSite != null) {
+            _activeSite.value = matchingSite
+            cookieVault.captureCurrentWebViewCookies(matchingSite.id, url)
+        } else {
+            _activeSite.value = null
+        }
+
+        val currentTabObj = _browserTabs.value.firstOrNull { it.id == activeId }
+        val prevVideo = currentTabObj?.detectedVideoUrl
+        val nextVideo = if (looksLikeVideoPage && prevVideo == null) url else prevVideo
+        if (nextVideo != _detectedVideoUrl.value) {
+            _detectedVideoUrl.value = nextVideo
+        }
+
+        _browserTabs.value = _browserTabs.value.map { tab ->
+            if (tab.id == activeId) {
+                tab.copy(
+                    url = url,
+                    title = title.ifBlank { tab.title },
+                    activeSiteId = matchingSite?.id,
+                    detectedVideoUrl = nextVideo
+                )
+            } else {
+                tab
+            }
         }
     }
 
     fun onWebViewVideoStreamDetected(streamUrl: String) {
         _detectedVideoUrl.value = streamUrl
+        val activeId = _activeBrowserTabId.value
+        _browserTabs.value = _browserTabs.value.map { tab ->
+            if (tab.id == activeId) tab.copy(detectedVideoUrl = streamUrl) else tab
+        }
     }
 
     fun sendBrowserCommand(cmd: String) {
@@ -396,57 +580,95 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playTrack(track: MusicTrack, queue: List<MusicTrack> = libraryTracks.value) {
         val activeQueue = queue.ifEmpty { listOf(track) }
-        val needsExternalCacheOrResolve = track.localPath == null
-        audioPlayer.setQueueAndPlay(
-            track = track,
-            queue = activeQueue,
-            awaitExternalResolve = needsExternalCacheOrResolve
-        )
-        viewModelScope.launch {
-            var resolved = musicRepo.resolvePlayableTrack(track)
-            if (resolved.localPath == null) {
-                resolved = musicRepo.cacheStreamLocallyOrFallback(resolved, forceRefresh = false) ?: resolved
-            }
-            val updatedQueue = activeQueue.map { if (it.id == resolved.id) resolved else it }
-            if (audioPlayer.state.value.currentTrack?.id == resolved.id) {
-                audioPlayer.updateCurrentTrackMetadata(resolved)
-                if (needsExternalCacheOrResolve ||
-                    resolved.localPath != track.localPath ||
-                    resolved.streamUrl != track.streamUrl
-                ) {
-                    if (!resolved.localPath.isNullOrBlank() || resolved.streamUrl.startsWith("http")) {
-                        audioPlayer.setQueueAndPlay(resolved, updatedQueue, awaitExternalResolve = false)
-                    } else {
-                        audioPlayer.markPlaybackError("Audio tidak tersedia saat ini")
+        activePlayJob?.cancel()
+
+        if (musicRepo.hasValidDirectStream(track)) {
+            audioPlayer.setQueueAndPlay(
+                track = track,
+                queue = activeQueue,
+                awaitExternalResolve = false
+            )
+            if (track.syncedLyrics.isEmpty() && track.plainLyrics.isBlank()) {
+                viewModelScope.launch {
+                    val withLyrics = musicRepo.fetchAndAttachLyricsIfMissing(track)
+                    if (withLyrics != null && audioPlayer.state.value.currentTrack?.id == withLyrics.id) {
+                        audioPlayer.updateCurrentTrackMetadata(withLyrics)
                     }
                 }
             }
-            if (preferences.value.autoDownloadOnline && resolved.localPath == null && resolved.streamUrl.startsWith("http")) {
-                val alreadySaved = extractorRepo.downloads.value.any {
-                    it.title.equals(resolved.title, ignoreCase = true) && it.status == DownloadStatus.COMPLETED
-                }
-                if (!alreadySaved) {
-                    val info = MediaLinkInfo(
-                        sourceUrl = resolved.streamUrl,
-                        title = resolved.title,
-                        author = resolved.artist,
-                        durationText = "Full",
-                        thumbnailUrl = resolved.artworkUrl,
-                        videoFormats = emptyList(),
-                        audioFormats = emptyList(),
-                        hasIndonesianSubtitle = false,
-                        sourcePlatform = "Musik"
-                    )
-                    extractorRepo.enqueueDownload(
-                        info = info,
-                        mediaType = DownloadMediaType.AUDIO,
-                        formatLabel = "M4A · Full Audio",
-                        streamUrl = resolved.streamUrl,
-                        sizeText = "~4.2 MB",
-                        fetchLyrics = true
-                    )
-                }
+            maybeAutoDownloadTrack(track)
+            return
+        }
+
+        audioPlayer.setQueueAndPlay(
+            track = track,
+            queue = activeQueue,
+            awaitExternalResolve = true
+        )
+        activePlayJob = viewModelScope.launch {
+            var resolved = withTimeoutOrNull(14_000L) {
+                musicRepo.resolvePlayableTrack(track)
+            } ?: track
+
+            if (audioPlayer.state.value.currentTrack?.id != track.id) return@launch
+
+            if (!musicRepo.hasValidDirectStream(resolved)) {
+                resolved = withTimeoutOrNull(18_000L) {
+                    musicRepo.cacheStreamLocallyOrFallback(resolved, forceRefresh = false)
+                } ?: resolved
             }
+
+            if (audioPlayer.state.value.currentTrack?.id != track.id) return@launch
+
+            val updatedQueue = activeQueue.map { if (it.id == resolved.id) resolved else it }
+            if (musicRepo.hasValidDirectStream(resolved)) {
+                audioPlayer.updateCurrentTrackMetadata(resolved)
+                audioPlayer.setQueueAndPlay(resolved, updatedQueue, awaitExternalResolve = false)
+
+                if (resolved.syncedLyrics.isEmpty() && resolved.plainLyrics.isBlank()) {
+                    viewModelScope.launch {
+                        val withLyrics = musicRepo.fetchAndAttachLyricsIfMissing(resolved)
+                        if (withLyrics != null && audioPlayer.state.value.currentTrack?.id == withLyrics.id) {
+                            audioPlayer.updateCurrentTrackMetadata(withLyrics)
+                        }
+                    }
+                }
+                maybeAutoDownloadTrack(resolved)
+            } else {
+                audioPlayer.markPlaybackError("Gagal memuat audio. Coba lagu atau sumber lain.")
+                showToast("Audio lagu tidak tersedia saat ini")
+            }
+        }
+    }
+
+    private fun maybeAutoDownloadTrack(resolved: MusicTrack) {
+        if (!preferences.value.autoDownloadOnline ||
+            !resolved.localPath.isNullOrBlank() ||
+            !resolved.streamUrl.startsWith("http", ignoreCase = true)
+        ) return
+        val alreadySaved = extractorRepo.downloads.value.any {
+            it.title.equals(resolved.title, ignoreCase = true) && it.status == DownloadStatus.COMPLETED
+        }
+        if (!alreadySaved) {
+            val info = MediaLinkInfo(
+                sourceUrl = resolved.streamUrl,
+                title = resolved.title,
+                author = resolved.artist,
+                durationText = "Full",
+                thumbnailUrl = resolved.artworkUrl,
+                videoFormats = emptyList(),
+                audioFormats = emptyList(),
+                hasIndonesianSubtitle = false,
+                sourcePlatform = "Musik"
+            )
+            extractorRepo.enqueueDownload(
+                info = info,
+                mediaType = DownloadMediaType.AUDIO,
+                formatLabel = "M4A · Full Audio",
+                streamUrl = resolved.streamUrl,
+                sizeText = "~4.2 MB",
+                fetchLyrics = true
+            )
         }
     }
 
@@ -466,24 +688,69 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         audioPlayer.updateDsp(transform)
     }
 
-    fun loadOnlineMusic(genre: String) {
-        _selectedOnlineGenre.value = genre
+    fun loadOnlineMusic() {
         viewModelScope.launch {
             _isOnlineLoading.value = true
-            if (_onlineChartTracks.value.isEmpty()) {
-                _onlineChartTracks.value = musicRepo.fetchDeezerChart()
-            }
-            _onlineGenreTracks.value = musicRepo.fetchChartByGenre(genre)
+            _onlineChartTracks.value = musicRepo.fetchDeezerChart()
             _isOnlineLoading.value = false
         }
     }
 
-    fun searchOnlineMusic(query: String) {
+    fun searchOnlineMusic(query: String, lyricsOnly: Boolean = false) {
         viewModelScope.launch {
             _isOnlineLoading.value = true
-            _onlineSearchResults.value = musicRepo.searchOnlineMusic(query)
+            _onlineSearchResults.value = musicRepo.searchOnlineMusic(query, lyricsOnly)
             _isOnlineLoading.value = false
         }
+    }
+
+    fun searchLyricsForTrack(query: String) {
+        viewModelScope.launch {
+            _isSearchingLyrics.value = true
+            _lrcSearchResults.value = musicRepo.searchLyricsCandidates(query)
+            _isSearchingLyrics.value = false
+        }
+    }
+
+    fun applyLyricsCandidate(track: MusicTrack, candidate: LrcSearchCandidate) {
+        val parsed = OnlineMusicRepository.parseLrc(candidate.syncedLyricsRaw)
+        val updated = musicRepo.updateTrackLyrics(
+            track = track,
+            syncedLyrics = parsed,
+            plainLyrics = candidate.plainLyrics
+        )
+        syncTrackAcrossUiLists(updated)
+        showToast(
+            if (parsed.isNotEmpty()) "Lirik sinkron diterapkan"
+            else "Lirik teks diterapkan"
+        )
+    }
+
+    fun saveEditedLrcLyrics(track: MusicTrack, rawLrcOrPlain: String) {
+        val parsed = OnlineMusicRepository.parseLrc(rawLrcOrPlain)
+        val plain = if (parsed.isNotEmpty()) {
+            parsed.joinToString("\n") { it.text }
+        } else {
+            rawLrcOrPlain.trim()
+        }
+        val updated = musicRepo.updateTrackLyrics(
+            track = track,
+            syncedLyrics = parsed,
+            plainLyrics = plain
+        )
+        syncTrackAcrossUiLists(updated)
+        showToast(
+            if (parsed.isNotEmpty()) "Lirik LRC (${parsed.size} baris) disimpan"
+            else "Lirik teks disimpan"
+        )
+    }
+
+    private fun syncTrackAcrossUiLists(updated: MusicTrack) {
+        if (audioPlayer.state.value.currentTrack?.id == updated.id) {
+            audioPlayer.updateCurrentTrackMetadata(updated)
+        }
+        _onlineChartTracks.value = _onlineChartTracks.value.map { if (it.id == updated.id) updated else it }
+        _onlineSearchResults.value = _onlineSearchResults.value.map { if (it.id == updated.id) updated else it }
     }
 
     fun loadWatchCatalog(plugin: WatchPlugin, category: String, query: String) {
@@ -495,9 +762,88 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun attachBrowserPageToChat(
+        title: String,
+        url: String,
+        textSnippet: String,
+        autoPrompt: String? = null
+    ) {
+        val ctx = BrowserPageContext(
+            title = title.ifBlank { url },
+            url = url,
+            textSnippet = textSnippet
+        )
+        _activePageContext.value = ctx
+        navigateTo(AppTab.CHAT_AI)
+        if (!autoPrompt.isNullOrBlank()) {
+            sendChatMessage(autoPrompt)
+        }
+    }
+
+    fun clearActivePageContext() {
+        _activePageContext.value = null
+    }
+
+    private fun handleIncomingVoiceCommand(event: VoiceDispatchEvent) {
+        val result = event.executionResult
+        if (event.handledDirectly && result != null) {
+            val userMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = true,
+                text = event.command
+            )
+            val botMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = result.message
+            )
+            _chatMessages.value = _chatMessages.value + userMsg + botMsg
+            saveChatHistoryAsync()
+            showToast(result.message)
+        } else {
+            navigateTo(AppTab.CHAT_AI)
+            sendChatMessage(event.command)
+        }
+    }
+
     fun sendChatMessage(prompt: String) {
         if (prompt.isBlank() || _isChatGenerating.value) return
-        val userMsg = ChatMessage(id = UUID.randomUUID().toString(), isUser = true, text = prompt.trim())
+        val cleanPrompt = prompt.trim()
+        val attachedCtx = _activePageContext.value
+
+        // Fast-path: execute clear device app automation commands immediately
+        val heuristicPlan = if (attachedCtx == null) {
+            VoiceCommandParser.parseHeuristicDeviceCommand(cleanPrompt)
+        } else {
+            null
+        }
+        if (heuristicPlan != null) {
+            val execResult = DeviceAppLauncher.executeDeviceCommand(getApplication(), heuristicPlan)
+            if (execResult.launched) {
+                val userMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = true,
+                    text = cleanPrompt
+                )
+                val botMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = execResult.message
+                )
+                _chatMessages.value = _chatMessages.value + userMsg + botMsg
+                saveChatHistoryAsync()
+                showToast(execResult.message)
+                return
+            }
+        }
+
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = cleanPrompt,
+            contextTitle = attachedCtx?.title,
+            contextUrl = attachedCtx?.url
+        )
         val botId = UUID.randomUUID().toString()
         val pendingBot = ChatMessage(id = botId, isUser = false, text = "", isStreaming = true)
         val historySnapshot = _chatMessages.value
@@ -505,19 +851,82 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         _isChatGenerating.value = true
         _chatError.value = null
 
+        val installedAppNames = DeviceAppLauncher.listInstalledApps(getApplication()).map { it.label }
+        val contextualPrompt = chatRepo.buildContextualPrompt(
+            userPrompt = cleanPrompt,
+            libraryTracks = libraryTracks.value,
+            playlists = playlists.value,
+            currentTrack = playbackState.value.currentTrack,
+            pageContext = attachedCtx,
+            installedAppNames = installedAppNames,
+            isAccessibilityReady = isAccessibilityEnabled.value
+        )
+        // Consume one-shot page context after sending so follow-up messages don't bloat unexpectedly
+        _activePageContext.value = null
+
         viewModelScope.launch {
             try {
-                val reply = chatRepo.streamReply(
+                val rawReply = chatRepo.streamReply(
                     selectedModelId = preferences.value.selectedAiModelId,
                     history = historySnapshot,
-                    userPrompt = prompt.trim()
+                    contextualPrompt = contextualPrompt
                 ) { partial ->
+                    val displayPartial = chatRepo.stripSongTagsForDisplay(partial, isStreaming = true)
+                    val partialCandidates = chatRepo.extractSongCandidates(partial)
+                    val partialRecs = if (partialCandidates.isNotEmpty()) {
+                        chatRepo.toPendingRecommendations(partialCandidates, libraryTracks.value)
+                    } else {
+                        emptyList()
+                    }
                     _chatMessages.value = _chatMessages.value.map {
-                        if (it.id == botId) it.copy(text = partial, isStreaming = true) else it
+                        if (it.id == botId) {
+                            it.copy(
+                                text = displayPartial,
+                                isStreaming = true,
+                                recommendedTracks = partialRecs
+                            )
+                        } else {
+                            it
+                        }
                     }
                 }
+
+                val candidates = chatRepo.extractSongCandidates(rawReply)
+                val deviceActions = VoiceCommandParser.extractDeviceActionsFromAi(rawReply)
+                val actionNotes = mutableListOf<String>()
+                deviceActions.forEach { action ->
+                    val res = DeviceAppLauncher.executeDeviceCommand(getApplication(), action)
+                    if (res.needsAccessibilitySetup) {
+                        actionNotes.add(res.message)
+                    }
+                }
+
+                val cleanFinal = chatRepo.stripSongTagsForDisplay(rawReply, isStreaming = false)
+                    .ifBlank {
+                        when {
+                            candidates.isNotEmpty() -> "Ini rekomendasi lagu pilihan untukmu:"
+                            actionNotes.isNotEmpty() -> actionNotes.first()
+                            deviceActions.isNotEmpty() -> "Membuka aplikasi yang diminta..."
+                            else -> "Maaf, tidak ada respons dari model."
+                        }
+                    }
+                val initialRecs = chatRepo.toPendingRecommendations(candidates, libraryTracks.value)
+
                 _chatMessages.value = _chatMessages.value.map {
-                    if (it.id == botId) it.copy(text = reply.ifBlank { "Maaf, tidak ada respons dari model." }, isStreaming = false) else it
+                    if (it.id == botId) {
+                        it.copy(
+                            text = cleanFinal,
+                            isStreaming = false,
+                            recommendedTracks = initialRecs
+                        )
+                    } else {
+                        it
+                    }
+                }
+                saveChatHistoryAsync()
+
+                if (initialRecs.any { it.isResolving }) {
+                    resolveAiRecommendations(botId, initialRecs)
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Chat timed out", e)
@@ -535,15 +944,260 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resolveAiRecommendations(messageId: String, initialRecs: List<AiRecommendedTrack>) {
+        viewModelScope.launch {
+            val resolvedList = withContext(Dispatchers.IO) {
+                initialRecs.map { rec ->
+                    async {
+                        if (!rec.isResolving && rec.resolvedTrack != null) return@async rec
+                        val libMatch = libraryTracks.value.firstOrNull {
+                            it.title.equals(rec.title, ignoreCase = true) &&
+                                (it.artist.contains(rec.artist, true) || rec.artist.contains(it.artist, true))
+                        }
+                        if (libMatch != null) {
+                            return@async rec.copy(
+                                title = libMatch.title,
+                                artist = libMatch.artist,
+                                artworkUrl = libMatch.artworkUrl,
+                                durationMs = libMatch.durationMs,
+                                resolvedTrack = libMatch,
+                                isInLibrary = true,
+                                isResolving = false
+                            )
+                        }
+                        val query = "${rec.title} ${rec.artist}".trim()
+                        val searchHits = runCatching { musicRepo.searchOnlineMusic(query) }.getOrDefault(emptyList())
+                        val best = searchHits.firstOrNull()
+                        if (best != null) {
+                            val inLib = libraryTracks.value.any { it.id == best.id || (it.title.equals(best.title, true) && it.artist.equals(best.artist, true)) }
+                            rec.copy(
+                                title = best.title,
+                                artist = best.artist,
+                                artworkUrl = best.artworkUrl,
+                                durationMs = best.durationMs,
+                                resolvedTrack = best,
+                                isInLibrary = inLib,
+                                isResolving = false
+                            )
+                        } else {
+                            rec.copy(isResolving = false)
+                        }
+                    }
+                }.awaitAll()
+            }
+            _chatMessages.value = _chatMessages.value.map { msg ->
+                if (msg.id == messageId) msg.copy(recommendedTracks = resolvedList) else msg
+            }
+            saveChatHistoryAsync()
+        }
+    }
+
+    fun playAiRecommendedTrack(rec: AiRecommendedTrack, messageRecs: List<AiRecommendedTrack>) {
+        val queue = messageRecs.mapNotNull { it.resolvedTrack }
+        val target = rec.resolvedTrack
+        if (target != null) {
+            playTrack(target, if (queue.isNotEmpty()) queue else listOf(target))
+            return
+        }
+        viewModelScope.launch {
+            showToast("Mencari \"${rec.title}\"...")
+            val hits = withContext(Dispatchers.IO) {
+                runCatching { musicRepo.searchOnlineMusic("${rec.title} ${rec.artist}") }.getOrDefault(emptyList())
+            }
+            val found = hits.firstOrNull()
+            if (found != null) {
+                playTrack(found, listOf(found))
+            } else {
+                showToast("Lagu \"${rec.title}\" belum ditemukan")
+            }
+        }
+    }
+
+    fun playAllAiRecommendedTracks(recs: List<AiRecommendedTrack>) {
+        val queue = recs.mapNotNull { it.resolvedTrack }
+        if (queue.isNotEmpty()) {
+            playTrack(queue.first(), queue)
+            showToast("Memutar ${queue.size} lagu pilihan AI")
+        } else {
+            showToast("Lagu masih dipersiapkan...")
+        }
+    }
+
+    fun addAiTrackToLibrary(rec: AiRecommendedTrack) {
+        val existing = rec.resolvedTrack
+        if (existing != null) {
+            addTrackToLibrary(existing)
+            return
+        }
+        viewModelScope.launch {
+            val hits = withContext(Dispatchers.IO) {
+                runCatching { musicRepo.searchOnlineMusic("${rec.title} ${rec.artist}") }.getOrDefault(emptyList())
+            }
+            val found = hits.firstOrNull()
+            if (found != null) {
+                addTrackToLibrary(found)
+            } else {
+                showToast("Gagal menambahkan \"${rec.title}\"")
+            }
+        }
+    }
+
+    private fun syncRecommendationLibraryBadges(library: List<MusicTrack>) {
+        var changed = false
+        val updated = _chatMessages.value.map { msg ->
+            if (msg.recommendedTracks.isEmpty()) {
+                msg
+            } else {
+                val newRecs = msg.recommendedTracks.map { rec ->
+                    val matched = library.firstOrNull { lib ->
+                        (rec.resolvedTrack != null && lib.id == rec.resolvedTrack.id) ||
+                            (lib.title.equals(rec.title, ignoreCase = true) &&
+                                (lib.artist.contains(rec.artist, true) || rec.artist.contains(lib.artist, true)))
+                    }
+                    val nowInLib = matched != null
+                    if (nowInLib != rec.isInLibrary || (matched != null && rec.resolvedTrack == null)) {
+                        changed = true
+                        rec.copy(
+                            isInLibrary = nowInLib,
+                            resolvedTrack = matched ?: rec.resolvedTrack,
+                            artworkUrl = matched?.artworkUrl?.ifBlank { rec.artworkUrl } ?: rec.artworkUrl,
+                            isResolving = if (matched != null) false else rec.isResolving
+                        )
+                    } else {
+                        rec
+                    }
+                }
+                msg.copy(recommendedTracks = newRecs)
+            }
+        }
+        if (changed) {
+            _chatMessages.value = updated
+        }
+    }
+
+    private fun loadChatHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!chatHistoryFile.exists()) return@launch
+            try {
+                val arr = JSONArray(chatHistoryFile.readText())
+                val restored = mutableListOf<ChatMessage>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val recsArr = o.optJSONArray("recommendedTracks") ?: JSONArray()
+                    val recs = mutableListOf<AiRecommendedTrack>()
+                    for (j in 0 until recsArr.length()) {
+                        val r = recsArr.getJSONObject(j)
+                        val trackObj = r.optJSONObject("resolvedTrack")
+                        val track = trackObj?.let { t ->
+                            MusicTrack(
+                                id = t.getString("id"),
+                                title = t.getString("title"),
+                                artist = t.getString("artist"),
+                                album = t.optString("album", ""),
+                                durationMs = t.optLong("durationMs", 210_000L),
+                                artworkUrl = t.optString("artworkUrl", ""),
+                                streamUrl = t.optString("streamUrl", ""),
+                                localPath = t.optString("localPath").takeIf { it.isNotBlank() },
+                                isLiked = t.optBoolean("isLiked", false),
+                                genre = t.optString("genre", "Pop")
+                            )
+                        }
+                        val title = r.getString("title")
+                        val artist = r.getString("artist")
+                        val inLib = libraryTracks.value.any {
+                            (track != null && it.id == track.id) ||
+                                (it.title.equals(title, true) && it.artist.contains(artist, true))
+                        }
+                        recs.add(
+                            AiRecommendedTrack(
+                                id = r.getString("id"),
+                                title = title,
+                                artist = artist,
+                                artworkUrl = r.optString("artworkUrl", ""),
+                                durationMs = r.optLong("durationMs", 0L),
+                                resolvedTrack = track,
+                                isInLibrary = inLib,
+                                isResolving = false
+                            )
+                        )
+                    }
+                    restored.add(
+                        ChatMessage(
+                            id = o.getString("id"),
+                            isUser = o.getBoolean("isUser"),
+                            text = o.getString("text"),
+                            isStreaming = false,
+                            timestampMillis = o.optLong("timestampMillis", System.currentTimeMillis()),
+                            recommendedTracks = recs,
+                            contextTitle = o.optString("contextTitle").takeIf { it.isNotBlank() },
+                            contextUrl = o.optString("contextUrl").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+                if (restored.isNotEmpty()) {
+                    _chatMessages.value = restored
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun saveChatHistoryAsync() {
+        val snapshot = _chatMessages.value.filterNot { it.isStreaming }.takeLast(40)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val arr = JSONArray()
+                snapshot.forEach { m ->
+                    val recsArr = JSONArray()
+                    m.recommendedTracks.forEach { r ->
+                        recsArr.put(JSONObject().apply {
+                            put("id", r.id)
+                            put("title", r.title)
+                            put("artist", r.artist)
+                            put("artworkUrl", r.artworkUrl)
+                            put("durationMs", r.durationMs)
+                            r.resolvedTrack?.let { t ->
+                                put("resolvedTrack", JSONObject().apply {
+                                    put("id", t.id)
+                                    put("title", t.title)
+                                    put("artist", t.artist)
+                                    put("album", t.album)
+                                    put("durationMs", t.durationMs)
+                                    put("artworkUrl", t.artworkUrl)
+                                    put("streamUrl", t.streamUrl)
+                                    put("localPath", t.localPath ?: "")
+                                    put("isLiked", t.isLiked)
+                                    put("genre", t.genre)
+                                })
+                            }
+                        })
+                    }
+                    arr.put(JSONObject().apply {
+                        put("id", m.id)
+                        put("isUser", m.isUser)
+                        put("text", m.text)
+                        put("timestampMillis", m.timestampMillis)
+                        put("recommendedTracks", recsArr)
+                        put("contextTitle", m.contextTitle ?: "")
+                        put("contextUrl", m.contextUrl ?: "")
+                    })
+                }
+                chatHistoryFile.writeText(arr.toString())
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun clearChatHistory() {
         _chatMessages.value = listOf(
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
-                text = "Obrolan baru dimulai. Ada yang bisa kubantu?"
+                text = "Obrolan baru dimulai. Mau pilihkan lagu ke Library atau analisis halaman web?"
             )
         )
         _chatError.value = null
+        saveChatHistoryAsync()
     }
 
     fun setOverlayEnabled(enabled: Boolean) {
@@ -649,6 +1303,38 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setWakeWordEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setWakeWordEnabled(enabled)
+            graph.voiceAssistant.setWakeWordEnabled(enabled)
+            if (enabled) {
+                if (graph.voiceAssistant.hasRecordPermission()) {
+                    BunnyAssistantOverlayService.start(getApplication())
+                    showToast("Asisten suara \"Hai Syrion\" aktif")
+                } else {
+                    showToast("Berikan izin mikrofon agar \"Hai Syrion\" dapat mendengar")
+                }
+            } else if (!preferences.value.systemOverlayEnabled) {
+                BunnyAssistantOverlayService.stop(getApplication())
+            }
+        }
+    }
+
+    fun pauseWakeWordForStt(paused: Boolean) {
+        if (paused) {
+            graph.voiceAssistant.pauseForExternalMic()
+        } else {
+            graph.voiceAssistant.resumeAfterExternalMic()
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { getApplication<Application>().startActivity(intent) }
+    }
+
     fun showToast(msg: String) {
         _toastMessage.value = msg
         viewModelScope.launch {
@@ -658,7 +1344,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        if (!preferences.value.systemOverlayEnabled) {
+        audioPlayer.onRequestPlayTrack = null
+        val prefs = preferences.value
+        if (!prefs.systemOverlayEnabled && !prefs.wakeWordEnabled) {
             audioPlayer.releasePlayer()
         }
         super.onCleared()

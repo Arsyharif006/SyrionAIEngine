@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -7,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,20 +62,24 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -100,11 +112,27 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.ui.window.Dialog
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.CircularProgressIndicator
+import coil.compose.AsyncImage
+import com.example.audio.AudioPlaybackState
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     sites: List<SiteShortcut>,
     prefs: BunnyPreferences,
+    playback: AudioPlaybackState,
     showAiModelPicker: Boolean,
     onNavigate: (AppTab) -> Unit,
     onOpenSite: (SiteShortcut) -> Unit,
@@ -115,7 +143,10 @@ fun HomeScreen(
     onToggleOverlay: (Boolean) -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
     onOpenAiModelPicker: (Boolean) -> Unit,
-    onSelectAiModel: (String) -> Unit
+    onSelectAiModel: (String) -> Unit,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNextTrack: () -> Unit
 ) {
     val scrollState = rememberScrollState()
     var showSiteSearch by remember { mutableStateOf(false) }
@@ -141,7 +172,9 @@ fun HomeScreen(
     ) {
         // Header Row: Syrion logo + status + Opsi button
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .homeStaggeredEntrance(0),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -180,12 +213,16 @@ fun HomeScreen(
                 }
             }
 
+            val settingsInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = { onNavigate(AppTab.SETTINGS) },
+                interactionSource = settingsInteraction,
                 shape = RoundedCornerShape(18.dp),
                 color = BunnySurface,
                 border = BorderStroke(1.dp, BunnyBorder),
-                modifier = Modifier.testTag("home_settings_button")
+                modifier = Modifier
+                    .springPressScale(settingsInteraction)
+                    .testTag("home_settings_button")
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -211,18 +248,22 @@ fun HomeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(234.dp),
+                .height(234.dp)
+                .homeStaggeredEntrance(1),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Left Chat AI Card
+            val chatCardInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = { onNavigate(AppTab.CHAT_AI) },
+                interactionSource = chatCardInteraction,
                 shape = RoundedCornerShape(22.dp),
                 color = BunnySurface,
                 border = BorderStroke(1.dp, BunnyBorder),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize()
+                    .springPressScale(chatCardInteraction)
                     .testTag("home_chat_ai_card")
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -307,12 +348,34 @@ fun HomeScreen(
             }
         }
 
+        // Home Now Playing Card (shown directly above Situs login when a track is loaded)
+        AnimatedVisibility(
+            visible = playback.currentTrack != null,
+            enter = fadeIn(tween(240)) + expandVertically(),
+            exit = fadeOut(tween(180)) + shrinkVertically()
+        ) {
+            playback.currentTrack?.let { activeTrack ->
+                HomeNowPlayingCard(
+                    playback = playback,
+                    trackTitle = activeTrack.title,
+                    trackArtist = activeTrack.artist,
+                    artworkUrl = activeTrack.artworkUrl,
+                    onClick = onOpenNowPlaying,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onNextTrack = onNextTrack,
+                    modifier = Modifier.homeStaggeredEntrance(2)
+                )
+            }
+        }
+
         // Situs Login & Cookie Switcher Bento Card
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = BunnySurface,
             border = BorderStroke(1.dp, BunnyBorder),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .homeStaggeredEntrance(2)
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -440,7 +503,11 @@ fun HomeScreen(
                         SiteShortcutCircle(
                             site = site,
                             onClick = { onOpenSite(site) },
-                            onLongClick = { onLongPressSite(site) }
+                            onLongClick = { onLongPressSite(site) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                            )
                         )
                     }
                     item {
@@ -480,13 +547,17 @@ fun HomeScreen(
         }
 
         // Tonton Card
+        val tontonInteraction = remember { MutableInteractionSource() }
         Surface(
             onClick = { onNavigate(AppTab.TONTON) },
+            interactionSource = tontonInteraction,
             shape = RoundedCornerShape(20.dp),
             color = BunnySurface,
             border = BorderStroke(1.dp, BunnyBorder),
             modifier = Modifier
                 .fillMaxWidth()
+                .homeStaggeredEntrance(3)
+                .springPressScale(tontonInteraction)
                 .testTag("home_tonton_card")
         ) {
             Row(
@@ -517,16 +588,24 @@ fun HomeScreen(
 
         // Bottom Toggle Cards: Floating Overlay + Mesin AI
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .homeStaggeredEntrance(4),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val overlayInteraction = remember { MutableInteractionSource() }
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = BunnySurface,
                 border = BorderStroke(1.dp, BunnyBorder),
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onToggleOverlay(!prefs.overlayEnabled) }
+                    .springPressScale(overlayInteraction)
+                    .clickable(
+                        interactionSource = overlayInteraction,
+                        indication = null,
+                        onClick = { onToggleOverlay(!prefs.overlayEnabled) }
+                    )
                     .testTag("home_overlay_toggle_card")
             ) {
                 Column(
@@ -574,13 +653,19 @@ fun HomeScreen(
                 }
             }
 
+            val aiInteraction = remember { MutableInteractionSource() }
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = BunnySurface,
                 border = BorderStroke(1.dp, BunnyBorder),
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onOpenAiModelPicker(true) }
+                    .springPressScale(aiInteraction)
+                    .clickable(
+                        interactionSource = aiInteraction,
+                        indication = null,
+                        onClick = { onOpenAiModelPicker(true) }
+                    )
                     .testTag("home_ai_engine_card")
             ) {
                 Column(
@@ -878,6 +963,49 @@ fun HomeScreen(
     }
 }
 
+private fun Modifier.homeStaggeredEntrance(index: Int): Modifier = composed {
+    val alphaAnim = remember { Animatable(0f) }
+    val offsetAnim = remember { Animatable(18f) }
+    val density = LocalDensity.current
+
+    LaunchedEffect(Unit) {
+        delay(index * 42L)
+        launch {
+            alphaAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+            )
+        }
+        launch {
+            offsetAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+            )
+        }
+    }
+
+    this.graphicsLayer {
+        alpha = alphaAnim.value
+        translationY = with(density) { offsetAnim.value.dp.toPx() }
+    }
+}
+
+private fun Modifier.springPressScale(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.965f
+): Modifier = composed {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "home_press_scale"
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
 @Composable
 private fun BentoActionTile(
     icon: ImageVector,
@@ -886,13 +1014,16 @@ private fun BentoActionTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(18.dp),
         color = BunnySurface,
         border = BorderStroke(1.dp, BunnyBorder),
         modifier = modifier
             .fillMaxWidth()
+            .springPressScale(interactionSource, pressedScale = 0.955f)
             .testTag(testTag)
     ) {
         Column(
@@ -921,15 +1052,20 @@ private fun BentoActionTile(
 private fun SiteShortcutCircle(
     site: SiteShortcut,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
+        modifier = modifier
             .width(58.dp)
+            .springPressScale(interactionSource, pressedScale = 0.93f)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
                 onClick = onClick,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1002,5 +1138,147 @@ private fun SiteShortcutCircle(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun HomeNowPlayingCard(
+    playback: AudioPlaybackState,
+    trackTitle: String,
+    trackArtist: String,
+    artworkUrl: String,
+    onClick: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNextTrack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val progress = if (playback.durationMs > 0L) {
+        (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val subLine = when {
+        playback.isBuffering && !playback.isPlaying -> "Memuat audio..."
+        !playback.errorMessage.isNullOrBlank() -> playback.errorMessage
+        playback.currentLyric.isNotBlank() && !playback.currentLyric.equals(trackTitle, ignoreCase = true) ->
+            "$trackArtist · ${playback.currentLyric}"
+        else -> trackArtist
+    }
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(22.dp),
+        color = BunnySurface,
+        border = BorderStroke(1.dp, SyrionElectricBlue.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .springPressScale(interactionSource)
+            .testTag("home_now_playing_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BunnySurfaceElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (artworkUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = artworkUrl,
+                            contentDescription = trackTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.MusicNote,
+                            contentDescription = null,
+                            tint = SyrionElectricBlue,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (playback.isPlaying) "SEDANG DIPUTAR" else if (playback.isBuffering) "MEMUAT STREAM" else "TERAKHIR DIPUTAR",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = SyrionElectricBlue
+                    )
+                    Text(
+                        text = trackTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = BunnyWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BunnyTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier.testTag("home_now_playing_toggle")
+                ) {
+                    if (playback.isBuffering && !playback.isPlaying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = BunnyWhite
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (playback.isPlaying) "Jeda" else "Putar",
+                            tint = BunnyWhite
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onNextTrack,
+                    modifier = Modifier.testTag("home_now_playing_next")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = "Lagu berikutnya",
+                        tint = BunnyWhite
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(BunnySurfaceElevated)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(2.5.dp)
+                        .background(SyrionElectricBlue)
+                )
+            }
+        }
     }
 }

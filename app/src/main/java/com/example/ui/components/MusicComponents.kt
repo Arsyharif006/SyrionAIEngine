@@ -170,6 +170,13 @@ fun MiniPlayerBar(
                         tint = BunnyWhite
                     )
                 }
+                IconButton(onClick = onTogglePlayPause, modifier = Modifier.testTag("mini_play_pause")) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (playback.isPlaying) "Jeda" else "Putar",
+                        tint = BunnyWhite
+                    )
+                }
                 IconButton(onClick = onNext, modifier = Modifier.testTag("mini_next")) {
                     Icon(
                         imageVector = Icons.Filled.SkipNext,
@@ -330,6 +337,7 @@ fun LyricPillCluster(
     onTapLyricCard: () -> Unit,
     isBubbleOnLeft: Boolean = false,
     lyricScale: Float = 0.85f,
+    maxWidthDp: Dp = 210.dp,
     modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack ?: return
@@ -348,6 +356,7 @@ fun LyricPillCluster(
             nextLine = nextLine,
             isBubbleOnLeft = isBubbleOnLeft,
             lyricScale = lyricScale,
+            maxWidthDp = maxWidthDp,
             onTapLyricCard = onTapLyricCard,
             modifier = Modifier.testTag("floating_lyric_pill_cluster")
         )
@@ -361,10 +370,15 @@ fun LyricPillBox(
     nextLine: String,
     isBubbleOnLeft: Boolean = false,
     lyricScale: Float = 0.85f,
+    maxWidthDp: Dp = 210.dp,
     onTapLyricCard: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val s = lyricScale.coerceIn(0.70f, 1.35f)
+    val cappedMainMax = (192f * s).dp.coerceAtMost(maxWidthDp)
+    val cappedMainMin = (116f * s).dp.coerceAtMost(cappedMainMax)
+    val cappedNextMax = (162f * s).dp.coerceAtMost((maxWidthDp - 12.dp).coerceAtLeast(110.dp))
+
     val styledLyric = remember(currentLine, lyricProgress) {
         val words = currentLine.split(" ").filter { it.isNotBlank() }
         val splitIndex = if (words.size <= 1) {
@@ -413,7 +427,7 @@ fun LyricPillBox(
                 ),
                 shadowElevation = 10.dp,
                 modifier = Modifier
-                    .widthIn(min = (122f * s).dp, max = (188f * s).dp)
+                    .widthIn(min = cappedMainMin, max = cappedMainMax)
                     .testTag("floating_lyric_card")
             ) {
                 Box(
@@ -434,20 +448,18 @@ fun LyricPillBox(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(
-                            start = if (isBubbleOnLeft) (17f * s).dp else (11f * s).dp,
-                            end = if (isBubbleOnLeft) (11f * s).dp else (17f * s).dp,
-                            top = (6.5f * s).dp,
-                            bottom = (6.5f * s).dp
+                            horizontal = (13f * s).dp,
+                            vertical = (6.5f * s).dp
                         )
                     )
                 }
             }
 
-            // Subtle corner sparkle dots
+            // Subtle corner sparkle dots mirrored symmetrically
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = (14f * s).dp, y = (-2).dp)
+                    .align(if (isBubbleOnLeft) Alignment.TopEnd else Alignment.TopStart)
+                    .offset(x = if (isBubbleOnLeft) (-14f * s).dp else (14f * s).dp, y = (-2).dp)
                     .size((3f * s).coerceIn(2.2f, 4f).dp)
                     .clip(CircleShape)
                     .background(BunnyWhite.copy(alpha = 0.7f))
@@ -455,8 +467,8 @@ fun LyricPillBox(
             )
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = (-14f * s).dp, y = 2.dp)
+                    .align(if (isBubbleOnLeft) Alignment.BottomStart else Alignment.BottomEnd)
+                    .offset(x = if (isBubbleOnLeft) (14f * s).dp else (-14f * s).dp, y = 2.dp)
                     .size((2.6f * s).coerceIn(2f, 3.5f).dp)
                     .clip(CircleShape)
                     .background(BunnyWhite.copy(alpha = 0.65f))
@@ -472,10 +484,10 @@ fun LyricPillBox(
                 border = BorderStroke(0.9.dp, BunnyBorder),
                 modifier = Modifier
                     .padding(
-                        start = if (isBubbleOnLeft) (8f * s).dp else 0.dp,
-                        end = if (isBubbleOnLeft) 0.dp else (8f * s).dp
+                        start = if (isBubbleOnLeft) (6f * s).dp else 0.dp,
+                        end = if (isBubbleOnLeft) 0.dp else (6f * s).dp
                     )
-                    .widthIn(max = (158f * s).dp)
+                    .widthIn(max = cappedNextMax)
             ) {
                 Text(
                     text = nextLine,

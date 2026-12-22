@@ -70,11 +70,14 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     prefs: BunnyPreferences,
+    isAccessibilityEnabled: Boolean,
     onBack: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onToggleSystemOverlay: (Boolean) -> Unit,
     onToggleLyricBubble: (Boolean) -> Unit,
     onChangeLyricScale: (Float) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
     onToggleDesktopUa: () -> Unit,
     onToggleAdBlock: () -> Unit,
@@ -83,20 +86,58 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var canDrawOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasRecordAudio by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { }
     )
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasRecordAudio = granted
+        if (granted) {
+            onToggleWakeWord(true)
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 canDrawOverlay = Settings.canDrawOverlays(context)
+                hasRecordAudio = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val handleWakeWordToggle: (Boolean) -> Unit = { enable ->
+        if (enable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val notifGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!notifGranted) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                onToggleWakeWord(true)
+            } else {
+                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        } else {
+            onToggleWakeWord(false)
+        }
     }
 
     val handleSystemOverlayToggle: (Boolean) -> Unit = { enable ->
@@ -147,6 +188,47 @@ fun SettingsScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            SettingsToggleCard(
+                title = "Panggil \"Hai Syrion\" (Voice Wake)",
+                subtitle = if (hasRecordAudio && prefs.wakeWordEnabled) {
+                    "Aktif · Ucapkan \"Hai Syrion, buka WhatsApp lalu buka chat dari Ibu\" tanpa buka Chat AI"
+                } else {
+                    "Aktifkan asisten suara terintegrasi agar Syrion bisa dipanggil kapan saja"
+                },
+                checked = prefs.wakeWordEnabled && hasRecordAudio,
+                onCheckedChange = handleWakeWordToggle
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = BunnySurface,
+                border = BorderStroke(1.dp, if (isAccessibilityEnabled) SyrionElectricBlue else BunnyBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenAccessibilitySettings() }
+                    .testTag("settings_accessibility_card")
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = if (isAccessibilityEnabled) {
+                            "Kontrol Layar Otomatis: Aktif"
+                        } else {
+                            "Kontrol Layar Otomatis (Aksesibilitas)"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = BunnyWhite
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isAccessibilityEnabled) {
+                            "Siap membuka tab Reels, mencari channel YouTube, atau membuka chat/grup WhatsApp otomatis."
+                        } else {
+                            "Ketuk untuk mengaktifkan 'Syrion Assistant Kontrol Layar' agar AI bisa navigasi di dalam WhatsApp, Instagram, & YouTube."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isAccessibilityEnabled) SyrionElectricBlue else BunnyTextSecondary
+                    )
+                }
+            }
             SettingsToggleCard(
                 title = "Floating Overlay Bubble",
                 subtitle = "Ketuk 1x buka menu, 2x tampil/sembunyikan lirik, berubah jadi disc saat lagu diputar",

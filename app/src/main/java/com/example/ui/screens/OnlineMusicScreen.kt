@@ -1,8 +1,16 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +21,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -21,6 +30,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,7 +38,10 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Lyrics
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,8 +63,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,22 +81,21 @@ import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
+import com.example.ui.theme.SyrionElectricBlue
+import com.example.ui.theme.SyrionMidnightAccent
 
 @Composable
 fun OnlineMusicScreen(
     libraryTracks: List<MusicTrack>,
     chartTracks: List<MusicTrack>,
-    genreTracks: List<MusicTrack>,
     searchResults: List<MusicTrack>,
-    selectedGenre: String,
     isLoading: Boolean,
     autoDownload: Boolean,
     playback: AudioPlaybackState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onToggleAutoDownload: () -> Unit,
-    onSelectGenre: (String) -> Unit,
-    onSearch: (String) -> Unit,
+    onSearch: (String, Boolean) -> Unit,
     onPlayTrack: (MusicTrack, List<MusicTrack>) -> Unit,
     onAddToLibrary: (MusicTrack) -> Unit,
     onToggleLike: (MusicTrack) -> Unit,
@@ -90,8 +105,8 @@ fun OnlineMusicScreen(
     onNext: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var searchLyricsOnly by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Beranda, 1 = Disukai
-    val genres = listOf("Pop", "Hip-Hop", "Rock", "EDM", "R&B", "K-Pop")
 
     Column(
         modifier = Modifier
@@ -126,7 +141,7 @@ fun OnlineMusicScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(onClick = onRefresh) {
+                IconButton(onClick = onRefresh, modifier = Modifier.testTag("online_refresh_button")) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = "Segarkan",
@@ -136,30 +151,59 @@ fun OnlineMusicScreen(
                 Surface(
                     onClick = onToggleAutoDownload,
                     shape = RoundedCornerShape(20.dp),
-                    color = if (autoDownload) com.example.ui.theme.SyrionMidnightAccent else BunnySurfaceElevated,
+                    color = if (autoDownload) SyrionMidnightAccent else BunnySurfaceElevated,
                     border = BorderStroke(1.dp, BunnyBorderBright),
-                    modifier = Modifier.padding(end = 8.dp)
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("online_auto_download_chip")
                 ) {
-                    Text(
-                        text = "Auto unduh",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = BunnyWhite,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Auto unduh",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BunnyWhite,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // Search Bar
+        // Search Bar (Supports title, artist, or lyric snippet)
         OutlinedTextField(
             value = query,
             onValueChange = {
                 query = it
-                if (it.length >= 2) onSearch(it)
+                if (it.trim().length >= 2) onSearch(it, searchLyricsOnly)
             },
-            placeholder = { Text("Cari lagu, artis, atau album", color = BunnyTextSecondary) },
+            placeholder = {
+                Text(
+                    text = if (searchLyricsOnly) {
+                        "Ketik penggalan lirik lagu..."
+                    } else {
+                        "Cari lagu, artis, atau penggalan lirik..."
+                    },
+                    color = BunnyTextSecondary
+                )
+            },
             leadingIcon = {
-                Icon(Icons.Outlined.Search, contentDescription = null, tint = BunnyTextSecondary)
+                Icon(
+                    imageVector = if (searchLyricsOnly) Icons.Outlined.Lyrics else Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = if (searchLyricsOnly) SyrionElectricBlue else BunnyTextSecondary
+                )
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Clear,
+                            contentDescription = "Bersihkan pencarian",
+                            tint = BunnyTextSecondary
+                        )
+                    }
+                }
             },
             singleLine = true,
             shape = RoundedCornerShape(24.dp),
@@ -174,16 +218,99 @@ fun OnlineMusicScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
+                .testTag("online_search_field")
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Search mode filter pills: All Official vs Search by Lyrics
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = {
+                    if (searchLyricsOnly) {
+                        searchLyricsOnly = false
+                        if (query.trim().length >= 2) onSearch(query, false)
+                    }
+                },
+                shape = RoundedCornerShape(20.dp),
+                color = if (!searchLyricsOnly) SyrionMidnightAccent else BunnySurface,
+                border = BorderStroke(1.dp, if (!searchLyricsOnly) SyrionElectricBlue else BunnyBorder),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("online_filter_all")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MusicNote,
+                        contentDescription = null,
+                        tint = BunnyWhite,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Semua",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BunnyWhite
+                    )
+                }
+            }
+
+            Surface(
+                onClick = {
+                    if (!searchLyricsOnly) {
+                        searchLyricsOnly = true
+                        if (query.trim().length >= 2) onSearch(query, true)
+                    }
+                },
+                shape = RoundedCornerShape(20.dp),
+                color = if (searchLyricsOnly) SyrionMidnightAccent else BunnySurface,
+                border = BorderStroke(1.dp, if (searchLyricsOnly) SyrionElectricBlue else BunnyBorder),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("online_filter_lyrics")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lyrics,
+                        contentDescription = null,
+                        tint = BunnyWhite,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Cari dari Lirik",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BunnyWhite
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Tabs: Beranda / Disukai
         Row(
             modifier = Modifier.padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(24.dp)
         ) {
-            Column(modifier = Modifier.clickable { selectedTab = 0 }) {
+            Column(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable { selectedTab = 0 }
+                    .padding(vertical = 4.dp)
+            ) {
                 Text(
                     text = "Beranda",
                     style = MaterialTheme.typography.titleSmall.copy(
@@ -199,7 +326,12 @@ fun OnlineMusicScreen(
                         .background(if (selectedTab == 0) BunnyWhite else Color.Transparent)
                 )
             }
-            Column(modifier = Modifier.clickable { selectedTab = 1 }) {
+            Column(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable { selectedTab = 1 }
+                    .padding(vertical = 4.dp)
+            ) {
                 Text(
                     text = "Disukai",
                     style = MaterialTheme.typography.titleSmall.copy(
@@ -219,63 +351,88 @@ fun OnlineMusicScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Genre Chips
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(genres) { genre ->
-                val active = genre == selectedGenre
-                Surface(
-                    onClick = { onSelectGenre(genre) },
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (active) BunnySurfaceElevated else Color.Transparent,
-                    border = BorderStroke(1.dp, if (active) BunnyWhite else BunnyBorder)
-                ) {
-                    Text(
-                        text = genre,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (active) BunnyWhite else BunnyTextSecondary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
         Box(modifier = Modifier.weight(1f)) {
-            if (isLoading && chartTracks.isEmpty() && genreTracks.isEmpty()) {
+            if (isLoading && (query.trim().length >= 2 || chartTracks.isEmpty())) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = BunnyWhite)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(color = BunnyWhite)
+                        if (query.trim().length >= 2) {
+                            Text(
+                                text = if (searchLyricsOnly) "Mencocokkan penggalan lirik..." else "Mencari semua lagu...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BunnyTextSecondary
+                            )
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                    contentPadding = PaddingValues(bottom = 94.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    if (query.length >= 2) {
-                        item {
-                            Text(
-                                text = "Hasil pencarian \"$query\"",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = BunnyWhite,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
+                    if (query.trim().length >= 2) {
+                        item(key = "search_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (searchLyricsOnly) {
+                                        "Cocok dengan lirik \"$query\""
+                                    } else {
+                                        "Hasil resmi \"$query\""
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = BunnyWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${searchResults.size} lagu",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BunnyTextSecondary
+                                )
+                            }
                         }
-                        items(searchResults, key = { it.id }) { track ->
-                            val inLibrary = libraryTracks.any { it.id == track.id }
-                            OnlineSearchRow(
-                                track = track,
-                                inLibrary = inLibrary,
-                                onClick = { onPlayTrack(track, searchResults) },
-                                onAddToLibrary = { onAddToLibrary(track) }
-                            )
+                        if (searchResults.isEmpty()) {
+                            item(key = "search_empty") {
+                                Text(
+                                    text = if (searchLyricsOnly) {
+                                        "Tidak ada lirik yang cocok. Coba penggalan kata lain."
+                                    } else {
+                                        "Belum ada hasil. Coba ubah kata kunci atau aktifkan Cari dari Lirik."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = BunnyTextSecondary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                        } else {
+                            itemsIndexed(searchResults, key = { idx, track -> "search_${track.id}_$idx" }) { _, track ->
+                                val inLibrary = libraryTracks.any { it.id == track.id }
+                                OnlineSearchRow(
+                                    track = track,
+                                    inLibrary = inLibrary,
+                                    onClick = { onPlayTrack(track, searchResults) },
+                                    onAddToLibrary = { onAddToLibrary(track) },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                    )
+                                )
+                            }
                         }
                     } else if (selectedTab == 1) {
                         val liked = libraryTracks.filter { it.isLiked }
                         if (liked.isEmpty()) {
-                            item {
+                            item(key = "liked_empty") {
                                 Text(
                                     text = "Belum ada lagu yang disukai",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -284,19 +441,22 @@ fun OnlineMusicScreen(
                                 )
                             }
                         } else {
-                            items(liked, key = { it.id }) { track ->
+                            itemsIndexed(liked, key = { idx, track -> "liked_${track.id}_$idx" }) { _, track ->
                                 OnlineSearchRow(
                                     track = track,
                                     inLibrary = true,
                                     onClick = { onPlayTrack(track, liked) },
-                                    onAddToLibrary = { onAddToLibrary(track) }
+                                    onAddToLibrary = { onAddToLibrary(track) },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                    )
                                 )
                             }
                         }
                     } else {
-                        // Library / Terakhir ditambahkan shelf (only shown when user has added tracks)
                         if (libraryTracks.isNotEmpty()) {
-                            item {
+                            item(key = "shelf_library") {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text(
                                         text = "Library Kamu",
@@ -308,11 +468,15 @@ fun OnlineMusicScreen(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        items(libraryTracks.take(10), key = { it.id }) { track ->
+                                        itemsIndexed(libraryTracks.take(10), key = { idx, track -> "lib_${track.id}_$idx" }) { _, track ->
                                             OnlineSquareCard(
                                                 track = track,
                                                 onClick = { onPlayTrack(track, libraryTracks) },
-                                                onToggleLike = { onToggleLike(track) }
+                                                onToggleLike = { onToggleLike(track) },
+                                                modifier = Modifier.animateItem(
+                                                    fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                    placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                )
                                             )
                                         }
                                     }
@@ -320,70 +484,60 @@ fun OnlineMusicScreen(
                             }
                         }
 
-                        // Genre Discovery shelf
-                        if (genreTracks.isNotEmpty()) {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = "Pilihan · $selectedGenre",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = BunnyWhite,
-                                        modifier = Modifier.padding(horizontal = 16.dp)
-                                    )
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(genreTracks, key = { it.id }) { track ->
-                                            OnlineSquareCard(
-                                                track = track,
-                                                onClick = { onPlayTrack(track, genreTracks) },
-                                                onToggleLike = { onToggleLike(track) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Global Charts shelf
                         if (chartTracks.isNotEmpty()) {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            item(key = "shelf_chart_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
                                         text = "Populer Saat Ini",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = BunnyWhite,
-                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                        color = BunnyWhite
                                     )
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(chartTracks, key = { it.id }) { track ->
-                                            OnlineSquareCard(
-                                                track = track,
-                                                onClick = { onPlayTrack(track, chartTracks) },
-                                                onToggleLike = { onToggleLike(track) }
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = "${chartTracks.size} lagu",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = BunnyTextSecondary
+                                    )
                                 }
+                            }
+                            itemsIndexed(chartTracks, key = { idx, track -> "chart_${track.id}_$idx" }) { _, track ->
+                                val inLibrary = libraryTracks.any { it.id == track.id }
+                                OnlineSearchRow(
+                                    track = track,
+                                    inLibrary = inLibrary,
+                                    onClick = { onPlayTrack(track, chartTracks) },
+                                    onAddToLibrary = { onAddToLibrary(track) },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                    )
+                                )
                             }
                         }
                     }
                 }
             }
 
-            if (playback.currentTrack != null) {
-                MiniPlayerBar(
-                    playback = playback,
-                    onOpenNowPlaying = onOpenNowPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onPrevious = onPrevious,
-                    onNext = onNext,
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                )
+            androidx.compose.animation.AnimatedVisibility(
+                visible = playback.currentTrack != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                if (playback.currentTrack != null) {
+                    MiniPlayerBar(
+                        playback = playback,
+                        onOpenNowPlaying = onOpenNowPlaying,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onPrevious = onPrevious,
+                        onNext = onNext
+                    )
+                }
             }
         }
     }
@@ -393,12 +547,30 @@ fun OnlineMusicScreen(
 private fun OnlineSquareCard(
     track: MusicTrack,
     onClick: () -> Unit,
-    onToggleLike: () -> Unit
+    onToggleLike: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+        label = "online_card_press"
+    )
+
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(126.dp)
-            .clickable { onClick() },
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
@@ -415,43 +587,23 @@ private fun OnlineSquareCard(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            if (track.isLiked) {
-                Surface(
-                    onClick = onToggleLike,
-                    shape = CircleShape,
-                    color = Color(0xAA000000),
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.align(Alignment.BottomEnd)
+            ) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
                         .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (track.isLiked) Color(0xAA000000) else Color(0x88000000)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Favorite,
-                            contentDescription = "Disukai",
-                            tint = BunnyWhite,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-            } else {
-                Surface(
-                    onClick = onToggleLike,
-                    shape = CircleShape,
-                    color = Color(0x88000000),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .size(28.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Suka",
-                            tint = BunnyTextSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (track.isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                        contentDescription = if (track.isLiked) "Disukai" else "Suka",
+                        tint = if (track.isLiked) BunnyWhite else BunnyTextSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
             }
         }
@@ -477,12 +629,29 @@ private fun OnlineSearchRow(
     track: MusicTrack,
     inLibrary: Boolean,
     onClick: () -> Unit,
-    onAddToLibrary: () -> Unit
+    onAddToLibrary: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.98f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "online_row_press"
+    )
+
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -490,17 +659,26 @@ private fun OnlineSearchRow(
             modifier = Modifier
                 .size(50.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(BunnySurfaceElevated)
+                .background(BunnySurfaceElevated),
+            contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = track.artworkUrl,
-                contentDescription = track.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (track.artworkUrl.isNotBlank()) {
+                AsyncImage(
+                    model = track.artworkUrl,
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.MusicNote,
+                    contentDescription = null,
+                    tint = BunnyTextSecondary
+                )
+            }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.titleSmall,
@@ -509,12 +687,21 @@ private fun OnlineSearchRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = track.artist,
+                text = "${track.artist} · ${formatOnlineDuration(track.durationMs)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = BunnyTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (track.matchedLyricSnippet.isNotBlank()) {
+                Text(
+                    text = "\"${track.matchedLyricSnippet}\"",
+                    style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                    color = SyrionElectricBlue,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         IconButton(
             onClick = onAddToLibrary,
@@ -523,8 +710,13 @@ private fun OnlineSearchRow(
             Icon(
                 imageVector = if (inLibrary) Icons.Outlined.Check else Icons.Outlined.Add,
                 contentDescription = if (inLibrary) "Sudah di Library" else "Tambahkan ke Library",
-                tint = if (inLibrary) com.example.ui.theme.SyrionElectricBlue else BunnyWhite
+                tint = if (inLibrary) SyrionElectricBlue else BunnyWhite
             )
         }
     }
+}
+
+private fun formatOnlineDuration(ms: Long): String {
+    val sec = (ms / 1000L).coerceAtLeast(0L)
+    return String.format("%d:%02d", sec / 60L, sec % 60L)
 }

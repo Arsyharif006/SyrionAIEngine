@@ -1,8 +1,18 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -38,6 +48,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -58,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -74,7 +86,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -138,6 +152,7 @@ fun BunnyOverlayHost(
     onGoHomeClick: () -> Unit,
     onOpenDownloadsClick: () -> Unit,
     onSaveSessionClick: () -> Unit,
+    onAiPageClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (!overlayEnabled) return
@@ -146,7 +161,9 @@ fun BunnyOverlayHost(
     val haptic = LocalHapticFeedback.current
     val hasActiveTrack = playback.currentTrack != null
 
-    var bubbleXFromLeft by remember { mutableFloatStateOf(-1f) }
+    var anchoredLeft by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragXFromLeft by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
 
     BoxWithConstraints(
@@ -156,116 +173,170 @@ fun BunnyOverlayHost(
     ) {
         val maxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val maxHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val bubblePx = with(density) { 58.dp.toPx() }
+        val activeBubbleDp = if (hasActiveTrack) 78.dp else 58.dp
+        val bubblePx = with(density) { activeBubbleDp.toPx() }
         val edgeMarginPx = with(density) { 10.dp.toPx() }
         val minBubbleX = edgeMarginPx
         val maxBubbleX = (maxWidthPx - bubblePx - edgeMarginPx).coerceAtLeast(minBubbleX)
 
-        val currentXFromLeft = if (bubbleXFromLeft < 0f) maxBubbleX else bubbleXFromLeft.coerceIn(minBubbleX, maxBubbleX)
-        val isBubbleOnLeft = (currentXFromLeft + bubblePx / 2f) < (maxWidthPx / 2f)
+        val targetBubbleX = when {
+            isDragging -> dragXFromLeft.coerceIn(minBubbleX, maxBubbleX)
+            anchoredLeft -> minBubbleX
+            else -> maxBubbleX
+        }
+        val animatedBubbleX by animateFloatAsState(
+            targetValue = targetBubbleX,
+            animationSpec = if (isDragging) snap() else spring(
+                dampingRatio = 0.78f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "bubble_snap_x"
+        )
+        val currentXFromLeft = if (isDragging) targetBubbleX else animatedBubbleX
+        val isBubbleOnLeft = anchoredLeft
 
         val containerAlign = if (isBubbleOnLeft) Alignment.CenterStart else Alignment.CenterEnd
-        val horizontalOffsetPx = if (isBubbleOnLeft) currentXFromLeft else -(maxBubbleX - currentXFromLeft)
+        val edgeHorizontalOffsetPx = if (isBubbleOnLeft) edgeMarginPx else -edgeMarginPx
 
-        if (overlayMode != OverlayMode.HIDDEN) {
+        val scrimAlpha by animateFloatAsState(
+            targetValue = if (overlayMode != OverlayMode.HIDDEN) 0.36f else 0f,
+            animationSpec = tween(220),
+            label = "overlay_scrim_alpha"
+        )
+        if (scrimAlpha > 0.01f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x55000000))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onCloseOverlay
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .then(
+                        if (overlayMode != OverlayMode.HIDDEN) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onCloseOverlay
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
             )
         }
 
-        // Edge-adaptive unified draggable overlay bubble + lyric pill / menus
+        val railAnchorPivot = TransformOrigin(if (isBubbleOnLeft) 0.1f else 0.9f, 0.5f)
+        val safeLyricMaxWidthDp = (this@BoxWithConstraints.maxWidth - activeBubbleDp - 28.dp).coerceIn(132.dp, 210.dp)
+
+        // Single floating bubble (always anchored from CenterStart while hidden/dragging so crossing midpoint never jumps or stalls)
+        AnimatedVisibility(
+            visible = overlayMode == OverlayMode.HIDDEN,
+            enter = fadeIn(tween(130, delayMillis = 110)) + scaleIn(
+                initialScale = 0.88f,
+                transformOrigin = TransformOrigin(0.5f, 0.5f),
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+            ),
+            exit = ExitTransition.None,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (hasActiveTrack && !hideLyricPill && !isDragging) {
+                    val gapPx = with(density) { 6.dp.toPx() }
+                    val lyricOffsetPx = if (isBubbleOnLeft) {
+                        (currentXFromLeft + bubblePx + gapPx).roundToInt()
+                    } else {
+                        -((maxWidthPx - currentXFromLeft) + gapPx).roundToInt()
+                    }
+                    LyricPillCluster(
+                        visible = lyricBubbleEnabled,
+                        playback = playback,
+                        onTapLyricCard = onOpenNowPlaying,
+                        isBubbleOnLeft = isBubbleOnLeft,
+                        lyricScale = lyricScale,
+                        maxWidthDp = safeLyricMaxWidthDp,
+                        modifier = Modifier
+                            .align(if (isBubbleOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                            .offset { IntOffset(lyricOffsetPx, dragY.roundToInt() + with(density) { 10.dp.roundToPx() }) }
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .offset { IntOffset(currentXFromLeft.roundToInt(), dragY.roundToInt()) }
+                        .zIndex(2f)
+                        .pointerInput(maxWidthPx, maxBubbleX, maxHeightPx) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDragging = true
+                                    dragXFromLeft = animatedBubbleX
+                                },
+                                onDragEnd = {
+                                    val center = dragXFromLeft + bubblePx / 2f
+                                    anchoredLeft = center < (maxWidthPx / 2f)
+                                    isDragging = false
+                                },
+                                onDragCancel = {
+                                    val center = dragXFromLeft + bubblePx / 2f
+                                    anchoredLeft = center < (maxWidthPx / 2f)
+                                    isDragging = false
+                                }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                dragXFromLeft = (dragXFromLeft + dragAmount.x).coerceIn(minBubbleX, maxBubbleX)
+                                val maxY = maxHeightPx * 0.40f
+                                dragY = (dragY + dragAmount.y).coerceIn(-maxY, maxY)
+                            }
+                        }
+                        .pointerInput(hasActiveTrack) {
+                            detectTapGestures(
+                                onTap = { onBubbleSingleTap() },
+                                onDoubleTap = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onBubbleDoubleTap()
+                                }
+                            )
+                        }
+                        .testTag("floating_bunny_bubble"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (hasActiveTrack) {
+                        VinylDiscBubble(
+                            playback = playback,
+                            discSize = 54.dp,
+                            showDottedHandle = true,
+                            isBubbleOnLeft = isBubbleOnLeft
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.syrion_logo),
+                            contentDescription = "Ketuk 1x buka menu, ketuk 2x toggle lirik",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(58.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Edge-anchored expanded menus (MENU_RAIL / BROWSER_TOOLS) with spring animations
         Box(
             modifier = Modifier
                 .align(containerAlign)
-                .offset { IntOffset(horizontalOffsetPx.roundToInt(), dragY.roundToInt()) }
-                .padding(horizontal = 4.dp),
+                .offset { IntOffset(edgeHorizontalOffsetPx.roundToInt(), dragY.roundToInt()) },
             contentAlignment = containerAlign
         ) {
-            when (overlayMode) {
-                OverlayMode.HIDDEN -> {
-                    val bubbleElement: @Composable () -> Unit = {
-                        Box(
-                            modifier = Modifier
-                                .zIndex(2f)
-                                .pointerInput(maxBubbleX, maxHeightPx) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        val base = if (bubbleXFromLeft < 0f) maxBubbleX else bubbleXFromLeft
-                                        bubbleXFromLeft = (base + dragAmount.x).coerceIn(minBubbleX, maxBubbleX)
-                                        val maxY = maxHeightPx * 0.40f
-                                        dragY = (dragY + dragAmount.y).coerceIn(-maxY, maxY)
-                                    }
-                                }
-                                .pointerInput(hasActiveTrack) {
-                                    detectTapGestures(
-                                        onTap = { onBubbleSingleTap() },
-                                        onDoubleTap = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onBubbleDoubleTap()
-                                        }
-                                    )
-                                }
-                                .testTag("floating_bunny_bubble"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (hasActiveTrack) {
-                                VinylDiscBubble(
-                                    playback = playback,
-                                    discSize = 54.dp,
-                                    showDottedHandle = true,
-                                    isBubbleOnLeft = isBubbleOnLeft
-                                )
-                            } else {
-                                Image(
-                                    painter = painterResource(id = R.drawable.syrion_logo),
-                                    contentDescription = "Ketuk 1x buka menu, ketuk 2x toggle lirik",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(58.dp)
-                                )
-                            }
-                        }
-                    }
 
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy((-14).dp)
-                    ) {
-                        if (isBubbleOnLeft) {
-                            bubbleElement()
-                            if (hasActiveTrack && !hideLyricPill) {
-                                LyricPillCluster(
-                                    visible = lyricBubbleEnabled,
-                                    playback = playback,
-                                    onTapLyricCard = onOpenNowPlaying,
-                                    isBubbleOnLeft = true,
-                                    lyricScale = lyricScale,
-                                    modifier = Modifier.padding(top = 10.dp)
-                                )
-                            }
-                        } else {
-                            if (hasActiveTrack && !hideLyricPill) {
-                                LyricPillCluster(
-                                    visible = lyricBubbleEnabled,
-                                    playback = playback,
-                                    onTapLyricCard = onOpenNowPlaying,
-                                    isBubbleOnLeft = false,
-                                    lyricScale = lyricScale,
-                                    modifier = Modifier.padding(top = 10.dp)
-                                )
-                            }
-                            bubbleElement()
-                        }
-                    }
-                }
-
-                OverlayMode.MENU_RAIL -> {
+            AnimatedVisibility(
+                visible = overlayMode == OverlayMode.MENU_RAIL,
+                enter = fadeIn(tween(190)) + scaleIn(
+                    initialScale = 0.74f,
+                    transformOrigin = railAnchorPivot,
+                    animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow)
+                ),
+                exit = fadeOut(tween(120)) + scaleOut(
+                    targetScale = 0.78f,
+                    transformOrigin = railAnchorPivot,
+                    animationSpec = tween(120)
+                )
+            ) {
                     // OVERLAY MODE 1: Monochrome Vertical Menu Rail (only sites with showInBubble == true)
                     // Default: NO icons highlighted & NO labels shown.
                     // On hover / finger slide: hovered circle turns solid white + black icon with label on inward side.
@@ -418,9 +489,21 @@ fun BunnyOverlayHost(
                             )
                         }
                     }
-                }
+            }
 
-                OverlayMode.BROWSER_TOOLS -> {
+            AnimatedVisibility(
+                visible = overlayMode == OverlayMode.BROWSER_TOOLS,
+                enter = fadeIn(tween(190)) + scaleIn(
+                    initialScale = 0.74f,
+                    transformOrigin = railAnchorPivot,
+                    animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow)
+                ),
+                exit = fadeOut(tween(120)) + scaleOut(
+                    targetScale = 0.78f,
+                    transformOrigin = railAnchorPivot,
+                    animationSpec = tween(120)
+                )
+            ) {
                     // OVERLAY MODE 2: Contextual In-Browser Radial & Download Overlay (adaptive Left/Right side)
                     Column(
                         horizontalAlignment = if (isBubbleOnLeft) Alignment.Start else Alignment.End,
@@ -449,6 +532,30 @@ fun BunnyOverlayHost(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text("Simpan", style = MaterialTheme.typography.bodySmall, color = BunnyTextSecondary)
+                                }
+                            }
+
+                            Surface(
+                                onClick = onAiPageClick,
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xEE0C1633),
+                                border = BorderStroke(1.dp, Color(0xFF4C8DFF)),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("overlay2_ai_page_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        contentDescription = "AI Halaman",
+                                        tint = Color(0xFF7CB2FF),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text("AI", style = MaterialTheme.typography.bodySmall, color = BunnyWhite)
                                 }
                             }
 
@@ -673,7 +780,6 @@ fun BunnyOverlayHost(
                             }
                         }
                     }
-                }
             }
         }
     }
@@ -689,11 +795,20 @@ fun MonochromeRailActionRow(
     onClick: () -> Unit,
     iconContent: @Composable (Color) -> Unit
 ) {
+    val labelPivot = TransformOrigin(if (isBubbleOnLeft) 0f else 1f, 0.5f)
     val labelBadge: @Composable () -> Unit = {
         AnimatedVisibility(
             visible = isHovered,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn(tween(140)) + scaleIn(
+                initialScale = 0.85f,
+                transformOrigin = labelPivot,
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
+            ),
+            exit = fadeOut(tween(110)) + scaleOut(
+                targetScale = 0.85f,
+                transformOrigin = labelPivot,
+                animationSpec = tween(110)
+            )
         ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -714,12 +829,32 @@ fun MonochromeRailActionRow(
         }
     }
 
+    val circleScale by animateFloatAsState(
+        targetValue = if (isHovered) 1.10f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "rail_action_scale"
+    )
+    val circleBg by animateColorAsState(
+        targetValue = if (isHovered) BunnyWhite else Color(0xF0050507),
+        animationSpec = tween(150),
+        label = "rail_action_bg"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isHovered) BunnyBlack else BunnyWhite,
+        animationSpec = tween(150),
+        label = "rail_action_tint"
+    )
+
     val circleButton: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .size(50.dp)
+                .graphicsLayer {
+                    scaleX = circleScale
+                    scaleY = circleScale
+                }
                 .clip(CircleShape)
-                .background(if (isHovered) BunnyWhite else Color(0xF0050507))
+                .background(circleBg)
                 .border(
                     width = if (isHovered) 2.dp else 1.6.dp,
                     color = BunnyWhite.copy(alpha = if (isHovered) 1f else 0.9f),
@@ -729,7 +864,7 @@ fun MonochromeRailActionRow(
                 .testTag(testTag),
             contentAlignment = Alignment.Center
         ) {
-            iconContent(if (isHovered) BunnyBlack else BunnyWhite)
+            iconContent(iconTint)
         }
     }
 
@@ -760,11 +895,20 @@ fun MonochromeRailSiteRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
+    val labelPivot = TransformOrigin(if (isBubbleOnLeft) 0f else 1f, 0.5f)
     val labelBadge: @Composable () -> Unit = {
         AnimatedVisibility(
             visible = isHovered,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn(tween(140)) + scaleIn(
+                initialScale = 0.85f,
+                transformOrigin = labelPivot,
+                animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium)
+            ),
+            exit = fadeOut(tween(110)) + scaleOut(
+                targetScale = 0.85f,
+                transformOrigin = labelPivot,
+                animationSpec = tween(110)
+            )
         ) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -823,11 +967,31 @@ fun MonochromeRailSiteCircle(
     onLongClick: () -> Unit,
     sizeDp: Int = 50
 ) {
+    val circleScale by animateFloatAsState(
+        targetValue = if (isHighlighted) 1.10f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "rail_site_scale"
+    )
+    val circleBg by animateColorAsState(
+        targetValue = if (isHighlighted) BunnyWhite else Color(0xF0050507),
+        animationSpec = tween(150),
+        label = "rail_site_bg"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isHighlighted) BunnyBlack else BunnyWhite,
+        animationSpec = tween(150),
+        label = "rail_site_tint"
+    )
+
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
+            .graphicsLayer {
+                scaleX = circleScale
+                scaleY = circleScale
+            }
             .clip(CircleShape)
-            .background(if (isHighlighted) BunnyWhite else Color(0xF0050507))
+            .background(circleBg)
             .border(
                 width = if (isHighlighted) 2.dp else 1.6.dp,
                 color = BunnyWhite.copy(alpha = if (isHighlighted) 1f else 0.9f),
@@ -842,7 +1006,7 @@ fun MonochromeRailSiteCircle(
     ) {
         SiteVectorGlyph(
             site = site,
-            tint = if (isHighlighted) BunnyBlack else BunnyWhite,
+            tint = iconTint,
             modifier = Modifier.size((sizeDp * 0.46f).dp)
         )
     }
@@ -997,13 +1161,20 @@ fun CookieSwitcherPopover(
 ) {
     var manageMode by remember { mutableStateOf(false) }
     var showAddSessionDialog by remember { mutableStateOf(false) }
+    var isShown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { isShown = true }
+    val backdropAlpha by animateFloatAsState(
+        targetValue = if (isShown) 0.6f else 0f,
+        animationSpec = tween(220),
+        label = "cookie_popover_scrim"
+    )
     val listState = rememberLazyListState()
     val rightColumnSites = remember(allSites) { allSites.take(5) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x99000000))
+            .background(Color.Black.copy(alpha = backdropAlpha))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1011,13 +1182,23 @@ fun CookieSwitcherPopover(
             )
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(start = 14.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        AnimatedVisibility(
+            visible = isShown,
+            enter = fadeIn(tween(200)) + scaleIn(
+                initialScale = 0.86f,
+                transformOrigin = TransformOrigin(0.92f, 0.5f),
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+            ) + slideInHorizontally(
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
+            ) { it / 6 },
+            modifier = Modifier.align(Alignment.CenterEnd)
         ) {
+            Row(
+                modifier = Modifier
+                    .padding(start = 14.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
             // Left Anchored Popover Card + Right-pointing triangle pointer matching Gambar 5
             Box(
                 modifier = Modifier.weight(1f),
@@ -1244,6 +1425,7 @@ fun CookieSwitcherPopover(
                     }
                 }
             }
+        }
         }
     }
 

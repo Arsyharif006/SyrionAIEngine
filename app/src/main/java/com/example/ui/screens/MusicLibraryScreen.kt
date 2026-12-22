@@ -4,9 +4,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -19,6 +24,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -478,7 +485,7 @@ fun MusicLibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            itemsIndexed(displayedTracks, key = { _, t -> t.id }) { index, track ->
+                            itemsIndexed(displayedTracks, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
                                 val isCurrent = playback.currentTrack?.id == track.id
 
                                 // Barrel-arc curve & brightness emphasis matching Gambar 1 & 2
@@ -513,18 +520,31 @@ fun MusicLibraryScreen(
                                 val arcIndentDp = 10f + animatedFocus * 46f
                                 val rowScale = 0.94f + animatedFocus * 0.08f
                                 val rowAlpha = 0.48f + animatedFocus * 0.52f
+                                val rowInteraction = remember { MutableInteractionSource() }
+                                val rowPressed by rowInteraction.collectIsPressedAsState()
+                                val pressScale by animateFloatAsState(
+                                    targetValue = if (rowPressed) 0.96f else 1f,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                                    label = "track_press_scale"
+                                )
 
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .animateItem(
+                                            fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
                                         .graphicsLayer {
-                                            scaleX = rowScale
-                                            scaleY = rowScale
+                                            scaleX = rowScale * pressScale
+                                            scaleY = rowScale * pressScale
                                             alpha = rowAlpha
                                             translationX = with(density) { arcIndentDp.dp.toPx() }
                                         }
                                         .clip(RoundedCornerShape(14.dp))
                                         .combinedClickable(
+                                            interactionSource = rowInteraction,
+                                            indication = null,
                                             onClick = { onPlayTrack(track, displayedTracks) },
                                             onLongClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -579,11 +599,27 @@ fun MusicLibraryScreen(
                                         )
                                     }
                                     if (isCurrent) {
+                                        val eqPulseTransition = rememberInfiniteTransition(label = "eq_pulse")
+                                        val eqScale by eqPulseTransition.animateFloat(
+                                            initialValue = 0.88f,
+                                            targetValue = 1.16f,
+                                            animationSpec = infiniteRepeatable(
+                                                animation = tween(550),
+                                                repeatMode = RepeatMode.Reverse
+                                            ),
+                                            label = "eq_scale"
+                                        )
                                         Icon(
                                             imageVector = Icons.Outlined.Equalizer,
                                             contentDescription = "Sedang diputar",
-                                            tint = BunnyWhite,
-                                            modifier = Modifier.size(18.dp)
+                                            tint = SyrionElectricBlue,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .graphicsLayer {
+                                                    val s = if (playback.isPlaying) eqScale else 1f
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
                                         )
                                     }
                                 }
@@ -779,17 +815,34 @@ fun MusicLibraryScreen(
                                 }
                             }
                         } else {
-                            itemsIndexed(playlists, key = { _, p -> p.id }) { _, pl ->
+                            itemsIndexed(playlists, key = { idx, p -> "${p.id}_$idx" }) { _, pl ->
                                 val plTracks = tracks.filter { it.id in pl.trackIds }
+                                val plInteraction = remember { MutableInteractionSource() }
+                                val plPressed by plInteraction.collectIsPressedAsState()
+                                val plScale by animateFloatAsState(
+                                    targetValue = if (plPressed) 0.965f else 1f,
+                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+                                    label = "playlist_press_scale"
+                                )
                                 Surface(
                                     onClick = {
                                         val first = plTracks.firstOrNull() ?: tracks.firstOrNull()
                                         if (first != null) onPlayTrack(first, plTracks.ifEmpty { tracks })
                                     },
+                                    interactionSource = plInteraction,
                                     shape = RoundedCornerShape(16.dp),
                                     color = BunnySurface,
                                     border = BorderStroke(1.dp, BunnyBorder),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(
+                                            fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
+                                        .graphicsLayer {
+                                            scaleX = plScale
+                                            scaleY = plScale
+                                        }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(16.dp),
@@ -957,12 +1010,25 @@ private fun GlassCircleAction(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+        label = "glass_circle_press"
+    )
     Surface(
         onClick = onClick,
+        interactionSource = interaction,
         shape = CircleShape,
         color = Color(0x9904060B),
         border = BorderStroke(1.dp, Color(0x40244394)),
-        modifier = Modifier.testTag(testTag)
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .testTag(testTag)
     ) {
         Box(
             modifier = Modifier.size(48.dp),

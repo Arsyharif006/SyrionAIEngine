@@ -1,13 +1,24 @@
 package com.example.audio
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.model.DspSettings
 import com.example.model.LyricLine
 import com.example.model.MusicTrack
@@ -21,10 +32,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.sin
 
 private const val TAG = "BunnyAudioPlayer"
+
+private const val DESKTOP_WEB_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+private const val IOS_YT_UA =
+    "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)"
+private const val ANDROID_VR_YT_UA =
+    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 
 data class AudioPlaybackState(
     val currentTrack: MusicTrack? = null,
@@ -35,27 +56,160 @@ data class AudioPlaybackState(
     val durationMs: Long = 0L,
     val currentLyric: String = "",
     val nextLyric: String = "",
+    val currentLyricIndex: Int = 0,
     val currentLyricProgress: Float = 0.5f,
+    val shuffleEnabled: Boolean = false,
+    val repeatOneEnabled: Boolean = false,
     val dsp: DspSettings = DspSettings(),
     val spectrumBars: List<Float> = List(36) { 0.12f },
     val errorMessage: String? = null
 )
 
+@OptIn(UnstableApi::class)
 class BunnyAudioPlayer(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
     private var bassBoost: BassBoost? = null
     private var equalizer: Equalizer? = null
     private var virtualizer: Virtualizer? = null
     private var tickerJob: Job? = null
+    private var prepareTimeoutJob: Job? = null
 
     private val recoveryAttemptedIds = mutableSetOf<String>()
 
     var onSourcePlaybackFailed: ((MusicTrack) -> Unit)? = null
+    var onRequestPlayTrack: ((MusicTrack, List<MusicTrack>) -> Unit)? = null
 
     private val _state = MutableStateFlow(AudioPlaybackState())
     val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
+
+    private val streamHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val orig = chain.request()
+                val url = orig.url.toString()
+                val ua = when {
+                    url.contains("manifest.googlevideo.com", ignoreCase = true) -> IOS_YT_UA
+                    url.contains("googlevideo.com", ignoreCase = true) -> ANDROID_VR_YT_UA
+                    else -> DESKTOP_WEB_UA
+                }
+                val builder = orig.newBuilder().header("User-Agent", ua)
+                if (url.contains("bilivideo.", true) || url.contains("akamaized.net", true)) {
+                    builder.header("Referer", "https://www.bilibili.com/")
+                }
+                chain.proceed(builder.build())
+            }
+            .build()
+    }
+
+    private fun getOrCreateExoPlayer(): ExoPlayer {
+        exoPlayer?.let { return it }
+
+        val okHttpFactory = OkHttpDataSource.Factory(streamHttpClient)
+        val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                10_000, // minBufferMs
+                35_000, // maxBufferMs
+                400,    // bufferForPlaybackMs — starts streaming in ~400ms
+                900     // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val player = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build(),
+                /* handleAudioFocus = */ true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val track = _state.value.currentTrack ?: return
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        _state.value = _state.value.copy(
+                            isBuffering = true,
+                            errorMessage = null
+                        )
+                        scheduleBufferingTimeout(track)
+                    }
+                    Player.STATE_READY -> {
+                        prepareTimeoutJob?.cancel()
+                        val rawDur = player.duration
+                        val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else track.durationMs
+                        if (isAnyDspActive(_state.value.dsp) && player.audioSessionId != C.AUDIO_SESSION_ID_UNSET && player.audioSessionId > 0) {
+                            attachAudioEffects(player.audioSessionId)
+                        }
+                        _state.value = _state.value.copy(
+                            isBuffering = false,
+                            isPlaying = player.isPlaying,
+                            durationMs = dur,
+                            errorMessage = null
+                        )
+                        updateLyricsAt(player.currentPosition.coerceAtLeast(0L), track.syncedLyrics, track.plainLyrics)
+                        if (player.isPlaying) startTicker()
+                    }
+                    Player.STATE_ENDED -> {
+                        prepareTimeoutJob?.cancel()
+                        if (_state.value.repeatOneEnabled) {
+                            player.seekTo(0L)
+                            player.play()
+                            _state.value = _state.value.copy(isPlaying = true, positionMs = 0L)
+                        } else {
+                            playNext()
+                        }
+                    }
+                    Player.STATE_IDLE -> {
+                        prepareTimeoutJob?.cancel()
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _state.value = _state.value.copy(isPlaying = isPlaying)
+                if (isPlaying) {
+                    startTicker()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                prepareTimeoutJob?.cancel()
+                val track = _state.value.currentTrack ?: return
+                Log.w(TAG, "ExoPlayer error (${error.errorCodeName}) for ${track.title}: ${error.message}")
+                val callback = onSourcePlaybackFailed
+                if (callback != null && recoveryAttemptedIds.add(track.id)) {
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isBuffering = true,
+                        errorMessage = null
+                    )
+                    callback(track)
+                } else {
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = "Audio tidak dapat diputar (${error.errorCode})"
+                    )
+                }
+            }
+        })
+
+        exoPlayer = player
+        return player
+    }
 
     fun setQueueAndPlay(
         track: MusicTrack,
@@ -76,7 +230,7 @@ class BunnyAudioPlayer(private val context: Context) {
         if (!awaitExternalResolve) {
             startSource(track)
         } else {
-            releasePlayer()
+            pauseAndClearCurrentMedia()
         }
     }
 
@@ -94,6 +248,7 @@ class BunnyAudioPlayer(private val context: Context) {
     }
 
     fun markPlaybackError(message: String) {
+        prepareTimeoutJob?.cancel()
         _state.value = _state.value.copy(
             isPlaying = false,
             isBuffering = false,
@@ -101,97 +256,91 @@ class BunnyAudioPlayer(private val context: Context) {
         )
     }
 
+    private fun pauseAndClearCurrentMedia() {
+        prepareTimeoutJob?.cancel()
+        tickerJob?.cancel()
+        runCatching {
+            exoPlayer?.stop()
+            exoPlayer?.clearMediaItems()
+        }
+    }
+
+    private fun scheduleBufferingTimeout(track: MusicTrack) {
+        prepareTimeoutJob?.cancel()
+        prepareTimeoutJob = scope.launch {
+            delay(14_000L)
+            if (_state.value.currentTrack?.id == track.id &&
+                _state.value.isBuffering &&
+                !_state.value.isPlaying
+            ) {
+                Log.w(TAG, "ExoPlayer buffering timed out for ${track.title}, triggering recovery")
+                val callback = onSourcePlaybackFailed
+                if (callback != null && recoveryAttemptedIds.add(track.id)) {
+                    pauseAndClearCurrentMedia()
+                    callback(track)
+                } else {
+                    pauseAndClearCurrentMedia()
+                    markPlaybackError("Koneksi stream lambat, ketuk untuk coba lagi")
+                }
+            }
+        }
+    }
+
     private fun startSource(track: MusicTrack) {
-        releasePlayer()
+        prepareTimeoutJob?.cancel()
         val local = track.localPath
         val source = when {
             !local.isNullOrBlank() && local.startsWith("content://") -> local
-            !local.isNullOrBlank() && java.io.File(local).let { it.exists() && it.length() > 1024L } -> local
+            !local.isNullOrBlank() && File(local).let { it.exists() && it.length() > 1024L } -> local
             track.streamUrl.startsWith("http://", true) || track.streamUrl.startsWith("https://", true) -> track.streamUrl
             else -> ""
         }
         if (source.isBlank()) {
             val callback = onSourcePlaybackFailed
             if (callback != null && recoveryAttemptedIds.add(track.id)) {
+                _state.value = _state.value.copy(
+                    isBuffering = true,
+                    isPlaying = false,
+                    errorMessage = null
+                )
                 callback(track)
             } else {
                 _state.value = _state.value.copy(
                     isBuffering = false,
                     isPlaying = false,
-                    errorMessage = "Stream lagu sedang dimuat, ketuk lagi sebentar"
+                    errorMessage = "Audio tidak tersedia untuk lagu ini"
                 )
             }
             return
         }
 
         try {
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .build()
-                )
-                if (source.startsWith("http://", ignoreCase = true) ||
-                    source.startsWith("https://", ignoreCase = true)
-                ) {
-                    val ua = if (source.contains("googlevideo.com", ignoreCase = true)) {
-                        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                    } else {
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
-                    }
-                    val headers = mutableMapOf("User-Agent" to ua)
-                    if (source.contains("bilivideo.", true) || source.contains("akamaized.net", true)) {
-                        headers["Referer"] = "https://www.bilibili.com/"
-                    }
-                    setDataSource(context, Uri.parse(source), headers)
-                } else if (source.startsWith("content://")) {
-                    setDataSource(context, Uri.parse(source))
-                } else {
-                    setDataSource(source)
-                }
-                setOnPreparedListener { player ->
-                    if (isAnyDspActive(_state.value.dsp)) {
-                        attachAudioEffects(player.audioSessionId)
-                    }
-                    player.start()
-                    val dur = player.duration.toLong().takeIf { it > 0 } ?: track.durationMs
-                    _state.value = _state.value.copy(
-                        isPlaying = true,
-                        isBuffering = false,
-                        durationMs = dur,
-                        errorMessage = null
-                    )
-                    updateLyricsAt(0L, track.syncedLyrics, track.plainLyrics)
-                    startTicker()
-                }
-                setOnCompletionListener {
-                    playNext()
-                }
-                setOnErrorListener { _, what, extra ->
-                    Log.w(TAG, "MediaPlayer error what=$what extra=$extra for ${track.title}")
-                    val callback = onSourcePlaybackFailed
-                    if (callback != null && recoveryAttemptedIds.add(track.id)) {
-                        _state.value = _state.value.copy(
-                            isPlaying = false,
-                            isBuffering = true,
-                            errorMessage = null
-                        )
-                        callback(track)
-                    } else {
-                        _state.value = _state.value.copy(
-                            isPlaying = false,
-                            isBuffering = false,
-                            errorMessage = "Audio tidak dapat diputar ($what)"
-                        )
-                    }
-                    true
-                }
-                prepareAsync()
+            val player = getOrCreateExoPlayer()
+            val uri = when {
+                source.startsWith("http://", true) ||
+                    source.startsWith("https://", true) ||
+                    source.startsWith("content://", true) ||
+                    source.startsWith("file://", true) -> Uri.parse(source)
+                else -> Uri.fromFile(File(source))
             }
-            mediaPlayer = mp
+            val itemBuilder = MediaItem.Builder()
+                .setUri(uri)
+                .setMediaId(track.id)
+
+            if (source.contains(".m3u8", ignoreCase = true) ||
+                source.contains("manifest.googlevideo.com", ignoreCase = true)
+            ) {
+                itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+
+            player.setMediaItem(itemBuilder.build())
+            player.prepare()
+            player.playWhenReady = true
+            updateLyricsAt(0L, track.syncedLyrics, track.plainLyrics)
+            scheduleBufferingTimeout(track)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize MediaPlayer", e)
+            prepareTimeoutJob?.cancel()
+            Log.e(TAG, "Failed to start ExoPlayer", e)
             val callback = onSourcePlaybackFailed
             if (callback != null && recoveryAttemptedIds.add(track.id)) {
                 callback(track)
@@ -214,6 +363,7 @@ class BunnyAudioPlayer(private val context: Context) {
     }
 
     private fun attachAudioEffects(sessionId: Int) {
+        if (sessionId <= 0) return
         runCatching {
             bassBoost?.release()
             bassBoost = BassBoost(0, sessionId)
@@ -275,17 +425,27 @@ class BunnyAudioPlayer(private val context: Context) {
     }
 
     fun togglePlayPause() {
-        val mp = mediaPlayer
-        if (mp == null) {
-            _state.value.currentTrack?.let { startSource(it) }
+        val snap = _state.value
+        val player = exoPlayer
+        if (player == null || player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) {
+            if (snap.isBuffering && player == null) {
+                return
+            }
+            val cur = snap.currentTrack ?: return
+            val cb = onRequestPlayTrack
+            if (cb != null) {
+                cb(cur, snap.queue.ifEmpty { listOf(cur) })
+            } else {
+                startSource(cur)
+            }
             return
         }
         runCatching {
-            if (mp.isPlaying) {
-                mp.pause()
+            if (player.isPlaying) {
+                player.pause()
                 _state.value = _state.value.copy(isPlaying = false)
             } else {
-                mp.start()
+                player.play()
                 _state.value = _state.value.copy(isPlaying = true)
                 startTicker()
             }
@@ -294,7 +454,7 @@ class BunnyAudioPlayer(private val context: Context) {
 
     fun seekTo(positionMs: Long) {
         runCatching {
-            mediaPlayer?.seekTo(positionMs.toInt())
+            exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
             val track = _state.value.currentTrack
             _state.value = _state.value.copy(positionMs = positionMs)
             if (track != null) {
@@ -303,13 +463,30 @@ class BunnyAudioPlayer(private val context: Context) {
         }
     }
 
+    fun toggleShuffle() {
+        _state.value = _state.value.copy(shuffleEnabled = !_state.value.shuffleEnabled)
+    }
+
+    fun toggleRepeatOne() {
+        _state.value = _state.value.copy(repeatOneEnabled = !_state.value.repeatOneEnabled)
+    }
+
     fun playNext() {
         val q = _state.value.queue
         val cur = _state.value.currentTrack ?: return
         if (q.isEmpty()) return
-        val idx = q.indexOfFirst { it.id == cur.id }
-        val next = q[(idx + 1).mod(q.size)]
-        setQueueAndPlay(next, q)
+        val next = if (_state.value.shuffleEnabled && q.size > 1) {
+            q.filter { it.id != cur.id }.randomOrNull() ?: q.first()
+        } else {
+            val idx = q.indexOfFirst { it.id == cur.id }
+            q[(idx + 1).mod(q.size)]
+        }
+        val cb = onRequestPlayTrack
+        if (cb != null) {
+            cb(next, q)
+        } else {
+            setQueueAndPlay(next, q)
+        }
     }
 
     fun playPrevious() {
@@ -318,21 +495,35 @@ class BunnyAudioPlayer(private val context: Context) {
         if (q.isEmpty()) return
         val idx = q.indexOfFirst { it.id == cur.id }
         val prev = q[(idx - 1).mod(q.size)]
-        setQueueAndPlay(prev, q)
+        val cb = onRequestPlayTrack
+        if (cb != null) {
+            cb(prev, q)
+        } else {
+            setQueueAndPlay(prev, q)
+        }
     }
 
     fun updateCurrentTrackMetadata(track: MusicTrack) {
+        val updatedQueue = _state.value.queue.map { if (it.id == track.id) track else it }
         if (_state.value.currentTrack?.id == track.id) {
-            _state.value = _state.value.copy(currentTrack = track)
+            _state.value = _state.value.copy(
+                currentTrack = track,
+                queue = updatedQueue
+            )
             updateLyricsAt(_state.value.positionMs, track.syncedLyrics, track.plainLyrics)
+        } else {
+            _state.value = _state.value.copy(queue = updatedQueue)
         }
     }
 
     fun updateDsp(transform: (DspSettings) -> DspSettings) {
         val next = transform(_state.value.dsp)
         _state.value = _state.value.copy(dsp = next)
-        val sessionId = runCatching { mediaPlayer?.audioSessionId ?: 0 }.getOrDefault(0)
-        if (sessionId > 0 && bassBoost == null && equalizer == null && virtualizer == null && isAnyDspActive(next)) {
+        val sessionId = runCatching { exoPlayer?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET }
+            .getOrDefault(C.AUDIO_SESSION_ID_UNSET)
+        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0 &&
+            bassBoost == null && equalizer == null && virtualizer == null && isAnyDspActive(next)
+        ) {
             attachAudioEffects(sessionId)
         } else {
             applyDsp(next)
@@ -344,10 +535,11 @@ class BunnyAudioPlayer(private val context: Context) {
         tickerJob = scope.launch {
             var tick = 0
             while (isActive) {
-                val mp = mediaPlayer
-                val playing = runCatching { mp?.isPlaying == true }.getOrDefault(false)
-                if (playing && mp != null) {
-                    val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(_state.value.positionMs)
+                val player = exoPlayer
+                val playing = runCatching { player?.isPlaying == true }.getOrDefault(false)
+                if (playing && player != null) {
+                    val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }
+                        .getOrDefault(_state.value.positionMs)
                     val track = _state.value.currentTrack
                     if (track != null) {
                         updateLyricsAt(pos, track.syncedLyrics, track.plainLyrics)
@@ -386,6 +578,7 @@ class BunnyAudioPlayer(private val context: Context) {
             _state.value = _state.value.copy(
                 currentLyric = currentLine,
                 nextLyric = nextLine,
+                currentLyricIndex = idx,
                 currentLyricProgress = progress
             )
         } else if (plain.isNotBlank()) {
@@ -397,6 +590,7 @@ class BunnyAudioPlayer(private val context: Context) {
             _state.value = _state.value.copy(
                 currentLyric = lines.getOrElse(approxIdx) { current?.title.orEmpty() },
                 nextLyric = lines.getOrNull(approxIdx + 1) ?: "",
+                currentLyricIndex = approxIdx,
                 currentLyricProgress = 0.55f
             )
         } else {
@@ -404,21 +598,22 @@ class BunnyAudioPlayer(private val context: Context) {
             _state.value = _state.value.copy(
                 currentLyric = track?.title.orEmpty(),
                 nextLyric = track?.artist.orEmpty(),
+                currentLyricIndex = 0,
                 currentLyricProgress = 0.5f
             )
         }
     }
 
     fun releasePlayer() {
+        prepareTimeoutJob?.cancel()
         tickerJob?.cancel()
         runCatching { bassBoost?.release() }
         runCatching { equalizer?.release() }
         runCatching { virtualizer?.release() }
-        runCatching { mediaPlayer?.stop() }
-        runCatching { mediaPlayer?.release() }
+        runCatching { exoPlayer?.release() }
         bassBoost = null
         equalizer = null
         virtualizer = null
-        mediaPlayer = null
+        exoPlayer = null
     }
 }

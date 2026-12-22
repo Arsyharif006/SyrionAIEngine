@@ -35,6 +35,19 @@ data class LyricLine(
 )
 
 @Immutable
+data class LrcSearchCandidate(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val durationSec: Long = 0L,
+    val syncedLyricsRaw: String = "",
+    val plainLyrics: String = ""
+) {
+    val hasSynced: Boolean get() = syncedLyricsRaw.isNotBlank()
+}
+
+@Immutable
 data class MusicTrack(
     val id: String,
     val title: String,
@@ -49,7 +62,8 @@ data class MusicTrack(
     val audioSpec: String = "16 bit · 44.1 kHz",
     val isHiRes: Boolean = true,
     val syncedLyrics: List<LyricLine> = emptyList(),
-    val plainLyrics: String = ""
+    val plainLyrics: String = "",
+    val matchedLyricSnippet: String = ""
 )
 
 @Immutable
@@ -134,12 +148,44 @@ data class WatchItem(
 )
 
 @Immutable
+data class AiRecommendedTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val artworkUrl: String = "",
+    val durationMs: Long = 0L,
+    val resolvedTrack: MusicTrack? = null,
+    val isInLibrary: Boolean = false,
+    val isResolving: Boolean = true
+)
+
+@Immutable
+data class BrowserTab(
+    val id: String,
+    val title: String,
+    val url: String,
+    val activeSiteId: String? = null,
+    val detectedVideoUrl: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class BrowserPageContext(
+    val title: String,
+    val url: String,
+    val textSnippet: String
+)
+
+@Immutable
 data class ChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
     val isStreaming: Boolean = false,
-    val timestampMillis: Long = System.currentTimeMillis()
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val recommendedTracks: List<AiRecommendedTrack> = emptyList(),
+    val contextTitle: String? = null,
+    val contextUrl: String? = null
 )
 
 @Immutable

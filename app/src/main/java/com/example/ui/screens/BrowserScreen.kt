@@ -19,9 +19,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,24 +34,36 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Summarize
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,22 +77,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.model.BrowserTab
 import com.example.model.SiteShortcut
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
+import com.example.ui.theme.BunnyGreenReady
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
+import com.example.ui.theme.SyrionElectricBlue
+import com.example.ui.theme.SyrionMidnightAccent
+import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 
 private val MOBILE_UA =
@@ -94,9 +115,12 @@ private val AD_DOMAINS = listOf(
     "ads.yahoo.com"
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
+    tabs: List<BrowserTab>,
+    activeTabId: String,
     url: String,
     title: String,
     activeSite: SiteShortcut?,
@@ -110,17 +134,25 @@ fun BrowserScreen(
     onPageUpdated: (String, String) -> Unit,
     onVideoDetected: (String) -> Unit,
     onNavigateUrl: (String) -> Unit,
+    onSelectTab: (String) -> Unit,
+    onNewTab: () -> Unit,
+    onCloseTab: (String) -> Unit,
     onOpenCookiePopover: () -> Unit,
     onInspectDownload: () -> Unit,
+    onAskAiAboutPage: (title: String, url: String, snippet: String, autoPrompt: String?) -> Unit,
     onBackHome: () -> Unit
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loadProgress by remember { mutableIntStateOf(0) }
-    var urlInput by remember(url) { mutableStateOf(url) }
+    var urlInput by remember(url, activeTabId) { mutableStateOf(url) }
     var renderResetKey by remember { mutableIntStateOf(0) }
     var useSoftwareLayer by remember { mutableStateOf(false) }
+    var lastRequestedUrl by remember(activeTabId) { mutableStateOf(url) }
 
-    DisposableEffect(renderResetKey) {
+    var showAiPageSheet by remember { mutableStateOf(false) }
+    var extractedPageSnippet by remember { mutableStateOf("") }
+
+    DisposableEffect(activeTabId, renderResetKey) {
         onDispose {
             webViewRef?.let { wv ->
                 runCatching {
@@ -140,14 +172,29 @@ fun BrowserScreen(
             when (lastCommand) {
                 "RELOAD" -> webViewRef?.reload()
                 "BACK" -> if (webViewRef?.canGoBack() == true) webViewRef?.goBack()
+                "OPEN_AI_SHEET" -> {
+                    val wv = webViewRef
+                    if (wv != null) {
+                        wv.evaluateJavascript(
+                            "(function(){return (document.body && document.body.innerText) ? document.body.innerText.slice(0, 3500) : '';})();"
+                        ) { raw ->
+                            extractedPageSnippet = decodeJsString(raw)
+                            showAiPageSheet = true
+                        }
+                    } else {
+                        extractedPageSnippet = ""
+                        showAiPageSheet = true
+                    }
+                }
             }
         }
     }
 
-    LaunchedEffect(url) {
-        val current = webViewRef?.url
-        if (webViewRef != null && current != url) {
-            webViewRef?.loadUrl(url)
+    LaunchedEffect(url, activeTabId) {
+        val wv = webViewRef
+        if (wv != null && url != lastRequestedUrl && wv.url != url) {
+            lastRequestedUrl = url
+            wv.loadUrl(url)
         }
     }
 
@@ -159,6 +206,21 @@ fun BrowserScreen(
         }
     }
 
+    val openAiPageSheet: () -> Unit = {
+        val wv = webViewRef
+        if (wv != null) {
+            wv.evaluateJavascript(
+                "(function(){return (document.body && document.body.innerText) ? document.body.innerText.slice(0, 3500) : '';})();"
+            ) { raw ->
+                extractedPageSnippet = decodeJsString(raw)
+                showAiPageSheet = true
+            }
+        } else {
+            extractedPageSnippet = ""
+            showAiPageSheet = true
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -166,7 +228,7 @@ fun BrowserScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sleek Compact Browser Top Bar (always accessible for URL, Cookie Switch, or Back)
+            // Compact Browser Top Bar (Back, URL pill, AI Page Action, Cookie Switch)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -192,7 +254,8 @@ fun BrowserScreen(
                     border = BorderStroke(1.dp, BunnyBorder),
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(48.dp)
+                        .testTag("browser_url_pill")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp),
@@ -208,6 +271,17 @@ fun BrowserScreen(
                     }
                 }
 
+                IconButton(
+                    onClick = openAiPageSheet,
+                    modifier = Modifier.testTag("browser_ai_page_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = "Aksi AI Halaman",
+                        tint = SyrionElectricBlue
+                    )
+                }
+
                 if (activeSite != null) {
                     IconButton(
                         onClick = onOpenCookiePopover,
@@ -215,6 +289,89 @@ fun BrowserScreen(
                     ) {
                         Icon(Icons.Outlined.Cookie, contentDescription = "Ganti Sesi Cookie", tint = BunnyWhite)
                     }
+                }
+            }
+
+            // Multi-Tab Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(BunnyBlack)
+                    .padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(start = 10.dp, end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(tabs, key = { it.id }) { tab ->
+                        val isActive = tab.id == activeTabId
+                        Surface(
+                            onClick = { onSelectTab(tab.id) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isActive) BunnySurfaceElevated else BunnySurface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isActive) BunnyBorderBright else BunnyBorder
+                            ),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .widthIn(min = 90.dp, max = 164.dp)
+                                .testTag("browser_tab_${tab.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isActive) BunnyGreenReady else BunnyTextSecondary.copy(alpha = 0.5f))
+                                )
+                                Text(
+                                    text = tab.title.ifBlank { "Tab" },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (isActive) BunnyWhite else BunnyTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onCloseTab(tab.id) }
+                                        .testTag("browser_close_tab_${tab.id}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Tutup tab ${tab.title}",
+                                        tint = BunnyTextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onNewTab,
+                    modifier = Modifier.testTag("browser_new_tab_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "Tab Baru",
+                        tint = BunnyWhite
+                    )
                 }
             }
 
@@ -264,8 +421,8 @@ fun BrowserScreen(
                 )
             }
 
-            // Embedded Chromium WebView (guarded against renderer crashes & missing rendernode)
-            key(renderResetKey) {
+            // Embedded Chromium WebView keyed per activeTabId so multi-tab isolation stays clean
+            key(activeTabId, renderResetKey) {
                 AndroidView(
                     factory = { context ->
                         WebView(context).apply {
@@ -309,16 +466,17 @@ fun BrowserScreen(
                             webViewClient = object : WebViewClient() {
                                 override fun onPageStarted(view: WebView?, newUrl: String?, favicon: Bitmap?) {
                                     if (!newUrl.isNullOrBlank()) {
+                                        lastRequestedUrl = newUrl
                                         onPageUpdated(newUrl, view?.title.orEmpty())
                                     }
                                 }
 
                                 override fun onPageFinished(view: WebView?, newUrl: String?) {
                                     if (!newUrl.isNullOrBlank()) {
+                                        lastRequestedUrl = newUrl
                                         onPageUpdated(newUrl, view?.title.orEmpty())
                                     }
                                     CookieManager.getInstance().flush()
-                                    // Inject lightweight JS detector for HTML5 <video> streams
                                     view?.evaluateJavascript(
                                         """
                                         (function(){
@@ -370,6 +528,7 @@ fun BrowserScreen(
                                 }
                             }
 
+                            lastRequestedUrl = url
                             loadUrl(url)
                             webViewRef = this
                         }
@@ -379,12 +538,12 @@ fun BrowserScreen(
             }
         }
 
-        // Top Floating Pill: "Video terdeteksi. Tekan Unduh" (00:39 in Video 2!)
+        // Top Floating Pill: "Video terdeteksi. Tekan Unduh"
         AnimatedVisibility(
             visible = !detectedVideoUrl.isNullOrBlank(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 56.dp)
+                .padding(top = 100.dp)
         ) {
             Surface(
                 onClick = onInspectDownload,
@@ -420,4 +579,165 @@ fun BrowserScreen(
             }
         }
     }
+
+    if (showAiPageSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAiPageSheet = false },
+            sheetState = sheetState,
+            containerColor = BunnySurface,
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+            dragHandle = null
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 20.dp)
+                    .testTag("browser_ai_page_sheet"),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(SyrionMidnightAccent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = SyrionElectricBlue,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Asisten AI Halaman",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = BunnyWhite
+                        )
+                        Text(
+                            text = title.ifBlank { url },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BunnyTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                AiPageActionRow(
+                    icon = Icons.Outlined.Summarize,
+                    title = "Ringkas Halaman Ini",
+                    subtitle = "Buat ringkasan singkat dan poin penting dari halaman aktif",
+                    testTag = "ai_action_summarize",
+                    onClick = {
+                        showAiPageSheet = false
+                        onAskAiAboutPage(
+                            title,
+                            url,
+                            extractedPageSnippet,
+                            "Tolong ringkas isi halaman web ini secara jelas dalam poin-poin utama."
+                        )
+                    }
+                )
+
+                AiPageActionRow(
+                    icon = Icons.Outlined.MusicNote,
+                    title = "Pilihkan Lagu Sesuai Halaman",
+                    subtitle = "Minta AI pilih lagu yang cocok & langsung putar ke Music Library",
+                    testTag = "ai_action_pick_songs",
+                    onClick = {
+                        showAiPageSheet = false
+                        onAskAiAboutPage(
+                            title,
+                            url,
+                            extractedPageSnippet,
+                            "Berdasarkan halaman ini, pilihkan 4 lagu yang paling cocok atau relevan supaya bisa langsung aku putar dan simpan ke Music Library."
+                        )
+                    }
+                )
+
+                AiPageActionRow(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    title = "Tanya AI tentang Halaman",
+                    subtitle = "Sematkan konteks halaman ini ke Chat AI untuk tanya bebas",
+                    testTag = "ai_action_ask_custom",
+                    onClick = {
+                        showAiPageSheet = false
+                        onAskAiAboutPage(title, url, extractedPageSnippet, null)
+                    }
+                )
+
+                AiPageActionRow(
+                    icon = Icons.Outlined.Download,
+                    title = "Periksa Link Media / Unduh",
+                    subtitle = "Deteksi video atau audio dari halaman ini untuk diunduh",
+                    testTag = "ai_action_inspect_download",
+                    onClick = {
+                        showAiPageSheet = false
+                        onInspectDownload()
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiPageActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = BunnySurfaceElevated,
+        border = BorderStroke(1.dp, BunnyBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = BunnyWhite,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = BunnyWhite
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BunnyTextSecondary
+                )
+            }
+        }
+    }
+}
+
+private fun decodeJsString(raw: String?): String {
+    if (raw.isNullOrBlank() || raw == "null") return ""
+    return runCatching {
+        val parsed = JSONTokener(raw).nextValue()
+        (parsed as? String).orEmpty().trim()
+    }.getOrDefault("")
 }

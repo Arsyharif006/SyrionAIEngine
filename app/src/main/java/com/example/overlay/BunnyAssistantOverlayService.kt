@@ -1,14 +1,17 @@
 package com.example.overlay
 
+import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -38,15 +41,18 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
-import com.example.ShareDownloadActivity
+import com.example.assistant.VoiceAssistantUiState
 import com.example.audio.AudioPlaybackState
+import com.example.data.BunnyPreferences
 import com.example.data.BunnyServiceGraph
 import com.example.model.AppTab
 import com.example.model.SiteShortcut
@@ -98,6 +104,8 @@ class BunnyAssistantOverlayService : Service() {
     private var currentLyricScale = 0.85f
     private var isMenuVisible = false
     private var isBubbleOnLeft = false
+    private var overlayViewsBuilt = false
+    private var latestVoiceState = VoiceAssistantUiState()
 
     private val screenWidthPx: Int
         get() = resources.displayMetrics.widthPixels.coerceAtLeast(1)
@@ -110,29 +118,51 @@ class BunnyAssistantOverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForegroundSafe()
 
-        if (!Settings.canDrawOverlays(this)) {
-            stopSelf()
-            return
+        if (Settings.canDrawOverlays(this)) {
+            buildOverlayViews()
+            overlayViewsBuilt = true
+            handler.post(spinRunnable)
         }
-
-        buildOverlayViews()
         observeSharedState()
-        handler.post(spinRunnable)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafe()
         when (intent?.action) {
             ACTION_TOGGLE_PLAY -> graph.audioPlayer.togglePlayPause()
             ACTION_STOP_SERVICE -> {
                 scope.launch {
                     graph.prefsRepo.setSystemOverlayEnabled(false)
+                    graph.prefsRepo.setWakeWordEnabled(false)
+                    graph.voiceAssistant.setWakeWordEnabled(false)
                     stopSelf()
                 }
             }
         }
         return START_STICKY
+    }
+
+    private fun startForegroundSafe() {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val serviceTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            var mask = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            if (hasMic) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            mask
+        } else {
+            0
+        }
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), serviceTypes)
+        }.onFailure {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
     }
 
     private fun createNotificationChannel() {
@@ -169,9 +199,14 @@ class BunnyAssistantOverlayService : Service() {
             Intent(this, BunnyAssistantOverlayService::class.java).setAction(ACTION_STOP_SERVICE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val wakeText = if (graph.voiceAssistant.state.value.wakeWordEnabled) {
+            "Panggil \"Hai Syrion\" kapan saja atau ketuk bubble"
+        } else {
+            "Ketuk 1x bubble untuk menu, 2x untuk lirik mengambang"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Syrion Assistant Aktif")
-            .setContentText("Ketuk 1x bubble untuk menu, 2x untuk lirik mengambang")
+            .setContentText(wakeText)
             .setSmallIcon(R.drawable.ic_syrion_notif)
             .setContentIntent(openIntent)
             .setOngoing(true)
@@ -211,7 +246,11 @@ class BunnyAssistantOverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             visibility = View.GONE
-            setPadding(0, dp(10), dp(-6), 0)
+            setPadding(0, dp(10), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         mainLyricText = TextView(this).apply {
@@ -252,7 +291,9 @@ class BunnyAssistantOverlayService : Service() {
         var downRawY = 0f
         var initBubbleScreenLeft = 0
         var initParamY = 0
+        var currentDragLeft = 0
         var isDragging = false
+        var snapAnimator: ValueAnimator? = null
         var pendingSingleTap: Runnable? = null
         var lastTapUpTime = 0L
         val tapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong().coerceAtMost(260L)
@@ -261,10 +302,12 @@ class BunnyAssistantOverlayService : Service() {
         bubbleView.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    snapAnimator?.cancel()
                     downRawX = event.rawX
                     downRawY = event.rawY
                     bubbleView.getLocationOnScreen(loc)
                     initBubbleScreenLeft = loc[0]
+                    currentDragLeft = initBubbleScreenLeft
                     initParamY = bubbleLayoutParams.y
                     isDragging = false
                     true
@@ -272,47 +315,74 @@ class BunnyAssistantOverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
+                    if (!isDragging && (abs(dx) > dp(6) || abs(dy) > dp(6))) {
                         isDragging = true
                         pendingSingleTap?.let { handler.removeCallbacks(it) }
+                        if (isMenuVisible) dismissQuickMenu(immediate = true)
+                        // Collapse lyric pill and switch to absolute left coordinates once at drag start
+                        lyricColumn.visibility = View.GONE
+                        bubbleLayoutParams.gravity = Gravity.TOP or Gravity.START
+                        bubbleLayoutParams.x = initBubbleScreenLeft
+                        runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
                     }
                     if (isDragging) {
                         val bWidth = bubbleView.width.coerceAtLeast(dp(76))
                         val maxLeft = (screenWidthPx - bWidth).coerceAtLeast(0)
                         val targetLeft = (initBubbleScreenLeft + dx).roundToInt().coerceIn(0, maxLeft)
-                        val centerX = targetLeft + bWidth / 2
-                        val wantLeft = centerX < (screenWidthPx / 2)
-                        if (wantLeft != isBubbleOnLeft) {
-                            applyBubbleSide(wantLeft)
-                        }
-                        bubbleLayoutParams.x = if (isBubbleOnLeft) {
-                            targetLeft
-                        } else {
-                            (screenWidthPx - targetLeft - bWidth).coerceAtLeast(0)
-                        }
+                        currentDragLeft = targetLeft
+                        bubbleLayoutParams.x = targetLeft
                         bubbleLayoutParams.y = (initParamY + dy).roundToInt().coerceAtLeast(dp(36))
                         runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
-                        if (isMenuVisible) dismissQuickMenu()
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (!isDragging) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastTapUpTime <= tapTimeout) {
-                            // Double-tap -> Toggle Lyric Pill!
-                            pendingSingleTap?.let { handler.removeCallbacks(it) }
-                            lastTapUpTime = 0L
-                            toggleLyricPreference()
-                        } else {
-                            lastTapUpTime = now
-                            val singleTapTask = Runnable {
-                                toggleQuickMenu()
+                        if (event.actionMasked == MotionEvent.ACTION_UP) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapUpTime <= tapTimeout) {
+                                pendingSingleTap?.let { handler.removeCallbacks(it) }
+                                lastTapUpTime = 0L
+                                toggleLyricPreference()
+                            } else {
+                                lastTapUpTime = now
+                                val singleTapTask = Runnable {
+                                    toggleQuickMenu()
+                                }
+                                pendingSingleTap = singleTapTask
+                                handler.postDelayed(singleTapTask, tapTimeout)
                             }
-                            pendingSingleTap = singleTapTask
-                            handler.postDelayed(singleTapTask, tapTimeout)
+                        }
+                    } else {
+                        val bWidth = bubbleView.width.coerceAtLeast(dp(76))
+                        val maxLeft = (screenWidthPx - bWidth).coerceAtLeast(0)
+                        val edgePad = dp(10)
+                        val wantLeft = (currentDragLeft + bWidth / 2) < (screenWidthPx / 2)
+                        val targetEdgeLeft = if (wantLeft) {
+                            edgePad.coerceAtMost(maxLeft)
+                        } else {
+                            (maxLeft - edgePad).coerceAtLeast(0)
+                        }
+                        snapAnimator?.cancel()
+                        snapAnimator = ValueAnimator.ofInt(currentDragLeft, targetEdgeLeft).apply {
+                            duration = 190L
+                            interpolator = DecelerateInterpolator()
+                            addUpdateListener { anim ->
+                                bubbleLayoutParams.x = anim.animatedValue as Int
+                                runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
+                            }
+                            addListener(object : android.animation.AnimatorListenerAdapter() {
+                                override fun onAnimationEnd(animation: android.animation.Animator) {
+                                    applyBubbleSide(wantLeft)
+                                    bubbleLayoutParams.x = edgePad
+                                    runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
+                                    updateBubbleAndLyrics(graph.audioPlayer.state.value)
+                                }
+                            })
+                            start()
                         }
                     }
+                    isDragging = false
                     true
                 }
                 else -> false
@@ -330,16 +400,17 @@ class BunnyAssistantOverlayService : Service() {
         bubbleLayoutParams.gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END)
         overlayRoot.gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END)
         lyricColumn.gravity = if (left) Gravity.START else Gravity.END
-        if (left) {
-            lyricColumn.setPadding(dp(-6), dp(10), 0, 0)
-        } else {
-            lyricColumn.setPadding(0, dp(10), dp(-6), 0)
+        lyricColumn.setPadding(0, dp(10), 0, 0)
+        (lyricColumn.layoutParams as? LinearLayout.LayoutParams)?.let { colLp ->
+            colLp.marginStart = if (left) dp(6) else dp(8)
+            colLp.marginEnd = if (left) dp(8) else dp(6)
+            lyricColumn.layoutParams = colLp
         }
         val nextLp = nextLyricText.layoutParams as? LinearLayout.LayoutParams
         val s = currentLyricScale.coerceIn(0.70f, 1.35f)
         if (nextLp != null) {
-            nextLp.marginStart = if (left) dp((8f * s).roundToInt()) else 0
-            nextLp.marginEnd = if (left) 0 else dp((8f * s).roundToInt())
+            nextLp.marginStart = if (left) dp((6f * s).roundToInt()) else 0
+            nextLp.marginEnd = if (left) 0 else dp((6f * s).roundToInt())
             nextLyricText.layoutParams = nextLp
         }
         applyLyricBoxScale(s)
@@ -360,12 +431,12 @@ class BunnyAssistantOverlayService : Service() {
         val s = scale.coerceIn(0.70f, 1.35f)
         currentLyricScale = s
 
+        val safeMaxPx = (screenWidthPx - dp(108)).coerceAtLeast(dp(140))
         mainLyricText.textSize = 11.5f * s
-        val mainStartPad = dp((if (isBubbleOnLeft) 17f * s else 11f * s).roundToInt())
-        val mainEndPad = dp((if (isBubbleOnLeft) 11f * s else 17f * s).roundToInt())
+        val mainHPad = dp((13f * s).roundToInt())
         val mainVertPad = dp((6.5f * s).roundToInt())
-        mainLyricText.setPadding(mainStartPad, mainVertPad, mainEndPad, mainVertPad)
-        mainLyricText.maxWidth = dp((188f * s).roundToInt())
+        mainLyricText.setPadding(mainHPad, mainVertPad, mainHPad, mainVertPad)
+        mainLyricText.maxWidth = minOf(dp((188f * s).roundToInt()), safeMaxPx)
         mainLyricText.background = GradientDrawable().apply {
             setColor(Color.parseColor("#F2020307"))
             cornerRadius = dp((14f * s).roundToInt()).toFloat()
@@ -376,7 +447,7 @@ class BunnyAssistantOverlayService : Service() {
         val nextHPad = dp((10f * s).roundToInt())
         val nextVPad = dp((4f * s).roundToInt())
         nextLyricText.setPadding(nextHPad, nextVPad, nextHPad, nextVPad)
-        nextLyricText.maxWidth = dp((158f * s).roundToInt())
+        nextLyricText.maxWidth = minOf(dp((158f * s).roundToInt()), (safeMaxPx - dp(12)).coerceAtLeast(dp(120)))
         nextLyricText.background = GradientDrawable().apply {
             setColor(Color.parseColor("#EB04060B"))
             cornerRadius = dp((12f * s).roundToInt()).toFloat()
@@ -384,36 +455,61 @@ class BunnyAssistantOverlayService : Service() {
         }
         (nextLyricText.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
             lp.topMargin = dp((4.5f * s).roundToInt())
-            lp.marginStart = if (isBubbleOnLeft) dp((8f * s).roundToInt()) else 0
-            lp.marginEnd = if (isBubbleOnLeft) 0 else dp((8f * s).roundToInt())
+            lp.marginStart = if (isBubbleOnLeft) dp((6f * s).roundToInt()) else 0
+            lp.marginEnd = if (isBubbleOnLeft) 0 else dp((6f * s).roundToInt())
             nextLyricText.layoutParams = lp
         }
     }
 
     private fun observeSharedState() {
         scope.launch {
+            var lastWakePref: Boolean? = null
             combine(
                 graph.audioPlayer.state,
                 graph.prefsRepo.preferencesFlow,
-                graph.isAppForeground
-            ) { playback, prefs, isForeground ->
-                Triple(playback, prefs, isForeground)
-            }.collect { (playback, prefs, isForeground) ->
+                graph.isAppForeground,
+                graph.voiceAssistant.state
+            ) { playback, prefs, isForeground, voiceState ->
+                listOf(playback, prefs, isForeground, voiceState)
+            }.collect { tuple ->
+                val playback = tuple[0] as AudioPlaybackState
+                val prefs = tuple[1] as BunnyPreferences
+                val isForeground = tuple[2] as Boolean
+                val voiceState = tuple[3] as VoiceAssistantUiState
+                latestVoiceState = voiceState
+
+                if (lastWakePref != prefs.wakeWordEnabled) {
+                    lastWakePref = prefs.wakeWordEnabled
+                    graph.voiceAssistant.setWakeWordEnabled(prefs.wakeWordEnabled)
+                }
+
+                val canOverlay = Settings.canDrawOverlays(this@BunnyAssistantOverlayService)
+                val needOverlay = prefs.systemOverlayEnabled && prefs.overlayEnabled && canOverlay
+                val needWake = prefs.wakeWordEnabled && graph.voiceAssistant.hasRecordPermission()
+
+                if (!needOverlay && !needWake) {
+                    stopSelf()
+                    return@collect
+                }
+
+                if (needOverlay && !overlayViewsBuilt) {
+                    buildOverlayViews()
+                    overlayViewsBuilt = true
+                    handler.post(spinRunnable)
+                }
+
+                if (!overlayViewsBuilt) return@collect
+
                 isLyricEnabled = prefs.lyricBubbleEnabled
                 if (abs(currentLyricScale - prefs.lyricScale) > 0.005f) {
                     applyLyricBoxScale(prefs.lyricScale)
                 }
 
-                if (!prefs.systemOverlayEnabled || !prefs.overlayEnabled) {
-                    stopSelf()
-                    return@collect
-                }
-
-                // Hide system overlay when BunnyTL itself is in foreground (Compose host handles it)
-                val targetVis = if (isForeground) View.GONE else View.VISIBLE
+                // Hide single floating bubble when app is in foreground OR when quick menu is expanded OR when system overlay is turned off
+                val targetVis = if (!needOverlay || isForeground || isMenuVisible) View.GONE else View.VISIBLE
                 if (overlayRoot.visibility != targetVis) {
                     overlayRoot.visibility = targetVis
-                    if (isForeground) dismissQuickMenu()
+                    if ((isForeground || !needOverlay) && isMenuVisible) dismissQuickMenu(immediate = true)
                 }
 
                 updateBubbleAndLyrics(playback)
@@ -422,6 +518,7 @@ class BunnyAssistantOverlayService : Service() {
     }
 
     private fun updateBubbleAndLyrics(playback: AudioPlaybackState) {
+        if (!overlayViewsBuilt) return
         val track = playback.currentTrack
         bubbleView.hasTrack = track != null
         bubbleView.isPlaying = playback.isPlaying
@@ -444,7 +541,12 @@ class BunnyAssistantOverlayService : Service() {
             bubbleView.albumArt = null
         }
 
-        if (track != null && isLyricEnabled && !isMenuVisible) {
+        if (latestVoiceState.isAwaitingCommand && !isMenuVisible) {
+            lyricColumn.visibility = View.VISIBLE
+            mainLyricText.text = latestVoiceState.statusBadge.ifBlank { "Hai! Katakan perintahmu..." }
+            nextLyricText.text = latestVoiceState.lastHeardText.ifBlank { "Syrion Voice Assistant" }
+            nextLyricText.visibility = View.VISIBLE
+        } else if (track != null && isLyricEnabled && !isMenuVisible) {
             lyricColumn.visibility = View.VISIBLE
             val line = playback.currentLyric.ifBlank { track.title }
             val next = playback.nextLyric.ifBlank { track.artist }
@@ -485,6 +587,8 @@ class BunnyAssistantOverlayService : Service() {
         }
         isMenuVisible = true
         lyricColumn.visibility = View.GONE
+        // Hide the single floating bubble while the menu is open so there is never a duplicate bubble
+        overlayRoot.visibility = View.GONE
 
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -504,7 +608,7 @@ class BunnyAssistantOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or (if (isBubbleOnLeft) Gravity.START else Gravity.END)
             x = bubbleLayoutParams.x.coerceAtLeast(dp(10))
-            y = (bubbleLayoutParams.y - dp(120)).coerceAtLeast(dp(42))
+            y = (bubbleLayoutParams.y - dp(110)).coerceAtLeast(dp(42))
         }
 
         val bubbleSites = graph.cookieVault.sites.value.filter { it.showInBubble }
@@ -516,7 +620,7 @@ class BunnyAssistantOverlayService : Service() {
             context = this,
             slopPx = dp(8).toFloat(),
             onSlideReleaseSite = { site ->
-                dismissQuickMenu()
+                dismissQuickMenu(immediate = true)
                 if (site.id != CLOSE_ITEM_ID) {
                     graph.pendingExternalSite.value = site
                     launchMainActivityTab(AppTab.BROWSER)
@@ -528,6 +632,9 @@ class BunnyAssistantOverlayService : Service() {
         ).apply {
             orientation = LinearLayout.VERTICAL
             gravity = if (isBubbleOnLeft) Gravity.START else Gravity.END
+            alpha = 0f
+            scaleX = 0.72f
+            scaleY = 0.72f
         }
 
         // Top bubble apps (default: YouTube, Facebook; configurable in BunnyTL)
@@ -546,32 +653,7 @@ class BunnyAssistantOverlayService : Service() {
         )
         container.addSiteRow(makeMonochromeRailRow(closeSite, container, isCloseAction = true))
 
-        // Center Hub: Unified Bunny / Vinyl + compact "Unduh" popup trigger (never opens MainActivity)
-        val hubRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(8)
-            }
-        }
-
-        val unduhPill = makePillAction("Unduh") {
-            dismissQuickMenu()
-            val clipUrl = readUrlFromClipboard()
-            if (clipUrl != null) {
-                launchShareDownloadPopup(clipUrl)
-            } else {
-                Toast.makeText(
-                    this,
-                    "Salin tautan video terlebih dahulu atau bagikan ke Syrion",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-
+        // Center Hub: Unified Bunny / Vinyl directly inside the rail (no Unduh pill)
         val playback = graph.audioPlayer.state.value
         val centerHub = UnifiedBubbleCanvasView(this).apply {
             hasTrack = playback.currentTrack != null
@@ -579,13 +661,15 @@ class BunnyAssistantOverlayService : Service() {
             rotationAngle = spinAngleDeg
             albumArt = cachedArtBitmap
             isBubbleOnLeft = this@BunnyAssistantOverlayService.isBubbleOnLeft
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58)).apply {
+                bottomMargin = dp(8)
+            }
             setOnClickListener {
                 if (playback.currentTrack != null) {
                     graph.audioPlayer.togglePlayPause()
                     dismissQuickMenu()
                 } else {
-                    dismissQuickMenu()
+                    dismissQuickMenu(immediate = true)
                     launchMainActivityTab(AppTab.HOME)
                 }
             }
@@ -595,15 +679,7 @@ class BunnyAssistantOverlayService : Service() {
                 true
             }
         }
-
-        if (isBubbleOnLeft) {
-            hubRow.addView(centerHub)
-            hubRow.addView(unduhPill)
-        } else {
-            hubRow.addView(unduhPill)
-            hubRow.addView(centerHub)
-        }
-        container.addView(hubRow)
+        container.addView(centerHub)
 
         // Bottom bubble apps (default: ChatGPT, Claude; configurable in BunnyTL)
         bottomSites.forEach { site ->
@@ -612,36 +688,19 @@ class BunnyAssistantOverlayService : Service() {
 
         menuRoot = container
         menuLayoutParams = params
-        runCatching { windowManager.addView(container, params) }
-    }
-
-    private fun launchShareDownloadPopup(url: String) {
-        val intent = Intent(this, ShareDownloadActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(ShareDownloadActivity.EXTRA_SHARE_URL, url)
-        }
-        startActivity(intent)
-    }
-
-    private fun makePillAction(label: String, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 11.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F003050A"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#99244394"))
+        runCatching {
+            windowManager.addView(container, params)
+            container.post {
+                container.pivotX = if (isBubbleOnLeft) 0f else container.width.toFloat()
+                container.pivotY = container.height / 2f
+                container.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(220L)
+                    .setInterpolator(OvershootInterpolator(0.85f))
+                    .start()
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (isBubbleOnLeft) marginStart = dp(8) else marginEnd = dp(8)
-            }
-            setOnClickListener { onClick() }
         }
     }
 
@@ -684,7 +743,7 @@ class BunnyAssistantOverlayService : Service() {
             layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
             setOnClickListener {
                 container.clearHover()
-                dismissQuickMenu()
+                dismissQuickMenu(immediate = true)
                 if (!isCloseAction) {
                     graph.pendingExternalSite.value = site
                     launchMainActivityTab(AppTab.BROWSER)
@@ -692,7 +751,7 @@ class BunnyAssistantOverlayService : Service() {
             }
             setOnLongClickListener {
                 container.clearHover()
-                dismissQuickMenu()
+                dismissQuickMenu(immediate = true)
                 if (!isCloseAction) {
                     graph.pendingCookieSite.value = site
                     launchMainActivityTab(AppTab.HOME)
@@ -711,20 +770,46 @@ class BunnyAssistantOverlayService : Service() {
         return RailMenuContainerLayout.RailItem(site, row, glyphView, labelPill)
     }
 
-    private fun dismissQuickMenu() {
+    private fun dismissQuickMenu(immediate: Boolean = false) {
+        val currentMenu = menuRoot
+        if (!isMenuVisible && currentMenu == null) return
         isMenuVisible = false
-        menuRoot?.let { runCatching { windowManager.removeView(it) } }
         menuRoot = null
         menuLayoutParams = null
-        updateBubbleAndLyrics(graph.audioPlayer.state.value)
-    }
 
-    private fun readUrlFromClipboard(): String? {
-        return runCatching {
-            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-            val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-            Regex("""https?://\S+""").find(text)?.value
-        }.getOrNull()
+        val restoreSingleBubble = {
+            if (!isMenuVisible && !graph.isAppForeground.value) {
+                overlayRoot.alpha = 0f
+                overlayRoot.scaleX = 0.88f
+                overlayRoot.scaleY = 0.88f
+                overlayRoot.visibility = View.VISIBLE
+                overlayRoot.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(150L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+            updateBubbleAndLyrics(graph.audioPlayer.state.value)
+        }
+
+        if (currentMenu != null && !immediate) {
+            currentMenu.animate()
+                .alpha(0f)
+                .scaleX(0.76f)
+                .scaleY(0.76f)
+                .setDuration(130L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    runCatching { windowManager.removeView(currentMenu) }
+                    restoreSingleBubble()
+                }
+                .start()
+        } else {
+            currentMenu?.let { runCatching { windowManager.removeView(it) } }
+            restoreSingleBubble()
+        }
     }
 
     private fun launchMainActivityTab(tab: AppTab) {
@@ -737,7 +822,7 @@ class BunnyAssistantOverlayService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        dismissQuickMenu()
+        dismissQuickMenu(immediate = true)
         runCatching { if (::overlayRoot.isInitialized) windowManager.removeView(overlayRoot) }
         scope.cancel()
         super.onDestroy()
@@ -753,7 +838,6 @@ class BunnyAssistantOverlayService : Service() {
         const val ACTION_STOP_SERVICE = "com.example.overlay.ACTION_STOP_SERVICE"
 
         fun start(context: Context) {
-            if (!Settings.canDrawOverlays(context)) return
             val intent = Intent(context, BunnyAssistantOverlayService::class.java)
             ContextCompat.startForegroundService(context, intent)
         }

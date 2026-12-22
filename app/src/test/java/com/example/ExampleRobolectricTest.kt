@@ -177,4 +177,157 @@ class ExampleRobolectricTest {
     repo.setLyricScale(1.15f)
     assertEquals(1.15f, repo.preferencesFlow.first().lyricScale, 0.001f)
   }
+
+  @Test
+  fun `lrc parser serializer and jiosaavn official parser work accurately`() {
+    val rawLrc = """
+      [00:12.50] Still right before your eyes
+      [00:16.20] A perfect compromise
+    """.trimIndent()
+    val parsed = OnlineMusicRepository.parseLrc(rawLrc)
+    assertEquals(2, parsed.size)
+    assertEquals(12_500L, parsed[0].timeMs)
+    assertEquals("Still right before your eyes", parsed[0].text)
+    assertEquals("[00:12.50] Still right before your eyes\n[00:16.20] A perfect compromise", OnlineMusicRepository.serializeLrc(parsed))
+
+    val saavnJson = """
+      {"data":{"results":[
+        {"id":"short1","name":"Snippet","duration":30,"artists":{"primary":[{"name":"Artist"}]},"album":{"name":"Single"},"image":[{"url":"https://img/a.jpg"}],"downloadUrl":[{"quality":"320kbps","url":"https://cdn/short.mp4"}]},
+        {"id":"orig1","name":"Another Life","duration":205,"artists":{"primary":[{"name":"Motionless In White"}]},"album":{"name":"Disguise"},"image":[{"url":"https://img/full.jpg"}],"downloadUrl":[{"quality":"160kbps","url":"https://cdn/160.mp4"},{"quality":"320kbps","url":"https://cdn/320.mp4"}]}
+      ]}}
+    """.trimIndent()
+    val saavnTracks = OnlineMusicRepository.parseJioSaavnSongs(saavnJson, allowVariants = false)
+    assertEquals(1, saavnTracks.size)
+    assertEquals("sv_orig1", saavnTracks[0].id)
+    assertEquals("https://cdn/320.mp4", saavnTracks[0].streamUrl)
+    assertEquals(205_000L, saavnTracks[0].durationMs)
+  }
+
+  @Test
+  fun `direct jiosaavn des decryptor, tidal hifi manifest, and audius parsers work accurately`() {
+    // Encrypt a sample https://aac.saavncdn.com/test_96.mp4 string with DES/ECB/PKCS5Padding key 38346591
+    val keySpec = javax.crypto.spec.SecretKeySpec("38346591".toByteArray(Charsets.UTF_8), "DES")
+    val cipher = javax.crypto.Cipher.getInstance("DES/ECB/PKCS5Padding")
+    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec)
+    val encryptedB64 = android.util.Base64.encodeToString(
+      cipher.doFinal("http://aac.saavncdn.com/demo/song_96.mp4".toByteArray(Charsets.UTF_8)),
+      android.util.Base64.NO_WRAP
+    )
+    assertEquals(
+      "https://aac.saavncdn.com/demo/song_320.mp4",
+      com.example.data.MusicStreamProviders.decryptJioSaavnMediaUrl(encryptedB64)
+    )
+
+    val directSaavnJson = """
+      {"results":[
+        {"id":"js_99","title":"Blinding Lights","subtitle":"The Weeknd","image":"https://c.saavncdn.com/1/cover-150x150.jpg",
+         "more_info":{"duration":"200","album":"After Hours","320kbps":"true","encrypted_media_url":"$encryptedB64",
+         "artistMap":{"primary_artists":[{"name":"The Weeknd"}]}}}
+      ]}
+    """.trimIndent()
+    val jsTracks = com.example.data.MusicStreamProviders.parseJioSaavnDirectResults(directSaavnJson, allowVariants = false)
+    assertEquals(1, jsTracks.size)
+    assertEquals("sv_js_99", jsTracks[0].id)
+    assertEquals("https://aac.saavncdn.com/demo/song_320.mp4", jsTracks[0].streamUrl)
+    assertEquals("https://c.saavncdn.com/1/cover-500x500.jpg", jsTracks[0].artworkUrl)
+
+    val tidalSearchJson = """
+      {"items":[
+        {"id":48717877,"title":"Another Life","duration":205,"allowStreaming":true,"audioQuality":"LOSSLESS",
+         "artists":[{"name":"Motionless In White"}],
+         "album":{"title":"Disguise","cover":"ae714a47-be3b-490f-b6a6-5688fa58263b"}}
+      ]}
+    """.trimIndent()
+    val tidalTracks = com.example.data.MusicStreamProviders.parseTidalSearchResults(tidalSearchJson, allowVariants = false)
+    assertEquals(1, tidalTracks.size)
+    assertEquals("td_48717877", tidalTracks[0].id)
+    assertTrue(tidalTracks[0].artworkUrl.contains("ae714a47/be3b/490f/b6a6/5688fa58263b"))
+
+    val manifestJson = """{"mimeType":"audio/mp4","codecs":"mp4a.40.2","urls":["https://sp-cf-audio.tidal.com/demo.m4a"]}"""
+    val manifestB64 = android.util.Base64.encodeToString(manifestJson.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+    val tidalTrackResp = """{"version":"2.0","data":{"trackId":48717877,"manifest":"$manifestB64"}}"""
+    assertEquals(
+      "https://sp-cf-audio.tidal.com/demo.m4a",
+      com.example.data.MusicStreamProviders.parseTidalTrackManifest(tidalTrackResp)
+    )
+
+    val audiusJson = """
+      {"data":[
+        {"id":"7ePby","title":"Midnight City","duration":243,"is_streamable":true,"user":{"name":"M83"},"artwork":{"480x480":"https://audius.co/art.jpg"}}
+      ]}
+    """.trimIndent()
+    val audiusTracks = com.example.data.MusicStreamProviders.parseAudiusTracks(audiusJson, allowVariants = false)
+    assertEquals(1, audiusTracks.size)
+    assertEquals("aud_7ePby", audiusTracks[0].id)
+    assertEquals("https://api.audius.co/v1/tracks/7ePby/stream?app_name=Syrion", audiusTracks[0].streamUrl)
+  }
+
+  @Test
+  fun `voice wake word and multi-step device command parser work accurately`() {
+    val wakeFull = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger(
+      "Hai Syrion, buka WhatsApp lalu buka chat dari Ibu"
+    )
+    assertTrue(wakeFull.triggered)
+    assertEquals("buka WhatsApp lalu buka chat dari Ibu", wakeFull.trailingCommand)
+
+    val wakeOnly = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hey sirion")
+    assertTrue(wakeOnly.triggered)
+    assertEquals("", wakeOnly.trailingCommand)
+
+    val notWake = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("buka youtube saja")
+    assertTrue(!notWake.triggered)
+
+    val ytPlan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "buka youtube lalu search channel droomp"
+    )
+    assertEquals("youtube", ytPlan?.appQuery)
+    assertEquals("droomp", ytPlan?.searchQuery)
+    assertTrue(ytPlan?.preferChannel == true)
+
+    val igPlan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "buka instagram buka tab reels"
+    )
+    assertEquals("instagram", igPlan?.appQuery)
+    assertEquals("reels", igPlan?.tabTarget)
+
+    val waChatPlan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      wakeFull.trailingCommand
+    )
+    assertEquals("WhatsApp", waChatPlan?.appQuery)
+    assertEquals("Ibu", waChatPlan?.chatTarget)
+
+    val waGroupPlan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "buka whatsapp lalu buka grup FBI"
+    )
+    assertEquals("whatsapp", waGroupPlan?.appQuery)
+    assertEquals("FBI", waGroupPlan?.chatTarget)
+
+    val aiRaw = """
+      Baik, saya buka Instagram ke tab Reels untukmu.
+      [[ACTION: {"app":"Instagram","search":"","tab":"Reels","chat":""}]]
+    """.trimIndent()
+    val extracted = com.example.assistant.VoiceCommandParser.extractDeviceActionsFromAi(aiRaw)
+    assertEquals(1, extracted.size)
+    assertEquals("Instagram", extracted.first().appQuery)
+    assertEquals("Reels", extracted.first().tabTarget)
+    assertEquals(
+      "Baik, saya buka Instagram ke tab Reels untukmu.",
+      com.example.assistant.VoiceCommandParser.stripActionTags(aiRaw, isStreaming = false)
+    )
+  }
+
+  @Test
+  fun `soundcloud catalog parser expands playable tracks and filters snippets`() {
+    val scCatalogJson = """
+      {"collection":[
+        {"id":2001,"title":"Metamorphosis Phonk","policy":"ALLOW","duration":142000,"artwork_url":"https://i1.sndcdn.com/art-large.jpg","user":{"username":"INTERWORLD"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/2001/stream/hls","format":{"protocol":"hls","mime_type":"audio/mp4"}}]}},
+        {"id":2002,"title":"Preview Clip","policy":"SNIP","duration":30000,"user":{"username":"Artist"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/2002/stream/hls","format":{"protocol":"hls","mime_type":"audio/mpeg"}}]}}
+      ]}
+    """.trimIndent()
+    val tracks = OnlineMusicRepository.parseSoundCloudCatalogTracks(scCatalogJson, allowVariants = true, limit = 25)
+    assertEquals(1, tracks.size)
+    assertEquals("sc_2001", tracks.first().id)
+    assertEquals("Metamorphosis Phonk", tracks.first().title)
+    assertEquals("INTERWORLD", tracks.first().artist)
+  }
 }
