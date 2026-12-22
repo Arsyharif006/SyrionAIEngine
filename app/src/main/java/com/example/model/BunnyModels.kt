@@ -1,0 +1,170 @@
+package com.example.model
+
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class CookieSession(
+    val id: String,
+    val displayName: String,
+    val accountEmail: String,
+    val cookieHeader: String,
+    val lastUsedMillis: Long = System.currentTimeMillis(),
+    val isActive: Boolean = false
+)
+
+@Immutable
+data class SiteShortcut(
+    val id: String,
+    val name: String,
+    val badgeChar: String,
+    val url: String,
+    val domain: String,
+    val accentHex: Long = 0xFFFFFFFF,
+    val showInBubble: Boolean = false,
+    val sessions: List<CookieSession> = emptyList(),
+    val activeSessionId: String? = null
+) {
+    val isLoggedIn: Boolean get() = sessions.isNotEmpty()
+    val sessionCount: Int get() = sessions.size
+}
+
+@Immutable
+data class LyricLine(
+    val timeMs: Long,
+    val text: String
+)
+
+@Immutable
+data class MusicTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val durationMs: Long = 210_000L,
+    val artworkUrl: String = "",
+    val streamUrl: String = "",
+    val localPath: String? = null,
+    val isLiked: Boolean = false,
+    val genre: String = "Pop",
+    val audioSpec: String = "16 bit · 44.1 kHz",
+    val isHiRes: Boolean = true,
+    val syncedLyrics: List<LyricLine> = emptyList(),
+    val plainLyrics: String = ""
+)
+
+@Immutable
+data class MusicPlaylist(
+    val id: String,
+    val name: String,
+    val trackIds: List<String> = emptyList()
+)
+
+@Immutable
+data class DspSettings(
+    val bassBoostDb: Float = 2.5f,
+    val spatialEnabled: Boolean = false,
+    val vocalGainDb: Float = 2.0f,
+    val surroundPercent: Int = 8,
+    val eqBandsActive: Int = 6,
+    val eqPresetName: String = "Bunny Studio"
+)
+
+@Immutable
+data class VideoFormatOption(
+    val id: String,
+    val resolutionLabel: String,
+    val container: String,
+    val codec: String,
+    val bitrateText: String,
+    val sizeText: String,
+    val streamUrl: String
+)
+
+@Immutable
+data class AudioFormatOption(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val formatExt: String,
+    val streamUrl: String
+)
+
+@Immutable
+data class MediaLinkInfo(
+    val sourceUrl: String,
+    val title: String,
+    val author: String,
+    val durationText: String,
+    val thumbnailUrl: String,
+    val videoFormats: List<VideoFormatOption>,
+    val audioFormats: List<AudioFormatOption>,
+    val hasIndonesianSubtitle: Boolean = true,
+    val sourcePlatform: String = "Web"
+)
+
+enum class DownloadMediaType { VIDEO, AUDIO }
+enum class DownloadStatus { QUEUED, DOWNLOADING, COMPLETED, FAILED }
+
+@Immutable
+data class DownloadItem(
+    val id: String,
+    val title: String,
+    val author: String,
+    val sourceUrl: String,
+    val thumbnailUrl: String,
+    val formatLabel: String,
+    val mediaType: DownloadMediaType,
+    val localFilePath: String = "",
+    val progress: Float = 0f,
+    val status: DownloadStatus = DownloadStatus.QUEUED,
+    val sizeText: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class WatchItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val posterUrl: String,
+    val pluginId: String,
+    val category: String,
+    val score: String = "",
+    val detailUrl: String = ""
+)
+
+@Immutable
+data class ChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val isStreaming: Boolean = false,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class AiModelSpec(
+    val modelId: String,
+    val label: String,
+    val subtitle: String,
+    val badge: String
+)
+
+enum class OverlayMode {
+    HIDDEN,
+    MENU_RAIL,
+    BROWSER_TOOLS
+}
+
+enum class AppTab {
+    HOME,
+    CHAT_AI,
+    MUSIK,
+    ONLINE_MUSIK,
+    NOW_PLAYING,
+    BROWSER,
+    VIDEOS,
+    DOWNLOADS,
+    TONTON,
+    SETTINGS
+}

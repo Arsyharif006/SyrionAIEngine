@@ -1,0 +1,1288 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.example.R
+import com.example.audio.AudioPlaybackState
+import com.example.model.OverlayMode
+import com.example.model.SiteShortcut
+import com.example.ui.theme.BunnyBlack
+import com.example.ui.theme.BunnyBorder
+import com.example.ui.theme.BunnyBorderBright
+import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.BunnySurface
+import com.example.ui.theme.BunnyTextSecondary
+import com.example.ui.theme.BunnyWhite
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+@Composable
+fun BunnyOverlayHost(
+    overlayEnabled: Boolean,
+    overlayMode: OverlayMode,
+    lyricBubbleEnabled: Boolean,
+    lyricScale: Float = 0.85f,
+    playback: AudioPlaybackState,
+    sites: List<SiteShortcut>,
+    activeSite: SiteShortcut?,
+    desktopMode: Boolean,
+    adBlockEnabled: Boolean,
+    isOnBrowser: Boolean,
+    hideLyricPill: Boolean,
+    onBubbleSingleTap: () -> Unit,
+    onBubbleDoubleTap: () -> Unit,
+    onCloseOverlay: () -> Unit,
+    onSwitchOverlayMode: (OverlayMode) -> Unit,
+    onOpenSite: (SiteShortcut) -> Unit,
+    onLongPressSite: (SiteShortcut) -> Unit,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onDesktopToggle: () -> Unit,
+    onDownloadClick: () -> Unit,
+    onAdBlockToggle: () -> Unit,
+    onSearchBrowserClick: () -> Unit,
+    onReloadBrowserClick: () -> Unit,
+    onGoHomeClick: () -> Unit,
+    onOpenDownloadsClick: () -> Unit,
+    onSaveSessionClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!overlayEnabled) return
+
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val hasActiveTrack = playback.currentTrack != null
+
+    var bubbleXFromLeft by remember { mutableFloatStateOf(-1f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    ) {
+        val maxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val maxHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val bubblePx = with(density) { 58.dp.toPx() }
+        val edgeMarginPx = with(density) { 10.dp.toPx() }
+        val minBubbleX = edgeMarginPx
+        val maxBubbleX = (maxWidthPx - bubblePx - edgeMarginPx).coerceAtLeast(minBubbleX)
+
+        val currentXFromLeft = if (bubbleXFromLeft < 0f) maxBubbleX else bubbleXFromLeft.coerceIn(minBubbleX, maxBubbleX)
+        val isBubbleOnLeft = (currentXFromLeft + bubblePx / 2f) < (maxWidthPx / 2f)
+
+        val containerAlign = if (isBubbleOnLeft) Alignment.CenterStart else Alignment.CenterEnd
+        val horizontalOffsetPx = if (isBubbleOnLeft) currentXFromLeft else -(maxBubbleX - currentXFromLeft)
+
+        if (overlayMode != OverlayMode.HIDDEN) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x55000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onCloseOverlay
+                    )
+            )
+        }
+
+        // Edge-adaptive unified draggable overlay bubble + lyric pill / menus
+        Box(
+            modifier = Modifier
+                .align(containerAlign)
+                .offset { IntOffset(horizontalOffsetPx.roundToInt(), dragY.roundToInt()) }
+                .padding(horizontal = 4.dp),
+            contentAlignment = containerAlign
+        ) {
+            when (overlayMode) {
+                OverlayMode.HIDDEN -> {
+                    val bubbleElement: @Composable () -> Unit = {
+                        Box(
+                            modifier = Modifier
+                                .zIndex(2f)
+                                .pointerInput(maxBubbleX, maxHeightPx) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        val base = if (bubbleXFromLeft < 0f) maxBubbleX else bubbleXFromLeft
+                                        bubbleXFromLeft = (base + dragAmount.x).coerceIn(minBubbleX, maxBubbleX)
+                                        val maxY = maxHeightPx * 0.40f
+                                        dragY = (dragY + dragAmount.y).coerceIn(-maxY, maxY)
+                                    }
+                                }
+                                .pointerInput(hasActiveTrack) {
+                                    detectTapGestures(
+                                        onTap = { onBubbleSingleTap() },
+                                        onDoubleTap = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onBubbleDoubleTap()
+                                        }
+                                    )
+                                }
+                                .testTag("floating_bunny_bubble"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (hasActiveTrack) {
+                                VinylDiscBubble(
+                                    playback = playback,
+                                    discSize = 54.dp,
+                                    showDottedHandle = true,
+                                    isBubbleOnLeft = isBubbleOnLeft
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(id = R.drawable.syrion_logo),
+                                    contentDescription = "Ketuk 1x buka menu, ketuk 2x toggle lirik",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(58.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy((-14).dp)
+                    ) {
+                        if (isBubbleOnLeft) {
+                            bubbleElement()
+                            if (hasActiveTrack && !hideLyricPill) {
+                                LyricPillCluster(
+                                    visible = lyricBubbleEnabled,
+                                    playback = playback,
+                                    onTapLyricCard = onOpenNowPlaying,
+                                    isBubbleOnLeft = true,
+                                    lyricScale = lyricScale,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
+                        } else {
+                            if (hasActiveTrack && !hideLyricPill) {
+                                LyricPillCluster(
+                                    visible = lyricBubbleEnabled,
+                                    playback = playback,
+                                    onTapLyricCard = onOpenNowPlaying,
+                                    isBubbleOnLeft = false,
+                                    lyricScale = lyricScale,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
+                            bubbleElement()
+                        }
+                    }
+                }
+
+                OverlayMode.MENU_RAIL -> {
+                    // OVERLAY MODE 1: Monochrome Vertical Menu Rail (only sites with showInBubble == true)
+                    // Default: NO icons highlighted & NO labels shown.
+                    // On hover / finger slide: hovered circle turns solid white + black icon with label on inward side.
+                    val railSites = remember(sites) { sites.filter { it.showInBubble } }
+                    val splitIndex = (railSites.size + 1) / 2
+                    val topSites = railSites.take(splitIndex)
+                    val bottomSites = railSites.drop(splitIndex)
+
+                    var hoveredItemId by remember { mutableStateOf<String?>(null) }
+                    val itemBounds = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+                    val closeKey = "__close__"
+
+                    Column(
+                        horizontalAlignment = if (isBubbleOnLeft) Alignment.Start else Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .pointerInput(railSites) {
+                                awaitPointerEventScope {
+                                    var pressY = 0f
+                                    var slidBetween = false
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull()
+                                        val y = change?.position?.y
+                                        val matchedId = if (y != null) {
+                                            itemBounds.entries.firstOrNull { (_, range) ->
+                                                y >= range.first && y <= range.second
+                                            }?.key
+                                        } else null
+
+                                        when (event.type) {
+                                            PointerEventType.Enter,
+                                            PointerEventType.Move -> {
+                                                val isPressed = change?.pressed == true
+                                                if (isPressed && abs((y ?: pressY) - pressY) > viewConfiguration.touchSlop) {
+                                                    slidBetween = true
+                                                }
+                                                hoveredItemId = matchedId
+                                            }
+                                            PointerEventType.Press -> {
+                                                pressY = y ?: 0f
+                                                slidBetween = false
+                                                hoveredItemId = matchedId
+                                            }
+                                            PointerEventType.Release -> {
+                                                if (slidBetween && matchedId != null) {
+                                                    if (matchedId == closeKey) {
+                                                        onCloseOverlay()
+                                                    } else {
+                                                        railSites.firstOrNull { it.id == matchedId }?.let { onOpenSite(it) }
+                                                    }
+                                                }
+                                                slidBetween = false
+                                                hoveredItemId = null
+                                            }
+                                            PointerEventType.Exit -> {
+                                                slidBetween = false
+                                                hoveredItemId = null
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .testTag("overlay_mode_1_rail")
+                    ) {
+                        topSites.forEach { site ->
+                            MonochromeRailSiteRow(
+                                site = site,
+                                isHovered = hoveredItemId == site.id,
+                                isBubbleOnLeft = isBubbleOnLeft,
+                                onPositioned = { top, bottom -> itemBounds[site.id] = top to bottom },
+                                onClick = { onOpenSite(site) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onLongPressSite(site)
+                                }
+                            )
+                        }
+
+                        // Dark monochrome close circle (no longer permanently white/hovered!)
+                        MonochromeRailActionRow(
+                            label = "Tutup",
+                            isHovered = hoveredItemId == closeKey,
+                            isBubbleOnLeft = isBubbleOnLeft,
+                            testTag = "overlay_close_button",
+                            onPositioned = { top, bottom -> itemBounds[closeKey] = top to bottom },
+                            onClick = onCloseOverlay
+                        ) { tint ->
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Tutup",
+                                tint = tint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        // Center Hub Icon: tapping the Bunny / Vinyl hub pauses or plays active music
+                        @OptIn(ExperimentalFoundationApi::class)
+                        Box(
+                            modifier = Modifier
+                                .combinedClickable(
+                                    onClick = {
+                                        if (hasActiveTrack) {
+                                            onTogglePlayPause()
+                                        } else if (isOnBrowser) {
+                                            onSwitchOverlayMode(OverlayMode.BROWSER_TOOLS)
+                                        } else {
+                                            onCloseOverlay()
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (isOnBrowser) {
+                                            onSwitchOverlayMode(OverlayMode.BROWSER_TOOLS)
+                                        } else if (hasActiveTrack) {
+                                            onOpenNowPlaying()
+                                        }
+                                    }
+                                )
+                                .testTag("overlay_center_bunny"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (hasActiveTrack) {
+                                VinylDiscBubble(
+                                    playback = playback,
+                                    discSize = 56.dp,
+                                    showDottedHandle = false,
+                                    isBubbleOnLeft = isBubbleOnLeft
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(id = R.drawable.syrion_logo),
+                                    contentDescription = "Syrion",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(58.dp)
+                                )
+                            }
+                        }
+
+                        bottomSites.forEach { site ->
+                            MonochromeRailSiteRow(
+                                site = site,
+                                isHovered = hoveredItemId == site.id,
+                                isBubbleOnLeft = isBubbleOnLeft,
+                                onPositioned = { top, bottom -> itemBounds[site.id] = top to bottom },
+                                onClick = { onOpenSite(site) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onLongPressSite(site)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                OverlayMode.BROWSER_TOOLS -> {
+                    // OVERLAY MODE 2: Contextual In-Browser Radial & Download Overlay (adaptive Left/Right side)
+                    Column(
+                        horizontalAlignment = if (isBubbleOnLeft) Alignment.Start else Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("overlay_mode_2_browser")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                onClick = onSaveSessionClick,
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xCC111115),
+                                border = BorderStroke(1.dp, BunnyBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = BunnyTextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text("Simpan", style = MaterialTheme.typography.bodySmall, color = BunnyTextSecondary)
+                                }
+                            }
+
+                            Surface(
+                                onClick = onCloseOverlay,
+                                shape = CircleShape,
+                                color = Color(0xCC111115),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("overlay2_close_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Tutup", tint = BunnyWhite)
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                onClick = onDesktopToggle,
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xEE08080B),
+                                border = BorderStroke(1.5.dp, if (desktopMode) BunnyGreenReady else BunnyWhite),
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .height(64.dp)
+                                    .testTag("overlay2_desktop_btn")
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (desktopMode) BunnyGreenReady else BunnyTextSecondary.copy(alpha = 0.45f))
+                                    )
+                                    Column(
+                                        modifier = Modifier.align(Alignment.Center),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Computer, contentDescription = "Desktop", tint = BunnyWhite, modifier = Modifier.size(20.dp))
+                                        Text("Desktop", style = MaterialTheme.typography.bodySmall, color = BunnyWhite)
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                onClick = onDownloadClick,
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xEE08080B),
+                                border = BorderStroke(1.5.dp, BunnyWhite),
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .height(64.dp)
+                                    .testTag("overlay2_download_btn")
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = "Unduh", tint = BunnyWhite, modifier = Modifier.size(20.dp))
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("Unduh", style = MaterialTheme.typography.bodySmall, color = BunnyWhite)
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                onClick = { onSwitchOverlayMode(OverlayMode.MENU_RAIL) },
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xEE08080B),
+                                border = BorderStroke(1.3.dp, BunnyWhite),
+                                modifier = Modifier.testTag("overlay2_situs_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Outlined.GridView, contentDescription = null, tint = BunnyWhite, modifier = Modifier.size(16.dp))
+                                    Text("Situs", style = MaterialTheme.typography.bodySmall, color = BunnyWhite)
+                                }
+                            }
+
+                            Surface(
+                                onClick = onAdBlockToggle,
+                                shape = CircleShape,
+                                color = Color(0xEE08080B),
+                                border = BorderStroke(1.3.dp, if (adBlockEnabled) BunnyWhite else BunnyBorder),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("overlay2_adblock_btn")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.Block,
+                                        contentDescription = "Adblock",
+                                        tint = if (adBlockEnabled) BunnyWhite else BunnyTextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = onSearchBrowserClick,
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xEE08080B),
+                                border = BorderStroke(1.3.dp, BunnyWhite),
+                                modifier = Modifier.testTag("overlay2_cari_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Search, contentDescription = null, tint = BunnyWhite, modifier = Modifier.size(16.dp))
+                                    Text("Cari", style = MaterialTheme.typography.bodySmall, color = BunnyWhite)
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val refreshButton: @Composable () -> Unit = {
+                                Surface(
+                                    onClick = onReloadBrowserClick,
+                                    shape = if (isBubbleOnLeft) {
+                                        RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp, topEnd = 28.dp, bottomEnd = 28.dp)
+                                    } else {
+                                        RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = 10.dp, bottomEnd = 10.dp)
+                                    },
+                                    color = Color(0xEE08080B),
+                                    border = BorderStroke(1.5.dp, BunnyWhite),
+                                    modifier = Modifier
+                                        .width(48.dp)
+                                        .height(82.dp)
+                                        .testTag("overlay2_refresh_btn")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = "Muat ulang", tint = BunnyWhite, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                            }
+
+                            val middleToolsColumn: @Composable () -> Unit = {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(
+                                        onClick = onGoHomeClick,
+                                        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 14.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
+                                        color = Color(0xEE08080B),
+                                        border = BorderStroke(1.5.dp, BunnyWhite),
+                                        modifier = Modifier
+                                            .width(50.dp)
+                                            .height(48.dp)
+                                            .testTag("overlay2_home_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Outlined.Home, contentDescription = "Beranda", tint = BunnyWhite, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = onOpenDownloadsClick,
+                                        shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 18.dp, bottomEnd = 14.dp),
+                                        color = Color(0xEE08080B),
+                                        border = BorderStroke(1.5.dp, BunnyWhite),
+                                        modifier = Modifier
+                                            .width(50.dp)
+                                            .height(48.dp)
+                                            .testTag("overlay2_folder_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Outlined.FolderOpen, contentDescription = "Unduhan", tint = BunnyWhite, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            val centerHubButton: @Composable () -> Unit = {
+                                Box(
+                                    modifier = Modifier
+                                        .clickable {
+                                            if (hasActiveTrack) onTogglePlayPause() else onCloseOverlay()
+                                        }
+                                        .testTag("overlay2_center_bunny"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (hasActiveTrack) {
+                                        VinylDiscBubble(
+                                            playback = playback,
+                                            discSize = 58.dp,
+                                            showDottedHandle = false,
+                                            isBubbleOnLeft = isBubbleOnLeft
+                                        )
+                                    } else {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.syrion_logo),
+                                            contentDescription = "Tutup overlay",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.size(58.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isBubbleOnLeft) {
+                                centerHubButton()
+                                middleToolsColumn()
+                                refreshButton()
+                            } else {
+                                refreshButton()
+                                middleToolsColumn()
+                                centerHubButton()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MonochromeRailActionRow(
+    label: String,
+    isHovered: Boolean,
+    isBubbleOnLeft: Boolean,
+    testTag: String,
+    onPositioned: (Float, Float) -> Unit,
+    onClick: () -> Unit,
+    iconContent: @Composable (Color) -> Unit
+) {
+    val labelBadge: @Composable () -> Unit = {
+        AnimatedVisibility(
+            visible = isHovered,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = BunnyWhite,
+                shadowElevation = 6.dp
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    ),
+                    color = BunnyBlack,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+
+    val circleButton: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .clip(CircleShape)
+                .background(if (isHovered) BunnyWhite else Color(0xF0050507))
+                .border(
+                    width = if (isHovered) 2.dp else 1.6.dp,
+                    color = BunnyWhite.copy(alpha = if (isHovered) 1f else 0.9f),
+                    shape = CircleShape
+                )
+                .clickable(onClick = onClick)
+                .testTag(testTag),
+            contentAlignment = Alignment.Center
+        ) {
+            iconContent(if (isHovered) BunnyBlack else BunnyWhite)
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.onGloballyPositioned { coords ->
+            val bounds = coords.boundsInParent()
+            onPositioned(bounds.top, bounds.bottom)
+        }
+    ) {
+        if (isBubbleOnLeft) {
+            circleButton()
+            labelBadge()
+        } else {
+            labelBadge()
+            circleButton()
+        }
+    }
+}
+
+@Composable
+fun MonochromeRailSiteRow(
+    site: SiteShortcut,
+    isHovered: Boolean,
+    isBubbleOnLeft: Boolean = false,
+    onPositioned: (Float, Float) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val labelBadge: @Composable () -> Unit = {
+        AnimatedVisibility(
+            visible = isHovered,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = BunnyWhite,
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("rail_hover_label_${site.name}")
+            ) {
+                Text(
+                    text = site.name,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    ),
+                    color = BunnyBlack,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+
+    val circleButton: @Composable () -> Unit = {
+        MonochromeRailSiteCircle(
+            site = site,
+            isHighlighted = isHovered,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.onGloballyPositioned { coords ->
+            val bounds = coords.boundsInParent()
+            onPositioned(bounds.top, bounds.bottom)
+        }
+    ) {
+        if (isBubbleOnLeft) {
+            circleButton()
+            labelBadge()
+        } else {
+            labelBadge()
+            circleButton()
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun MonochromeRailSiteCircle(
+    site: SiteShortcut,
+    isHighlighted: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    sizeDp: Int = 50
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(if (isHighlighted) BunnyWhite else Color(0xF0050507))
+            .border(
+                width = if (isHighlighted) 2.dp else 1.6.dp,
+                color = BunnyWhite.copy(alpha = if (isHighlighted) 1f else 0.9f),
+                shape = CircleShape
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .testTag("rail_site_${site.name}"),
+        contentAlignment = Alignment.Center
+    ) {
+        SiteVectorGlyph(
+            site = site,
+            tint = if (isHighlighted) BunnyBlack else BunnyWhite,
+            modifier = Modifier.size((sizeDp * 0.46f).dp)
+        )
+    }
+}
+
+@Composable
+fun SiteVectorGlyph(
+    site: SiteShortcut,
+    tint: Color = BunnyWhite,
+    modifier: Modifier = Modifier
+) {
+    val id = site.id.lowercase()
+    when {
+        id.contains("youtube") -> Canvas(modifier = modifier) {
+            val w = size.width
+            val h = size.height
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(w * 0.06f, h * 0.18f),
+                size = Size(w * 0.88f, h * 0.64f),
+                cornerRadius = CornerRadius(w * 0.18f, w * 0.18f),
+                style = Stroke(width = 1.9.dp.toPx())
+            )
+            val play = Path().apply {
+                moveTo(w * 0.42f, h * 0.36f)
+                lineTo(w * 0.66f, h * 0.50f)
+                lineTo(w * 0.42f, h * 0.64f)
+                close()
+            }
+            drawPath(play, color = tint)
+        }
+        id.contains("facebook") -> Text(
+            text = "f",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold, fontSize = 22.sp),
+            color = tint
+        )
+        id.contains("chatgpt") -> Canvas(modifier = modifier) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val r = size.minDimension * 0.25f
+            for (k in 0 until 6) {
+                val angle = (k * 60.0) * PI / 180.0
+                val px = cx + (r * 0.92f * cos(angle)).toFloat()
+                val py = cy + (r * 0.92f * sin(angle)).toFloat()
+                drawCircle(
+                    color = tint,
+                    radius = r * 0.72f,
+                    center = Offset(px, py),
+                    style = Stroke(width = 1.4.dp.toPx())
+                )
+            }
+        }
+        id.contains("instagram") -> Canvas(modifier = modifier) {
+            val w = size.width
+            val h = size.height
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(w * 0.12f, h * 0.12f),
+                size = Size(w * 0.76f, h * 0.76f),
+                cornerRadius = CornerRadius(w * 0.22f, w * 0.22f),
+                style = Stroke(width = 1.9.dp.toPx())
+            )
+            drawCircle(
+                color = tint,
+                radius = w * 0.19f,
+                center = Offset(w * 0.5f, h * 0.5f),
+                style = Stroke(width = 1.9.dp.toPx())
+            )
+            drawCircle(
+                color = tint,
+                radius = w * 0.055f,
+                center = Offset(w * 0.72f, h * 0.28f)
+            )
+        }
+        id.contains("claude") -> Canvas(modifier = modifier) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val r = size.minDimension * 0.44f
+            for (k in 0 until 4) {
+                val angle = (k * 45.0) * PI / 180.0
+                val dx = (r * cos(angle)).toFloat()
+                val dy = (r * sin(angle)).toFloat()
+                drawLine(
+                    color = tint,
+                    start = Offset(cx - dx, cy - dy),
+                    end = Offset(cx + dx, cy + dy),
+                    strokeWidth = 2.2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+        id.contains("pinterest") -> Canvas(modifier = modifier) {
+            val w = size.width
+            val h = size.height
+            drawCircle(
+                color = tint,
+                radius = w * 0.40f,
+                center = Offset(w * 0.5f, h * 0.5f),
+                style = Stroke(width = 1.8.dp.toPx())
+            )
+            val pPath = Path().apply {
+                moveTo(w * 0.41f, h * 0.75f)
+                lineTo(w * 0.46f, h * 0.34f)
+                lineTo(w * 0.58f, h * 0.34f)
+                cubicTo(w * 0.72f, h * 0.34f, w * 0.72f, h * 0.56f, w * 0.56f, h * 0.56f)
+                lineTo(w * 0.45f, h * 0.56f)
+            }
+            drawPath(
+                pPath,
+                color = tint,
+                style = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
+        id.contains("tiktok") -> Text(
+            text = "♪",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold, fontSize = 20.sp),
+            color = tint
+        )
+        id == "x" -> Text(
+            text = "𝕏",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = 19.sp),
+            color = tint
+        )
+        id.contains("kick") -> Text(
+            text = "K",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold, fontSize = 19.sp),
+            color = tint
+        )
+        else -> Text(
+            text = site.badgeChar,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp),
+            color = tint
+        )
+    }
+}
+
+/**
+ * Long-press Cookie Session Switcher anchored cleanly beside the site icon rail, matching Gambar 5:
+ * Dark #070709 container, right pointer arrow, "Kelola" + refresh icon, outlined rounded session capsules,
+ * and clicking any session swaps cookies and launches directly into that site.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun CookieSwitcherPopover(
+    site: SiteShortcut,
+    allSites: List<SiteShortcut>,
+    onDismiss: () -> Unit,
+    onSelectSite: (SiteShortcut) -> Unit,
+    onSelectSession: (String) -> Unit,
+    onSaveNewSession: (String, String) -> Unit,
+    onDeleteSession: (String) -> Unit
+) {
+    var manageMode by remember { mutableStateOf(false) }
+    var showAddSessionDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val rightColumnSites = remember(allSites) { allSites.take(5) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x99000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    ) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(start = 14.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Left Anchored Popover Card + Right-pointing triangle pointer matching Gambar 5
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xF8070709),
+                        border = BorderStroke(1.1.dp, Color(0xFF33333C)),
+                        shadowElevation = 20.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                            .testTag("cookie_switcher_popover")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = site.name,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = BunnyWhite
+                                    )
+                                    Text(
+                                        text = "${site.domain} · ${site.sessions.size}/10",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = BunnyTextSecondary
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        onClick = { manageMode = !manageMode },
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = if (manageMode) BunnyWhite else Color(0xFF101014),
+                                        border = BorderStroke(1.dp, Color(0xFF3C3C46))
+                                    ) {
+                                        Text(
+                                            text = if (manageMode) "Selesai" else "Kelola",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = if (manageMode) BunnyBlack else BunnyWhite,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = { showAddSessionDialog = true },
+                                        shape = CircleShape,
+                                        color = Color(0xFF101014),
+                                        border = BorderStroke(1.dp, Color(0xFF3C3C46)),
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Outlined.Refresh, contentDescription = "Simpan sesi baru", tint = BunnyWhite, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.heightIn(max = 270.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp)
+                            ) {
+                                if (site.sessions.isEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "Belum ada sesi tersimpan. Buka situs lalu ketuk ↻ untuk menyimpan sesi login saat ini.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = BunnyTextSecondary,
+                                            modifier = Modifier.padding(vertical = 12.dp)
+                                        )
+                                    }
+                                } else {
+                                    items(site.sessions, key = { it.id }) { session ->
+                                        val isActive = site.activeSessionId == session.id
+                                        Surface(
+                                            onClick = { if (!manageMode) onSelectSession(session.id) },
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = Color(0xFF0C0C10),
+                                            border = BorderStroke(
+                                                width = if (isActive) 1.3.dp else 1.dp,
+                                                color = if (isActive) BunnyWhite.copy(alpha = 0.8f) else Color(0xFF2D2D36)
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("cookie_session_${session.id}")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF26262C)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = session.displayName.take(1).uppercase(),
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = BunnyWhite
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = session.displayName,
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = BunnyWhite,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = session.accountEmail,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = BunnyTextSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (manageMode) {
+                                                    IconButton(onClick = { onDeleteSession(session.id) }) {
+                                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Hapus", tint = BunnyTextSecondary)
+                                                    }
+                                                } else if (isActive) {
+                                                    Icon(Icons.Outlined.Check, contentDescription = "Aktif", tint = BunnyGreenReady, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Pointer arrow triangle pointing to the active site icon on the right rail
+                    Canvas(modifier = Modifier.size(width = 10.dp, height = 18.dp)) {
+                        val tri = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(size.width, size.height / 2f)
+                            lineTo(0f, size.height)
+                            close()
+                        }
+                        drawPath(tri, color = Color(0xFF33333C))
+                    }
+                }
+            }
+
+            // Right Vertical Site Strip matching Gambar 5 (white dot + count badge + label)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                rightColumnSites.forEach { s ->
+                    val selected = s.id == site.id
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.clickable { onSelectSite(s) }
+                    ) {
+                        Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF0A0A0D))
+                                    .border(
+                                        width = if (selected) 2.dp else 1.3.dp,
+                                        color = if (selected) BunnyWhite else Color(0xFF42424C),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                SiteVectorGlyph(site = s, modifier = Modifier.size(22.dp))
+                            }
+                            if (s.isLoggedIn) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(2.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(BunnyWhite)
+                                )
+                            }
+                            if (s.sessionCount > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF282830),
+                                    border = BorderStroke(1.dp, BunnyBlack),
+                                    modifier = Modifier.align(Alignment.BottomEnd)
+                                ) {
+                                    Text(
+                                        text = s.sessionCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = BunnyWhite,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = s.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) BunnyWhite else BunnyTextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddSessionDialog) {
+        var name by remember { mutableStateOf("") }
+        var email by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddSessionDialog = false },
+            containerColor = BunnySurface,
+            title = { Text("Simpan Sesi ${site.name}", color = BunnyWhite) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Label sesi (mis. Akun Kerja)") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("Email / Username") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSaveNewSession(name, email)
+                    showAddSessionDialog = false
+                }) {
+                    Text("Simpan", color = BunnyWhite)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddSessionDialog = false }) {
+                    Text("Batal", color = BunnyTextSecondary)
+                }
+            }
+        )
+    }
+}
