@@ -17,6 +17,7 @@ import com.example.data.BunnyPreferences
 import com.example.data.BunnyServiceGraph
 import com.example.data.OnlineMusicRepository
 import com.example.data.VoiceDispatchEvent
+import com.example.data.VoiceWakeMode
 import com.example.data.WatchPlugin
 import com.example.model.AiRecommendedTrack
 import com.example.model.AppTab
@@ -281,7 +282,12 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             var lastWakeEnabled: Boolean? = null
+            var lastVoiceMode: VoiceWakeMode? = null
             prefsRepo.preferencesFlow.collect { prefs ->
+                if (lastVoiceMode != prefs.voiceWakeMode) {
+                    lastVoiceMode = prefs.voiceWakeMode
+                    graph.voiceAssistant.setVoiceWakeMode(prefs.voiceWakeMode)
+                }
                 if (lastWakeEnabled != prefs.wakeWordEnabled) {
                     lastWakeEnabled = prefs.wakeWordEnabled
                     graph.voiceAssistant.setWakeWordEnabled(prefs.wakeWordEnabled)
@@ -293,6 +299,21 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 if (event != null) {
                     graph.pendingVoiceCommand.value = null
                     handleIncomingVoiceCommand(event)
+                }
+            }
+        }
+        viewModelScope.launch {
+            graph.closeBrowserTabsSignal.collect { seq ->
+                if (seq > 0) {
+                    closeAllBrowserTabs()
+                }
+            }
+        }
+        viewModelScope.launch {
+            graph.asyncToastFeedback.collect { msg ->
+                if (!msg.isNullOrBlank()) {
+                    graph.asyncToastFeedback.value = null
+                    showToast(msg)
                 }
             }
         }
@@ -457,6 +478,19 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             val next = remaining.getOrElse((idx - 1).coerceAtLeast(0)) { remaining.first() }
             syncActiveTabState(next)
         }
+    }
+
+    fun closeAllBrowserTabs() {
+        val currentFirst = _browserTabs.value.firstOrNull()
+        val reset = BrowserTab(
+            id = currentFirst?.id ?: "tab_initial",
+            title = "Google",
+            url = "https://www.google.com/"
+        )
+        _browserTabs.value = listOf(reset)
+        lastBrowserCommand = ""
+        syncActiveTabState(reset)
+        _browserNavigationSeq.value = _browserNavigationSeq.value + 1
     }
 
     fun onBubbleTapped() {
@@ -930,8 +964,16 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
         if (heuristicPlan != null) {
-            val execResult = DeviceAppLauncher.executeDeviceCommand(getApplication(), heuristicPlan)
-            if (execResult.launched) {
+            val execResult = DeviceAppLauncher.executeDeviceCommand(
+                context = getApplication(),
+                plan = heuristicPlan,
+                onCloseSyrionBrowserTabs = { closeAllBrowserTabs() },
+                onAsyncFeedback = { msg -> showToast(msg) }
+            )
+            if (heuristicPlan.awaitDictationPrompt && execResult.launched) {
+                graph.voiceAssistant.enterDictationAwaitMode()
+            }
+            if (execResult.launched || execResult.message.isNotBlank()) {
                 val userMsg = ChatMessage(
                     id = UUID.randomUUID().toString(),
                     isUser = true,
@@ -1018,7 +1060,12 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 val deviceActions = VoiceCommandParser.extractDeviceActionsFromAi(rawReply)
                 val actionNotes = mutableListOf<String>()
                 deviceActions.forEach { action ->
-                    val res = DeviceAppLauncher.executeDeviceCommand(getApplication(), action)
+                    val res = DeviceAppLauncher.executeDeviceCommand(
+                        context = getApplication(),
+                        plan = action,
+                        onCloseSyrionBrowserTabs = { closeAllBrowserTabs() },
+                        onAsyncFeedback = { msg -> showToast(msg) }
+                    )
                     if (res.needsAccessibilitySetup) {
                         actionNotes.add(res.message)
                     }
@@ -1568,13 +1615,29 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 if (graph.voiceAssistant.hasRecordPermission()) {
                     BunnyAssistantOverlayService.start(getApplication())
-                    showToast("Asisten suara \"Hello Syrion\" aktif")
+                    showToast("Asisten suara Syrion aktif (${preferences.value.voiceWakeMode.title})")
                 } else {
                     showToast("Berikan izin mikrofon agar \"Hello Syrion\" dapat mendengar")
                 }
             } else if (!preferences.value.systemOverlayEnabled) {
                 BunnyAssistantOverlayService.stop(getApplication())
             }
+        }
+    }
+
+    fun setVoiceWakeMode(mode: VoiceWakeMode) {
+        viewModelScope.launch {
+            prefsRepo.setVoiceWakeMode(mode)
+            graph.voiceAssistant.setVoiceWakeMode(mode)
+            showToast("Mode panggilan: ${mode.title}")
+        }
+    }
+
+    fun triggerQuickVoiceCommand() {
+        if (graph.voiceAssistant.hasRecordPermission()) {
+            graph.voiceAssistant.triggerOneShotCommand()
+        } else {
+            showToast("Berikan izin mikrofon untuk berbicara dengan Syrion")
         }
     }
 

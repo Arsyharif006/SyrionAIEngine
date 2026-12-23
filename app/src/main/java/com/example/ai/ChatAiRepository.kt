@@ -82,10 +82,11 @@ class ChatAiRepository {
                 "(sertakan 3 sampai 6 lagu kecuali pengguna meminta jumlah spesifik). " +
                 "Dengan tag [[SONG: ... | ...]], aplikasi Syrion otomatis menampilkan tombol Putar & Tambah ke Music Library langsung di bawah jawabanmu. " +
                 "PENTING UNTUK KONTROL APLIKASI HP: Jika pengguna meminta membuka aplikasi yang terpasang di HP (seperti YouTube, Instagram, WhatsApp, TikTok, Telegram, dll), " +
-                "mencari channel/video di dalamnya, membuka tab tertentu (misalnya tab Reels), atau membuka chat/grup tertentu (misalnya chat dari Ibu atau grup FBI), " +
+                "mencari channel/video di dalamnya, membuka tab tertentu (misalnya tab Reels), membuka chat/grup tertentu (misalnya chat dari Ibu atau grup FBI), " +
+                "menutup aplikasi/semua tab, mengetik di chat WhatsApp, atau menggeser/scroll Reels maupun YouTube Shorts, " +
                 "tulis konfirmasi singkat lalu sertakan di baris baru dengan format persis: " +
-                "[[ACTION: {\"app\":\"nama_app\",\"search\":\"kata_cari\",\"tab\":\"nama_tab\",\"chat\":\"nama_chat_atau_grup\"}]] " +
-                "(isi field yang relevan saja dan kosongkan \"\" sisanya). " +
+                "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"kata_cari\",\"tab\":\"nama_tab\",\"chat\":\"nama_chat_atau_grup\",\"typeText\":\"\",\"direction\":\"down\"}]] " +
+                "(nilai \"action\" bisa \"launch\", \"close_all_tabs\", \"close_app\", \"type_in_chat\", \"open_reels\", atau \"scroll\"; isi field yang relevan saja dan kosongkan \"\" sisanya). " +
                 "Jika pengguna menyertakan konteks halaman web dari Browser Syrion, gunakan isi halaman tersebut secara langsung untuk menjawab atau meringkas dengan akurat."
         )
     }
@@ -177,10 +178,17 @@ class ChatAiRepository {
 
         val appActionMentioned = userPrompt.contains("buka", true) ||
             userPrompt.contains("open", true) ||
+            userPrompt.contains("tutup", true) ||
+            userPrompt.contains("close", true) ||
+            userPrompt.contains("tab", true) ||
+            userPrompt.contains("ketik", true) ||
+            userPrompt.contains("tulis", true) ||
+            userPrompt.contains("scroll", true) ||
             userPrompt.contains("aplikasi", true) ||
             userPrompt.contains("whatsapp", true) ||
             userPrompt.contains("wa", true) ||
             userPrompt.contains("youtube", true) ||
+            userPrompt.contains("shorts", true) ||
             userPrompt.contains("instagram", true) ||
             userPrompt.contains("tiktok", true) ||
             userPrompt.contains("reels", true) ||

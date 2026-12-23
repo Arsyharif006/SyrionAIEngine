@@ -54,6 +54,8 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     val pendingCookieSite = MutableStateFlow<SiteShortcut?>(null)
     val pendingDownloadInspectUrl = MutableStateFlow<String?>(null)
     val pendingVoiceCommand = MutableStateFlow<VoiceDispatchEvent?>(null)
+    val closeBrowserTabsSignal = MutableStateFlow(0)
+    val asyncToastFeedback = MutableStateFlow<String?>(null)
 
     private var voiceMusicJob: Job? = null
     private val failedUrlsByTrackId = java.util.Collections.synchronizedMap(mutableMapOf<String, MutableSet<String>>())
@@ -62,7 +64,15 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
         voiceAssistant.onCommandRecognized = { command ->
             val devicePlan = VoiceCommandParser.parseHeuristicDeviceCommand(command)
             if (devicePlan != null) {
-                val result = DeviceAppLauncher.executeDeviceCommand(appContext, devicePlan)
+                val result = DeviceAppLauncher.executeDeviceCommand(
+                    context = appContext,
+                    plan = devicePlan,
+                    onCloseSyrionBrowserTabs = { closeBrowserTabsSignal.value += 1 },
+                    onAsyncFeedback = { msg -> asyncToastFeedback.value = msg }
+                )
+                if (devicePlan.awaitDictationPrompt && result.launched) {
+                    voiceAssistant.enterDictationAwaitMode()
+                }
                 pendingVoiceCommand.value = VoiceDispatchEvent(
                     command = command,
                     handledDirectly = result.launched,

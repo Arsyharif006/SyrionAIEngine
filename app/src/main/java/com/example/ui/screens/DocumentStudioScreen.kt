@@ -172,41 +172,20 @@ fun DocumentStudioScreen(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Dokumen & Remove BG",
+                    text = if (selectedTabIndex == 0) "Buat Dokumen" else "Remove BG",
                     style = MaterialTheme.typography.headlineMedium,
                     color = BunnyWhite
                 )
                 Text(
-                    text = "Gabung foto ke PDF/DOC, atur rotasi & hapus background",
+                    text = if (selectedTabIndex == 0) {
+                        "Gabung foto ke PDF/DOC & atur rotasi"
+                    } else {
+                        "Hapus latar belakang foto otomatis"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = BunnyTextSecondary
                 )
             }
-        }
-
-        // Top Segmented Switch: PDF / DOC vs Remove BG
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            StudioModePill(
-                label = "Buat PDF / DOC",
-                icon = Icons.Outlined.PictureAsPdf,
-                selected = selectedTabIndex == 0,
-                testTag = "doc_tab_maker",
-                modifier = Modifier.weight(1f),
-                onClick = { onSelectSubTab(0) }
-            )
-            StudioModePill(
-                label = "Remove BG",
-                icon = Icons.Outlined.AutoFixHigh,
-                selected = selectedTabIndex == 1,
-                testTag = "doc_tab_removebg",
-                modifier = Modifier.weight(1f),
-                onClick = { onSelectSubTab(1) }
-            )
         }
 
         if (selectedTabIndex == 0) {
@@ -1016,36 +995,6 @@ fun DocumentStudioScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun StudioModePill(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    selected: Boolean,
-    testTag: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) SyrionMidnightAccent else BunnySurface,
-        border = BorderStroke(1.dp, if (selected) SyrionElectricBlue else BunnyBorder),
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = BunnyWhite, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(label, style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
         }
     }
 }

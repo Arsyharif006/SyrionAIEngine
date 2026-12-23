@@ -730,7 +730,12 @@ fun BrowserScreen(
                                     view: WebView?,
                                     detail: RenderProcessGoneDetail?
                                 ): Boolean {
-                                    Log.w("BunnyBrowser", "WebView renderer gone didCrash=${detail?.didCrash()}")
+                                    val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        detail?.didCrash()
+                                    } else {
+                                        null
+                                    }
+                                    Log.w("BunnyBrowser", "WebView renderer gone didCrash=$crashed")
                                     view?.post {
                                         runCatching {
                                             (view.parent as? ViewGroup)?.removeView(view)

@@ -141,6 +141,7 @@ class BunnyAssistantOverlayService : Service() {
         startForegroundSafe()
         when (intent?.action) {
             ACTION_TOGGLE_PLAY -> graph.audioPlayer.togglePlayPause()
+            ACTION_TRIGGER_VOICE -> graph.voiceAssistant.triggerOneShotCommand()
             ACTION_STOP_SERVICE -> {
                 scope.launch {
                     graph.prefsRepo.setSystemOverlayEnabled(false)
@@ -158,19 +159,34 @@ class BunnyAssistantOverlayService : Service() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+        val canIncludeMicFgs = hasMic && (
+            graph.isAppForeground.value ||
+                graph.voiceAssistant.state.value.wakeWordEnabled
+            )
         val serviceTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             var mask = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            if (hasMic) {
+            if (canIncludeMicFgs) {
                 mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
             mask
         } else {
             0
         }
-        runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), serviceTypes)
-        }.onFailure {
-            startForeground(NOTIFICATION_ID, buildNotification())
+        val notification = buildNotification()
+        val primaryOk = runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceTypes)
+            true
+        }.getOrDefault(false)
+
+        if (!primaryOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            }
         }
     }
 
@@ -202,16 +218,23 @@ class BunnyAssistantOverlayService : Service() {
             Intent(this, BunnyAssistantOverlayService::class.java).setAction(ACTION_TOGGLE_PLAY),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val triggerVoiceIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, BunnyAssistantOverlayService::class.java).setAction(ACTION_TRIGGER_VOICE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val stopIntent = PendingIntent.getService(
             this,
             2,
             Intent(this, BunnyAssistantOverlayService::class.java).setAction(ACTION_STOP_SERVICE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val wakeText = if (graph.voiceAssistant.state.value.wakeWordEnabled) {
-            "Ucapkan \"Hello Syrion\" kapan saja atau ketuk bubble"
-        } else {
-            "Musik: 1x jeda/putar, 2x lirik, 3x menu, tahan menu musik"
+        val voiceState = graph.voiceAssistant.state.value
+        val wakeText = when {
+            voiceState.isMediaStandby -> "Mode Video Aman · Ketuk 'Bicara' atau Bubble untuk panggil"
+            voiceState.wakeWordEnabled -> "Ucapkan \"Hello Syrion\" atau ketuk 'Bicara'"
+            else -> "Musik: 1x jeda/putar, 2x lirik, 3x menu, tahan menu musik"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Syrion Assistant Aktif")
@@ -219,6 +242,7 @@ class BunnyAssistantOverlayService : Service() {
             .setSmallIcon(R.drawable.ic_syrion_notif)
             .setContentIntent(openIntent)
             .setOngoing(true)
+            .addAction(0, "Bicara", triggerVoiceIntent)
             .addAction(0, "Putar/Jeda", togglePlayIntent)
             .addAction(0, "Matikan", stopIntent)
             .build()
@@ -518,6 +542,7 @@ class BunnyAssistantOverlayService : Service() {
     private fun observeSharedState() {
         scope.launch {
             var lastWakePref: Boolean? = null
+            var lastWakeMode: com.example.data.VoiceWakeMode? = null
             combine(
                 graph.audioPlayer.state,
                 graph.prefsRepo.preferencesFlow,
@@ -531,6 +556,11 @@ class BunnyAssistantOverlayService : Service() {
                 val isForeground = tuple[2] as Boolean
                 val voiceState = tuple[3] as VoiceAssistantUiState
                 latestVoiceState = voiceState
+
+                if (lastWakeMode != prefs.voiceWakeMode) {
+                    lastWakeMode = prefs.voiceWakeMode
+                    graph.voiceAssistant.setVoiceWakeMode(prefs.voiceWakeMode)
+                }
 
                 if (lastWakePref != prefs.wakeWordEnabled) {
                     lastWakePref = prefs.wakeWordEnabled
@@ -764,6 +794,33 @@ class BunnyAssistantOverlayService : Service() {
         }
         container.addView(centerHub)
 
+        // Quick Voice Mic pill (works reliably even during YouTube/Music playback)
+        val quickMicPill = TextView(this).apply {
+            text = "Bicara ke Syrion"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            minimumHeight = dp(48)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF0B1C3D"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#3B82F6"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+            setOnClickListener {
+                dismissQuickMenu(immediate = true)
+                graph.voiceAssistant.triggerOneShotCommand()
+            }
+        }
+        container.addView(quickMicPill)
+
         // Bottom bubble apps
         bottomSites.forEach { site ->
             container.addSiteRow(makeMonochromeRailRow(site, container))
@@ -912,15 +969,22 @@ class BunnyAssistantOverlayService : Service() {
         private const val CHANNEL_ID = "bunnytl_assistant_overlay"
         private const val NOTIFICATION_ID = 7071
         const val ACTION_TOGGLE_PLAY = "com.example.overlay.ACTION_TOGGLE_PLAY"
+        const val ACTION_TRIGGER_VOICE = "com.example.overlay.ACTION_TRIGGER_VOICE"
         const val ACTION_STOP_SERVICE = "com.example.overlay.ACTION_STOP_SERVICE"
 
         fun start(context: Context) {
             val intent = Intent(context, BunnyAssistantOverlayService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure {
+                runCatching { context.startService(intent) }
+            }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, BunnyAssistantOverlayService::class.java))
+            runCatching {
+                context.stopService(Intent(context, BunnyAssistantOverlayService::class.java))
+            }
         }
     }
 }
@@ -958,6 +1022,11 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val reusableArrowPath = Path()
+    private val reusableDstRect = RectF()
+    private var lastCircleSourceRef: Bitmap? = null
+    private var lastCircleDiameter: Int = 0
+    private var cachedCircleBitmap: Bitmap? = null
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -996,19 +1065,18 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             val tipRad = (if (isBubbleOnLeft) -82f else -98f) * (PI / 180.0)
             val tipX = cx + (orbitR * cos(tipRad)).toFloat() + (if (isBubbleOnLeft) 2f else -2f) * density * s
             val tipY = cy + (orbitR * sin(tipRad)).toFloat() + 2f * density * s + riseShiftY * 1.25f
-            val arrow = Path().apply {
-                if (isBubbleOnLeft) {
-                    moveTo(tipX + 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
-                    lineTo(tipX - 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
-                    lineTo(tipX - 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
-                } else {
-                    moveTo(tipX - 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
-                    lineTo(tipX + 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
-                    lineTo(tipX + 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
-                }
-                close()
+            reusableArrowPath.reset()
+            if (isBubbleOnLeft) {
+                reusableArrowPath.moveTo(tipX + 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
+                reusableArrowPath.lineTo(tipX - 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
+                reusableArrowPath.lineTo(tipX - 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
+            } else {
+                reusableArrowPath.moveTo(tipX - 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
+                reusableArrowPath.lineTo(tipX + 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
+                reusableArrowPath.lineTo(tipX + 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
             }
-            canvas.drawPath(arrow, dotPaint)
+            reusableArrowPath.close()
+            canvas.drawPath(reusableArrowPath, dotPaint)
 
             // Twinkling sparkle specks
             val spark1Alpha = 0.40f + 0.55f * abs(sin(arrowPhase * 2f * PI).toFloat())
@@ -1068,17 +1136,21 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             val drawH = bunnyFallbackBitmap.height * scale
             val logoCx = width / 2f
             val logoCy = height / 2f
-            val dst = RectF(
+            reusableDstRect.set(
                 logoCx - drawW / 2f,
                 logoCy - drawH / 2f,
                 logoCx + drawW / 2f,
                 logoCy + drawH / 2f
             )
-            canvas.drawBitmap(bunnyFallbackBitmap, null, dst, bitmapPaint)
+            canvas.drawBitmap(bunnyFallbackBitmap, null, reusableDstRect, bitmapPaint)
         }
     }
 
     private fun getCroppedCircle(src: Bitmap, diameter: Int): Bitmap {
+        val cached = cachedCircleBitmap
+        if (cached != null && lastCircleSourceRef === src && lastCircleDiameter == diameter && !cached.isRecycled) {
+            return cached
+        }
         val output = Bitmap.createBitmap(diameter, diameter, Bitmap.Config.ARGB_8888)
         val c = Canvas(output)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1091,6 +1163,9 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             postTranslate((diameter - src.width * scale) / 2f, (diameter - src.height * scale) / 2f)
         }
         c.drawBitmap(src, matrix, p)
+        lastCircleSourceRef = src
+        lastCircleDiameter = diameter
+        cachedCircleBitmap = output
         return output
     }
 }
@@ -1231,6 +1306,8 @@ private class MonochromeSiteGlyphView(
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
+    private val glyphRect = RectF()
+    private val glyphPath = Path()
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -1250,15 +1327,14 @@ private class MonochromeSiteGlyphView(
         val id = site.id.lowercase()
         when {
             id.contains("youtube") -> {
-                val rect = RectF(cx - g * 0.92f, cy - g * 0.65f, cx + g * 0.92f, cy + g * 0.65f)
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, strokePaint)
-                val tri = Path().apply {
-                    moveTo(cx - g * 0.24f, cy - g * 0.30f)
-                    lineTo(cx + g * 0.38f, cy)
-                    lineTo(cx - g * 0.24f, cy + g * 0.30f)
-                    close()
-                }
-                canvas.drawPath(tri, fillPaint)
+                glyphRect.set(cx - g * 0.92f, cy - g * 0.65f, cx + g * 0.92f, cy + g * 0.65f)
+                canvas.drawRoundRect(glyphRect, 4f * density, 4f * density, strokePaint)
+                glyphPath.reset()
+                glyphPath.moveTo(cx - g * 0.24f, cy - g * 0.30f)
+                glyphPath.lineTo(cx + g * 0.38f, cy)
+                glyphPath.lineTo(cx - g * 0.24f, cy + g * 0.30f)
+                glyphPath.close()
+                canvas.drawPath(glyphPath, fillPaint)
             }
             id.contains("facebook") -> {
                 fillPaint.textSize = 20f * density
@@ -1275,25 +1351,24 @@ private class MonochromeSiteGlyphView(
                 }
             }
             id.contains("instagram") -> {
-                val rect = RectF(cx - g * 0.78f, cy - g * 0.78f, cx + g * 0.78f, cy + g * 0.78f)
-                canvas.drawRoundRect(rect, 5f * density, 5f * density, strokePaint)
+                glyphRect.set(cx - g * 0.78f, cy - g * 0.78f, cx + g * 0.78f, cy + g * 0.78f)
+                canvas.drawRoundRect(glyphRect, 5f * density, 5f * density, strokePaint)
                 canvas.drawCircle(cx, cy, g * 0.36f, strokePaint)
                 canvas.drawCircle(cx + g * 0.44f, cy - g * 0.44f, 1.4f * density, fillPaint)
             }
             id.contains("pinterest") -> {
                 canvas.drawCircle(cx, cy, g * 0.80f, strokePaint)
-                val p = Path().apply {
-                    moveTo(cx - g * 0.16f, cy + g * 0.54f)
-                    lineTo(cx - g * 0.06f, cy - g * 0.32f)
-                    lineTo(cx + g * 0.22f, cy - g * 0.32f)
-                    cubicTo(
-                        cx + g * 0.50f, cy - g * 0.32f,
-                        cx + g * 0.50f, cy + g * 0.14f,
-                        cx + g * 0.16f, cy + g * 0.14f
-                    )
-                    lineTo(cx - g * 0.08f, cy + g * 0.14f)
-                }
-                canvas.drawPath(p, strokePaint)
+                glyphPath.reset()
+                glyphPath.moveTo(cx - g * 0.16f, cy + g * 0.54f)
+                glyphPath.lineTo(cx - g * 0.06f, cy - g * 0.32f)
+                glyphPath.lineTo(cx + g * 0.22f, cy - g * 0.32f)
+                glyphPath.cubicTo(
+                    cx + g * 0.50f, cy - g * 0.32f,
+                    cx + g * 0.50f, cy + g * 0.14f,
+                    cx + g * 0.16f, cy + g * 0.14f
+                )
+                glyphPath.lineTo(cx - g * 0.08f, cy + g * 0.14f)
+                canvas.drawPath(glyphPath, strokePaint)
             }
             id.contains("tiktok") -> {
                 fillPaint.textSize = 18f * density

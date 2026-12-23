@@ -103,20 +103,13 @@ class MainActivity : ComponentActivity() {
         val needOverlay = prefs.overlayEnabled && prefs.systemOverlayEnabled && Settings.canDrawOverlays(this)
         val needWake = prefs.wakeWordEnabled && graph.voiceAssistant.hasRecordPermission()
         if (needOverlay || needWake) {
-            BunnyAssistantOverlayService.start(this)
+            runCatching { BunnyAssistantOverlayService.start(this) }
         }
     }
 
     override fun onStop() {
         super.onStop()
-        val graph = BunnyServiceGraph.get(this)
-        graph.isAppForeground.value = false
-        val prefs = viewModel.preferences.value
-        val needOverlay = prefs.overlayEnabled && prefs.systemOverlayEnabled && Settings.canDrawOverlays(this)
-        val needWake = prefs.wakeWordEnabled && graph.voiceAssistant.hasRecordPermission()
-        if (needOverlay || needWake) {
-            runCatching { BunnyAssistantOverlayService.start(this) }
-        }
+        BunnyServiceGraph.get(this).isAppForeground.value = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -257,6 +250,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 playback = playback,
                 libraryCount = libraryTracks.size,
                 wakeWordEnabled = prefs.wakeWordEnabled,
+                voiceWakeMode = prefs.voiceWakeMode,
                 voiceState = voiceAssistantState,
                 isAccessibilityEnabled = isAccessibilityEnabled,
                 onBack = { viewModel.navigateBack() },
@@ -449,6 +443,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onChangeLyricScale = { viewModel.setLyricScale(it) },
                 onChangeBubbleScale = { viewModel.setBubbleScale(it) },
                 onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
+                onSelectVoiceWakeMode = { viewModel.setVoiceWakeMode(it) },
                 onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
                 onToggleDesktopUa = { viewModel.toggleDesktopUa() },

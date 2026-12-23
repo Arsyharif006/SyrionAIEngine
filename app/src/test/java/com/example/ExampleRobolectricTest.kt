@@ -418,6 +418,87 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `extended voice commands, voice wake modes, and safe assistant lifecycle work accurately`() = runBlocking {
+    // 1. Hello Siri & Sirian wake prefix tests
+    val wakeSiri = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello siri, close semua tab")
+    assertTrue(wakeSiri.triggered)
+    assertEquals("close semua tab", wakeSiri.trailingCommand)
+
+    val wakeSirian = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("Hello Sirian, ketikkan Halo Bro, apa kabar?")
+    assertTrue(wakeSirian.triggered)
+    assertEquals("ketikkan Halo Bro, apa kabar?", wakeSirian.trailingCommand)
+
+    // Bare "siri" alone without wake prefix should NOT trigger accidentally
+    assertTrue(!com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("siri lagi apa").triggered)
+
+    // 2. Close all tabs (ID & EN)
+    val closeTabsId = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("close semua tab")
+    assertEquals(com.example.assistant.DeviceActionType.CLOSE_ALL_TABS, closeTabsId?.actionType)
+    val closeTabsEn = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("close all tabs")
+    assertEquals(com.example.assistant.DeviceActionType.CLOSE_ALL_TABS, closeTabsEn?.actionType)
+
+    // 3. Close app (active & named)
+    val closeActive = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("tutup aplikasi")
+    assertEquals(com.example.assistant.DeviceActionType.CLOSE_APP, closeActive?.actionType)
+    assertEquals("", closeActive?.appQuery)
+
+    val closeEn = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("close app")
+    assertEquals(com.example.assistant.DeviceActionType.CLOSE_APP, closeEn?.actionType)
+
+    val closeWa = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("tutup whatsapp")
+    assertEquals(com.example.assistant.DeviceActionType.CLOSE_APP, closeWa?.actionType)
+    assertEquals("whatsapp", closeWa?.appQuery)
+
+    // 4. WhatsApp chat dictation
+    val dictDirect = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("ketikkan Halo Bro, apa kabar?")
+    assertEquals(com.example.assistant.DeviceActionType.TYPE_IN_CHAT, dictDirect?.actionType)
+    assertEquals("Halo Bro, apa kabar?", dictDirect?.typeText)
+    assertTrue(dictDirect?.awaitDictationPrompt == false)
+
+    val dictPrompt = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("ketikkan ini")
+    assertEquals(com.example.assistant.DeviceActionType.TYPE_IN_CHAT, dictPrompt?.actionType)
+    assertTrue(dictPrompt?.awaitDictationPrompt == true)
+
+    val dictChained = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("buka WhatsApp chat Ibu lalu ketikkan Halo Bu")
+    assertEquals(com.example.assistant.DeviceActionType.LAUNCH_OR_NAVIGATE, dictChained?.actionType)
+    assertEquals("WhatsApp", dictChained?.appQuery)
+    assertEquals("Ibu", dictChained?.chatTarget)
+    assertEquals("Halo Bu", dictChained?.typeText)
+
+    // 5. Standalone Reels / Shorts switch & scroll (excluding YouTube Home/Beranda)
+    val openReels = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("buka reels")
+    assertEquals(com.example.assistant.DeviceActionType.OPEN_REELS, openReels?.actionType)
+    assertEquals("reels", openReels?.tabTarget)
+
+    val scrollReels = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("scroll reels")
+    assertEquals(com.example.assistant.DeviceActionType.SCROLL_SHORT_VIDEO, scrollReels?.actionType)
+    assertEquals(1, scrollReels?.scrollDirection)
+    assertEquals("reels", scrollReels?.tabTarget)
+
+    val scrollUp = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("scroll ke atas")
+    assertEquals(com.example.assistant.DeviceActionType.SCROLL_SHORT_VIDEO, scrollUp?.actionType)
+    assertEquals(-1, scrollUp?.scrollDirection)
+
+    val scrollYtHome = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("scroll beranda youtube")
+    assertEquals("youtube_home", scrollYtHome?.tabTarget)
+
+    // 6. VoiceWakeMode persistence & SyrionVoiceAssistant safe state transitions
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefsRepo = AppPreferencesRepository(context)
+    assertEquals(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE, prefsRepo.preferencesFlow.first().voiceWakeMode)
+    prefsRepo.setVoiceWakeMode(com.example.data.VoiceWakeMode.PUSH_TO_TALK)
+    assertEquals(com.example.data.VoiceWakeMode.PUSH_TO_TALK, prefsRepo.preferencesFlow.first().voiceWakeMode)
+    prefsRepo.setVoiceWakeMode(com.example.data.VoiceWakeMode.ALWAYS_HANDS_FREE)
+    assertEquals(com.example.data.VoiceWakeMode.ALWAYS_HANDS_FREE, prefsRepo.preferencesFlow.first().voiceWakeMode)
+
+    val assistant = com.example.assistant.SyrionVoiceAssistant(context)
+    assistant.setVoiceWakeMode(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE)
+    assistant.pauseForExternalMic()
+    assistant.resumeAfterExternalMic()
+    assistant.release()
+  }
+
+  @Test
   fun `soundcloud catalog parser expands playable tracks and filters snippets`() {
     val scCatalogJson = """
       {"collection":[

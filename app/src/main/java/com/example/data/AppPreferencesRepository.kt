@@ -11,6 +11,34 @@ import kotlinx.coroutines.flow.map
 
 private val Context.bunnyDataStore by preferencesDataStore(name = "bunny_prefs")
 
+enum class VoiceWakeMode(
+    val storageKey: String,
+    val title: String,
+    val subtitle: String
+) {
+    SMART_MEDIA_SAFE(
+        storageKey = "smart_media_safe",
+        title = "Mode Pintar (Anti-Pause Video)",
+        subtitle = "Auto-detect \"Hello Syrion\" saat hening. Saat nonton YouTube/musik, mic standby otomatis agar video tidak berhenti — tetap bisa dipanggil lewat tombol Bubble/Notifikasi."
+    ),
+    PUSH_TO_TALK(
+        storageKey = "push_to_talk",
+        title = "Mode Tombol Mengambang (Tanpa Mic Terus)",
+        subtitle = "Mikrofon tidak menyala terus-menerus. Mendengar hanya saat kamu mengetuk tombol Mic di Bubble Mengambang, Notifikasi, atau Chat AI."
+    ),
+    ALWAYS_HANDS_FREE(
+        storageKey = "always_hands_free",
+        title = "Mode Hands-Free Penuh (VAD Terkalibrasi)",
+        subtitle = "Tetap siaga mendengarkan \"Hello Syrion\" termasuk saat memutar media dengan deteksi suara terkalibrasi tanpa crash."
+    );
+
+    companion object {
+        fun fromKey(raw: String?): VoiceWakeMode {
+            return entries.firstOrNull { it.storageKey == raw } ?: SMART_MEDIA_SAFE
+        }
+    }
+}
+
 data class BunnyPreferences(
     val overlayEnabled: Boolean = true,
     val systemOverlayEnabled: Boolean = false,
@@ -18,6 +46,7 @@ data class BunnyPreferences(
     val lyricScale: Float = DEFAULT_LYRIC_SCALE,
     val bubbleScale: Float = DEFAULT_BUBBLE_SCALE,
     val wakeWordEnabled: Boolean = false,
+    val voiceWakeMode: VoiceWakeMode = VoiceWakeMode.SMART_MEDIA_SAFE,
     val aiEngineEnabled: Boolean = true,
     val selectedAiModelId: String = "gemini-4-hydrogen",
     val autoDownloadOnline: Boolean = false,
@@ -43,6 +72,7 @@ class AppPreferencesRepository(private val context: Context) {
         val LYRIC_SCALE = floatPreferencesKey("lyric_scale")
         val BUBBLE_SCALE = floatPreferencesKey("bubble_scale")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
+        val VOICE_WAKE_MODE = stringPreferencesKey("voice_wake_mode")
         val AI_ENGINE_ENABLED = booleanPreferencesKey("ai_engine_enabled")
         val SELECTED_AI_MODEL = stringPreferencesKey("selected_ai_model")
         val AUTO_DOWNLOAD_ONLINE = booleanPreferencesKey("auto_download_online")
@@ -60,6 +90,7 @@ class AppPreferencesRepository(private val context: Context) {
             bubbleScale = (prefs[Keys.BUBBLE_SCALE] ?: BunnyPreferences.DEFAULT_BUBBLE_SCALE)
                 .coerceIn(BunnyPreferences.MIN_BUBBLE_SCALE, BunnyPreferences.MAX_BUBBLE_SCALE),
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
+            voiceWakeMode = VoiceWakeMode.fromKey(prefs[Keys.VOICE_WAKE_MODE]),
             aiEngineEnabled = prefs[Keys.AI_ENGINE_ENABLED] ?: true,
             selectedAiModelId = prefs[Keys.SELECTED_AI_MODEL] ?: "gemini-4-hydrogen",
             autoDownloadOnline = prefs[Keys.AUTO_DOWNLOAD_ONLINE] ?: false,
@@ -92,6 +123,10 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setWakeWordEnabled(enabled: Boolean) {
         context.bunnyDataStore.edit { it[Keys.WAKE_WORD_ENABLED] = enabled }
+    }
+
+    suspend fun setVoiceWakeMode(mode: VoiceWakeMode) {
+        context.bunnyDataStore.edit { it[Keys.VOICE_WAKE_MODE] = mode.storageKey }
     }
 
     suspend fun setAiEngineEnabled(enabled: Boolean) {

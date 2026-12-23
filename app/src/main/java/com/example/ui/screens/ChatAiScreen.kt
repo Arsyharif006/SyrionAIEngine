@@ -99,6 +99,7 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.assistant.VoiceAssistantUiState
 import com.example.audio.AudioPlaybackState
+import com.example.data.VoiceWakeMode
 import com.example.model.AiRecommendedTrack
 import com.example.model.BrowserPageContext
 import com.example.model.ChatMessage
@@ -126,6 +127,7 @@ fun ChatAiScreen(
     playback: AudioPlaybackState,
     libraryCount: Int,
     wakeWordEnabled: Boolean,
+    voiceWakeMode: VoiceWakeMode = VoiceWakeMode.SMART_MEDIA_SAFE,
     voiceState: VoiceAssistantUiState,
     isAccessibilityEnabled: Boolean,
     onBack: () -> Unit,
@@ -155,6 +157,7 @@ fun ChatAiScreen(
     var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var sttSessionId by remember { mutableIntStateOf(0) }
     var sttStartJob by remember { mutableStateOf<Job?>(null) }
+    var didPauseWakeForStt by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     fun releaseRecognizerOnly() {
@@ -174,11 +177,23 @@ fun ChatAiScreen(
         }
     }
 
+    fun setWakePaused(paused: Boolean) {
+        if (paused) {
+            if (!didPauseWakeForStt) {
+                didPauseWakeForStt = true
+                onPauseWakeWordForStt(true)
+            }
+        } else if (didPauseWakeForStt) {
+            didPauseWakeForStt = false
+            onPauseWakeWordForStt(false)
+        }
+    }
+
     fun stopManualStt() {
         releaseRecognizerOnly()
         isSttListening = false
         sttPartialText = ""
-        onPauseWakeWordForStt(false)
+        setWakePaused(false)
     }
 
     val systemVoiceLauncher = rememberLauncherForActivityResult(
@@ -186,7 +201,7 @@ fun ChatAiScreen(
     ) { result ->
         isSttListening = false
         sttPartialText = ""
-        onPauseWakeWordForStt(false)
+        setWakePaused(false)
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
@@ -207,13 +222,13 @@ fun ChatAiScreen(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Bicara perintah atau pertanyaan untuk Syrion...")
         }
-        onPauseWakeWordForStt(true)
+        setWakePaused(true)
         runCatching {
             systemVoiceLauncher.launch(intent)
         }.onFailure {
             isSttListening = false
             sttPartialText = ""
-            onPauseWakeWordForStt(false)
+            setWakePaused(false)
             sttErrorText = "Layanan Speech-to-Text tidak ditemukan di perangkat ini"
         }
     }
@@ -221,7 +236,7 @@ fun ChatAiScreen(
     fun startManualStt() {
         releaseRecognizerOnly()
         sttErrorText = null
-        onPauseWakeWordForStt(true)
+        setWakePaused(true)
 
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             launchSystemVoiceDialog()
@@ -233,9 +248,9 @@ fun ChatAiScreen(
         val sessionId = sttSessionId
 
         sttStartJob = coroutineScope.launch {
-            // Give the wake-word recognizer time to release the mic & binder if it was active
+            // Give wake-word engine enough time to settle AudioRecord / SpeechRecognizer teardown cleanly
             if (wakeWordEnabled) {
-                delay(240L)
+                delay(280L)
             }
             if (sessionId != sttSessionId) return@launch
 
@@ -288,7 +303,7 @@ fun ChatAiScreen(
                         return
                     }
 
-                    onPauseWakeWordForStt(false)
+                    setWakePaused(false)
                     sttErrorText = when (error) {
                         SpeechRecognizer.ERROR_NETWORK,
                         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Koneksi internet diperlukan untuk Speech-to-Text"
@@ -313,7 +328,7 @@ fun ChatAiScreen(
                     mainHandler.post { runCatching { rec.destroy() } }
                     isSttListening = false
                     sttPartialText = ""
-                    onPauseWakeWordForStt(false)
+                    setWakePaused(false)
                     if (spoken.isNotBlank()) {
                         input = ""
                         onSendMessage(spoken)
@@ -537,6 +552,8 @@ fun ChatAiScreen(
                         Text(
                             text = when {
                                 voiceState.isAwaitingCommand -> "Katakan perintah..."
+                                isWakeActive && voiceState.isMediaStandby -> "Mode Video Aman (Bubble/Notif)"
+                                isWakeActive && voiceWakeMode == VoiceWakeMode.PUSH_TO_TALK -> "Mode Tombol Mengambang"
                                 isWakeActive -> "\"Hello Syrion\" Aktif"
                                 else -> "Aktifkan \"Hello Syrion\""
                             },
@@ -698,10 +715,12 @@ fun ChatAiScreen(
         val prompts = remember(libraryCount, playback.currentTrack) {
             buildList {
                 add("Buka WhatsApp dan buka chat dari Ibu")
+                add("Ketikkan Halo Bro, apa kabar?")
                 add("Buka Instagram dan buka tab Reels")
+                add("Scroll Reels")
+                add("Tutup semua tab")
                 add("Setelkan lagu In Another Life")
                 add("Buka YouTube lalu search channel droomp")
-                add("Pilihkan 5 lagu chill malam ini")
                 if (libraryCount > 0) {
                     add("Buat antrean dari Music Library saya")
                 }

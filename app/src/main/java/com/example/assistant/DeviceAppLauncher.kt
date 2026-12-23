@@ -135,7 +135,130 @@ object DeviceAppLauncher {
         }
     }
 
-    fun executeDeviceCommand(context: Context, plan: DeviceCommandPlan): DeviceExecutionResult {
+    fun executeDeviceCommand(
+        context: Context,
+        plan: DeviceCommandPlan,
+        onCloseSyrionBrowserTabs: (() -> Unit)? = null,
+        onAsyncFeedback: ((String) -> Unit)? = null
+    ): DeviceExecutionResult {
+        val a11y = SyrionAccessibilityService.getInstance()
+
+        when (plan.actionType) {
+            DeviceActionType.CLOSE_ALL_TABS -> {
+                onCloseSyrionBrowserTabs?.invoke()
+                if (a11y != null) {
+                    a11y.executeCloseAllTabs { _, msg -> onAsyncFeedback?.invoke(msg) }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Menutup semua tab aplikasi dan browser..."
+                    )
+                }
+                return DeviceExecutionResult(
+                    launched = true,
+                    message = "Tab browser Syrion ditutup. Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas untuk membersihkan semua tab HP.",
+                    needsAccessibilitySetup = true
+                )
+            }
+
+            DeviceActionType.CLOSE_APP -> {
+                if (a11y != null) {
+                    a11y.executeCloseApp(plan.appQuery) { _, msg -> onAsyncFeedback?.invoke(msg) }
+                    val label = plan.appQuery.ifBlank { "aplikasi aktif" }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Menutup $label..."
+                    )
+                }
+                return DeviceExecutionResult(
+                    launched = false,
+                    message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa menutup aplikasi otomatis.",
+                    needsAccessibilitySetup = true
+                )
+            }
+
+            DeviceActionType.TYPE_IN_CHAT -> {
+                if (plan.awaitDictationPrompt) {
+                    return if (a11y != null) {
+                        DeviceExecutionResult(
+                            launched = true,
+                            message = "Siap mengetik ke chat! Ucapkan pesan yang ingin diketik..."
+                        )
+                    } else {
+                        DeviceExecutionResult(
+                            launched = false,
+                            message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa mengetik di WhatsApp.",
+                            needsAccessibilitySetup = true
+                        )
+                    }
+                }
+                if (a11y != null) {
+                    a11y.executeTypeInActiveChat(plan.typeText) { _, msg -> onAsyncFeedback?.invoke(msg) }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Mengetikkan ke chat: \"${plan.typeText}\""
+                    )
+                }
+                return DeviceExecutionResult(
+                    launched = false,
+                    message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa mengetik di chat.",
+                    needsAccessibilitySetup = true
+                )
+            }
+
+            DeviceActionType.OPEN_REELS -> {
+                val targetTab = plan.tabTarget.ifBlank { "reels" }
+                if (a11y != null) {
+                    a11y.executeSwitchToReelsOrShorts(targetTab) { ok, msg ->
+                        if (!ok) {
+                            val fallbackApp = if (targetTab.equals("shorts", ignoreCase = true)) "youtube" else "instagram"
+                            val fallbackPlan = DeviceCommandPlan(appQuery = fallbackApp, tabTarget = targetTab)
+                            val fallbackRes = executeDeviceCommand(context, fallbackPlan)
+                            onAsyncFeedback?.invoke(fallbackRes.message)
+                        } else {
+                            onAsyncFeedback?.invoke(msg)
+                        }
+                    }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Membuka ${targetTab.replaceFirstChar { it.uppercase() }}..."
+                    )
+                }
+                val fallbackApp = if (targetTab.equals("shorts", ignoreCase = true)) "youtube" else "instagram"
+                return executeDeviceCommand(
+                    context = context,
+                    plan = DeviceCommandPlan(appQuery = fallbackApp, tabTarget = targetTab)
+                )
+            }
+
+            DeviceActionType.SCROLL_SHORT_VIDEO -> {
+                if (plan.tabTarget == "youtube_home") {
+                    return DeviceExecutionResult(
+                        launched = false,
+                        message = "Perintah scroll hanya aktif untuk Instagram Reels dan YouTube Shorts, bukan Beranda YouTube."
+                    )
+                }
+                if (a11y != null) {
+                    a11y.executeScrollShortVideo(
+                        directionDown = plan.scrollDirection >= 0,
+                        requestedTarget = plan.tabTarget
+                    ) { _, msg -> onAsyncFeedback?.invoke(msg) }
+                    val dirLabel = if (plan.scrollDirection >= 0) "berikutnya" else "sebelumnya"
+                    val surfaceLabel = plan.tabTarget.ifBlank { "Reels / Shorts" }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Menggulir $surfaceLabel ke $dirLabel..."
+                    )
+                }
+                return DeviceExecutionResult(
+                    launched = false,
+                    message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa scroll Reels & Shorts.",
+                    needsAccessibilitySetup = true
+                )
+            }
+
+            DeviceActionType.LAUNCH_OR_NAVIGATE -> Unit
+        }
+
         val resolvedApp = resolveInstalledApp(context, plan.appQuery)
         if (resolvedApp == null) {
             return DeviceExecutionResult(
@@ -145,18 +268,19 @@ object DeviceAppLauncher {
         }
 
         val pkg = resolvedApp.packageName
-        val hasDeepStep = plan.chatTarget.isNotBlank() || plan.tabTarget.isNotBlank() ||
+        val hasDeepStep = plan.chatTarget.isNotBlank() || plan.tabTarget.isNotBlank() || plan.typeText.isNotBlank() ||
             (plan.searchQuery.isNotBlank() && pkg != "com.google.android.youtube")
         val a11yReady = SyrionAccessibilityService.isEnabled()
 
         // Queue multi-step UI automation if any follow-up step is needed
-        if (plan.searchQuery.isNotBlank() || plan.chatTarget.isNotBlank() || plan.tabTarget.isNotBlank()) {
+        if (plan.searchQuery.isNotBlank() || plan.chatTarget.isNotBlank() || plan.tabTarget.isNotBlank() || plan.typeText.isNotBlank()) {
             SyrionAccessibilityService.enqueueTask(
                 AutomationTask(
                     targetPackage = pkg,
                     searchQuery = if (pkg == "com.google.android.youtube") "" else plan.searchQuery,
                     chatTarget = plan.chatTarget,
                     tabTarget = plan.tabTarget,
+                    typeText = plan.typeText,
                     preferChannel = plan.preferChannel
                 )
             )
@@ -175,6 +299,7 @@ object DeviceAppLauncher {
             if (plan.searchQuery.isNotBlank()) append(" dan mencari \"${plan.searchQuery}\"")
             if (plan.tabTarget.isNotBlank()) append(" lalu beralih ke tab ${plan.tabTarget}")
             if (plan.chatTarget.isNotBlank()) append(" lalu membuka chat \"${plan.chatTarget}\"")
+            if (plan.typeText.isNotBlank()) append(" lalu mengetik \"${plan.typeText}\"")
             if (hasDeepStep && !a11yReady) {
                 append(". Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar langkah di dalam aplikasi berjalan otomatis.")
             }

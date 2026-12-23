@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.audio.AudioPlaybackState
 import com.example.data.BunnyPreferences
+import com.example.data.VoiceWakeMode
 import com.example.model.MusicTrack
 import com.example.ui.components.LyricPillBox
 import com.example.ui.components.VinylDiscBubble
@@ -89,6 +90,7 @@ fun SettingsScreen(
     onChangeLyricScale: (Float) -> Unit,
     onChangeBubbleScale: (Float) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
+    onSelectVoiceWakeMode: (VoiceWakeMode) -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
     onToggleDesktopUa: () -> Unit,
@@ -203,12 +205,16 @@ fun SettingsScreen(
             SettingsToggleCard(
                 title = "Panggil \"Hello Syrion\" (Voice Wake)",
                 subtitle = if (hasRecordAudio && prefs.wakeWordEnabled) {
-                    "Aktif · Ucapkan \"Hello Syrion, buka WhatsApp dan buka chat dari Ibu\" di mana saja"
+                    "Aktif (${prefs.voiceWakeMode.title}) · Bisa juga ketuk 'Bicara' di Bubble/Notif"
                 } else {
                     "Aktifkan asisten suara terintegrasi agar Syrion bisa dipanggil kapan saja"
                 },
                 checked = prefs.wakeWordEnabled && hasRecordAudio,
                 onCheckedChange = handleWakeWordToggle
+            )
+            VoiceWakeModeSelectorCard(
+                selectedMode = prefs.voiceWakeMode,
+                onSelectMode = onSelectVoiceWakeMode
             )
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -321,6 +327,72 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = BunnyTextSecondary
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceWakeModeSelectorCard(
+    selectedMode: VoiceWakeMode,
+    onSelectMode: (VoiceWakeMode) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = BunnySurface,
+        border = BorderStroke(1.dp, BunnyBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_voice_mode_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Alternatif Mode Panggil Syrion",
+                style = MaterialTheme.typography.titleSmall,
+                color = BunnyWhite
+            )
+            Text(
+                text = "Pilih cara kerja mikrofon agar nyaman saat nonton YouTube atau putar musik.",
+                style = MaterialTheme.typography.bodySmall,
+                color = BunnyTextSecondary
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            VoiceWakeMode.entries.forEach { mode ->
+                val isSelected = mode == selectedMode
+                Surface(
+                    onClick = { onSelectMode(mode) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) SyrionMidnightAccent else BunnySurfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) SyrionElectricBlue else BunnyBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("voice_mode_${mode.storageKey}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = mode.title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = BunnyWhite
+                        )
+                        Text(
+                            text = mode.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isSelected) BunnyWhite.copy(alpha = 0.85f) else BunnyTextSecondary
+                        )
+                    }
                 }
             }
         }

@@ -7,12 +7,25 @@ data class WakeParseResult(
     val trailingCommand: String = ""
 )
 
+enum class DeviceActionType {
+    LAUNCH_OR_NAVIGATE,
+    CLOSE_ALL_TABS,
+    CLOSE_APP,
+    TYPE_IN_CHAT,
+    OPEN_REELS,
+    SCROLL_SHORT_VIDEO
+}
+
 data class DeviceCommandPlan(
     val appQuery: String,
     val searchQuery: String = "",
     val chatTarget: String = "",
     val tabTarget: String = "",
-    val preferChannel: Boolean = false
+    val preferChannel: Boolean = false,
+    val actionType: DeviceActionType = DeviceActionType.LAUNCH_OR_NAVIGATE,
+    val typeText: String = "",
+    val scrollDirection: Int = 1,
+    val awaitDictationPrompt: Boolean = false
 )
 
 data class MusicCommandPlan(
@@ -24,9 +37,9 @@ object VoiceCommandParser {
 
     private const val WAKE_PREFIX = """(?:hai|hay|hey|hei|halo|hello|helo|hi|ai|oke|ok|oy|oi|eh)"""
     private const val WAKE_NAMES_WITH_PREFIX =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|si\s*rion|seri\s*on|serion|serian|sirian|seriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirin|syrien|siriyon|siriyun|siren|sarion|cireon|sirio)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri|si\s*rion|seri\s*on|serion|serian|sirian|seriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirin|syrien|siriyon|siriyun|siren|sarion|cireon|sirio)"""
     private const val WAKE_NAMES_CLIPPED =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|si\s*rion|seri\s*on|shirien|shirion|shyrion|siriyon|siriyun)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|si\s*rion|seri\s*on|shirien|shirion|shyrion|siriyon|siriyun|sirian)"""
 
     private val WAKE_REGEX = Regex(
         """(?:(?:^|\b)$WAKE_PREFIX[\s,.:;!?-]+$WAKE_NAMES_WITH_PREFIX|(?:^|[\s,.:;!?-])$WAKE_NAMES_CLIPPED)\b[\s,.:;!?-]*(.*)""",
@@ -50,24 +63,46 @@ object VoiceCommandParser {
             val jsonStr = match.groupValues[1]
             runCatching {
                 val obj = JSONObject(jsonStr)
+                val actionRaw = obj.optString("action", "").trim().lowercase()
                 val app = obj.optString("app", "").trim()
                 val search = obj.optString("search", "").trim()
                 val chat = obj.optString("chat", "").trim()
                 val tab = obj.optString("tab", "").trim()
+                val typeText = obj.optString("typeText", obj.optString("type", "")).trim()
+                val directionStr = obj.optString("direction", "").trim().lowercase()
+                val scrollDir = if (directionStr in setOf("up", "prev", "previous", "atas", "-1")) -1 else 1
                 val preferChannel = obj.optBoolean("preferChannel", false) ||
                     search.startsWith("channel ", ignoreCase = true) ||
                     search.startsWith("kanal ", ignoreCase = true)
                 val cleanSearch = search
                     .replace(Regex("""^(?:channel|kanal)\s+""", RegexOption.IGNORE_CASE), "")
                     .trim()
-                if (app.isNotBlank() || search.isNotBlank() || chat.isNotBlank() || tab.isNotBlank()) {
+
+                val actionType = when (actionRaw) {
+                    "close_all_tabs", "closealltabs", "clear_tabs" -> DeviceActionType.CLOSE_ALL_TABS
+                    "close_app", "closeapp" -> DeviceActionType.CLOSE_APP
+                    "type_in_chat", "type", "dictate" -> DeviceActionType.TYPE_IN_CHAT
+                    "open_reels", "reels", "shorts" -> DeviceActionType.OPEN_REELS
+                    "scroll", "scroll_short_video" -> DeviceActionType.SCROLL_SHORT_VIDEO
+                    else -> when {
+                        typeText.isNotBlank() && app.isBlank() && chat.isBlank() -> DeviceActionType.TYPE_IN_CHAT
+                        else -> DeviceActionType.LAUNCH_OR_NAVIGATE
+                    }
+                }
+
+                if (actionType != DeviceActionType.LAUNCH_OR_NAVIGATE ||
+                    app.isNotBlank() || search.isNotBlank() || chat.isNotBlank() || tab.isNotBlank()
+                ) {
                     list.add(
                         DeviceCommandPlan(
                             appQuery = app.ifBlank { if (chat.isNotBlank()) "whatsapp" else "" },
                             searchQuery = cleanSearch,
                             chatTarget = chat,
                             tabTarget = tab,
-                            preferChannel = preferChannel
+                            preferChannel = preferChannel,
+                            actionType = actionType,
+                            typeText = typeText,
+                            scrollDirection = scrollDir
                         )
                     )
                 }
@@ -125,7 +160,159 @@ object VoiceCommandParser {
         val normalized = stripLeadingPoliteFillers(rawInput)
         if (normalized.isBlank()) return null
 
-        // Support "buka...", "bukakan...", "open...", "jalankan...", "pindah ke...", "mainkan game ..."
+        // 1. Close all tabs / recents
+        val closeAllTabsRegex = Regex(
+            """^(?:close|tutup|hapus|bersihkan|clear)\s+(?:semua|all|seluruh)\s+(?:tab|tabs|jendela|recent(?:\s*apps?)?|aplikasi)(?:\s+(?:di\s+)?(?:hp|browser|sini))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        val closeRecentSimpleRegex = Regex(
+            """^(?:bersihkan|clear|close|tutup)\s+(?:recent|recents|recent\s+apps?)$""",
+            RegexOption.IGNORE_CASE
+        )
+        val cleanedForTabs = cleanTrailingFillers(normalized)
+        if (closeAllTabsRegex.matches(cleanedForTabs) || closeRecentSimpleRegex.matches(cleanedForTabs)) {
+            return DeviceCommandPlan(
+                appQuery = "",
+                actionType = DeviceActionType.CLOSE_ALL_TABS
+            )
+        }
+
+        // 2. Close active app / specific app
+        val closeAppRegex = Regex(
+            """^(?:tutup|close|exit|quit|keluar(?:\s+dari)?)\s+(?:aplikasi|app)(?:\s+(?:ini|sekarang|now))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (closeAppRegex.matches(cleanedForTabs)) {
+            return DeviceCommandPlan(
+                appQuery = "",
+                actionType = DeviceActionType.CLOSE_APP
+            )
+        }
+        val closeNamedAppMatch = Regex(
+            """^(?:tutup|close|keluar\s+dari|matikan)\s+(?:aplikasi\s+|app\s+)?(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(cleanedForTabs)
+        if (closeNamedAppMatch != null) {
+            val target = cleanAppTarget(closeNamedAppMatch.groupValues[1])
+            if (target.isNotBlank() &&
+                !target.contains("tab", ignoreCase = true) &&
+                !target.equals("musik", ignoreCase = true) &&
+                !target.equals("lagu", ignoreCase = true)
+            ) {
+                return DeviceCommandPlan(
+                    appQuery = if (target in setOf("ini", "this")) "" else target,
+                    actionType = DeviceActionType.CLOSE_APP
+                )
+            }
+        }
+
+        // 3. Voice dictation into open chat (e.g., "ketikkan Halo Bro, apa kabar?" or "ketikkan ini")
+        val typePromptOnlyRegex = Regex(
+            """^(?:ketik(?:kan|in)?|tulis(?:kan)?|tuliskanlah|type|dictate)(?:\s+(?:ini|pesan(?:\s+ini)?|teks(?:\s+ini)?|this))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (typePromptOnlyRegex.matches(cleanedForTabs)) {
+            return DeviceCommandPlan(
+                appQuery = "",
+                actionType = DeviceActionType.TYPE_IN_CHAT,
+                awaitDictationPrompt = true
+            )
+        }
+        val typeTextMatch = Regex(
+            """^(?:ketik(?:kan|in)?|tulis(?:kan)?|type)\s+(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(normalized)
+        if (typeTextMatch != null) {
+            var body = typeTextMatch.groupValues[1].trim()
+            val afterIni = Regex("""^(?:ini|pesan|teks|this|bahwa)\s+(.+)$""", RegexOption.IGNORE_CASE).find(body)
+            if (afterIni != null) {
+                body = afterIni.groupValues[1].trim()
+            }
+            val cleanedBody = body.trim().trim('"', '\'')
+            if (cleanedBody.isBlank()) {
+                return DeviceCommandPlan(
+                    appQuery = "",
+                    actionType = DeviceActionType.TYPE_IN_CHAT,
+                    awaitDictationPrompt = true
+                )
+            }
+            return DeviceCommandPlan(
+                appQuery = "",
+                actionType = DeviceActionType.TYPE_IN_CHAT,
+                typeText = cleanedBody
+            )
+        }
+
+        // 4. Scroll Instagram Reels / YouTube Shorts (and explicitly reject YouTube Home/Beranda)
+        val scrollDirectionUp = Regex(
+            """\b(?:atas|up|sebelumnya|prev|previous|balik|mundur)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(cleanedForTabs)
+        val scrollMatch = Regex(
+            """^(?:scroll|gulir|geser(?:\s+ke)?|next|lanjut(?:kan)?(?:\s+ke)?)\s+(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(cleanedForTabs)
+        val isBareScroll = cleanedForTabs.equals("scroll", ignoreCase = true) ||
+            cleanedForTabs.equals("geser", ignoreCase = true) ||
+            cleanedForTabs.equals("next reel", ignoreCase = true) ||
+            cleanedForTabs.equals("next short", ignoreCase = true) ||
+            cleanedForTabs.equals("next shorts", ignoreCase = true)
+        if (isBareScroll || scrollMatch != null) {
+            val bodyLower = scrollMatch?.groupValues?.getOrNull(1)?.lowercase()?.trim().orEmpty()
+            val isSwitchToReels = Regex(
+                """^geser\s+(?:ke\s+)?(?:tab\s+)?(reels|shorts)$""",
+                RegexOption.IGNORE_CASE
+            ).find(cleanedForTabs)
+            if (isSwitchToReels != null) {
+                return DeviceCommandPlan(
+                    appQuery = "",
+                    tabTarget = isSwitchToReels.groupValues[1],
+                    actionType = DeviceActionType.OPEN_REELS
+                )
+            }
+            val isYoutubeHome = bodyLower.contains("beranda") ||
+                (bodyLower.contains("youtube") && !bodyLower.contains("short"))
+            if (isYoutubeHome) {
+                return DeviceCommandPlan(
+                    appQuery = "",
+                    tabTarget = "youtube_home",
+                    actionType = DeviceActionType.SCROLL_SHORT_VIDEO,
+                    scrollDirection = if (scrollDirectionUp) -1 else 1
+                )
+            }
+            val looksValidScroll = isBareScroll ||
+                bodyLower.contains("reel") ||
+                bodyLower.contains("short") ||
+                bodyLower in setOf("ini", "bawah", "ke bawah", "atas", "ke atas", "down", "up", "video", "video ini", "berikutnya", "sebelumnya")
+            if (looksValidScroll) {
+                val targetHint = when {
+                    bodyLower.contains("reel") -> "reels"
+                    bodyLower.contains("short") -> "shorts"
+                    else -> ""
+                }
+                return DeviceCommandPlan(
+                    appQuery = "",
+                    tabTarget = targetHint,
+                    actionType = DeviceActionType.SCROLL_SHORT_VIDEO,
+                    scrollDirection = if (scrollDirectionUp) -1 else 1
+                )
+            }
+        }
+
+        // 5. Standalone switch to Reels or Shorts (when already inside IG/YT or launching directly)
+        val standaloneReelsMatch = Regex(
+            """^(?:buka(?:kan|in)?|open|ke|geser(?:\s+ke)?|pindah(?:\s+ke)?|masuk(?:\s+ke)?)\s+(?:tab\s+)?(reels|shorts)$""",
+            RegexOption.IGNORE_CASE
+        ).find(cleanedForTabs)
+        if (standaloneReelsMatch != null) {
+            return DeviceCommandPlan(
+                appQuery = "",
+                tabTarget = standaloneReelsMatch.groupValues[1].lowercase(),
+                actionType = DeviceActionType.OPEN_REELS
+            )
+        }
+
+        // 6. Launch app / multi-step navigation: "buka...", "open...", "jalankan...", "pindah ke...", "mainkan game ..."
         val openMatch = Regex(
             """^(?:buka(?:kan|in)?|open|jalankan|launch|pindah(?:\s+ke)?|ganti(?:\s+ke)?|switch(?:\s+to)?|mainkan(?=\s+(?:game|gim|permainan)\b))\s+(.+)""",
             RegexOption.IGNORE_CASE
@@ -136,7 +323,7 @@ object VoiceCommandParser {
 
         // Split multi-step connectors: "lalu", "terus", "dan buka...", comma, or second action verb
         val stepSplitRegex = Regex(
-            """\s+(?:lalu|terus|trs|kemudian|habis itu|lanjut|then|and then|,)\s+|\s+(?:dan|and)\s+(?=(?:buka|bukakan|bukain|cari|carikan|search|ketik|pilih|masuk|ke|tab|chat|grup|group)\b)|\s+(?=(?:buka|bukakan|bukain|cari|carikan|search|ketik|pilih|masuk ke|tab|chat|grup|group)\b)""",
+            """\s+(?:lalu|terus|trs|kemudian|habis itu|lanjut|then|and then|,)\s+|\s+(?:dan|and)\s+(?=(?:buka|bukakan|bukain|cari|carikan|search|ketik|ketikkan|tulis|tuliskan|type|pilih|masuk|ke|tab|chat|grup|group)\b)|\s+(?=(?:buka|bukakan|bukain|cari|carikan|search|ketik|ketikkan|tulis|tuliskan|type|pilih|masuk ke|tab|chat|grup|group)\b)""",
             RegexOption.IGNORE_CASE
         )
         val parts = body.split(stepSplitRegex).map { it.trim() }.filter { it.isNotBlank() }
@@ -149,12 +336,13 @@ object VoiceCommandParser {
         var chatTarget = ""
         var tabTarget = ""
         var preferChannel = false
+        var typeText = ""
 
         for (step in parts.drop(1)) {
             val s = step.trim()
             // 1. Tab target: "buka tab reels", "ke tab reels", "tab shorts"
             val tabMatch = Regex(
-                """(?:buka(?:kan|in)?\s+|ke\s+|pilih\s+|masuk(?:\s+ke)?\s+)?tab\s+(.+)""",
+                """(?:buka(?:kan|in)?\s+|ke\s+|pilih\s+|masuk(?:\s+ke)?\s+|geser(?:\s+ke)?\s+|pindah(?:\s+ke)?\s+)?tab\s+(.+)""",
                 RegexOption.IGNORE_CASE
             ).find(s)
             if (tabMatch != null) {
@@ -162,7 +350,20 @@ object VoiceCommandParser {
                 continue
             }
 
-            // 2. Chat / group target: "buka chat dari ibu", "chat ibu", "buka grup FBI", "kirim pesan ke ibu"
+            // 2. Dictation step chained after chat: "ketikkan Halo Bu" / "tulis apa kabar"
+            val inlineTypeMatch = Regex(
+                """^(?:ketik(?:kan|in)?|tulis(?:kan)?|type)\s+(.+)""",
+                RegexOption.IGNORE_CASE
+            ).find(s)
+            if (inlineTypeMatch != null) {
+                var txt = inlineTypeMatch.groupValues[1].trim()
+                val afterIni = Regex("""^(?:ini|pesan|teks)\s+(.+)$""", RegexOption.IGNORE_CASE).find(txt)
+                if (afterIni != null) txt = afterIni.groupValues[1].trim()
+                typeText = txt.trim('"', '\'')
+                continue
+            }
+
+            // 3. Chat / group target: "buka chat dari ibu", "chat ibu", "buka grup FBI", "kirim pesan ke ibu"
             val chatMatch = Regex(
                 """(?:buka(?:kan|in)?\s+|cari(?:kan|in)?\s+|masuk\s+ke\s+|kirim\s+)?(?:chat|obrolan|pesan|kontak|grup|group)\s+(?:dari\s+|ke\s+|sama\s+|dengan\s+|bernama\s+)?(.+)""",
                 RegexOption.IGNORE_CASE
@@ -172,7 +373,7 @@ object VoiceCommandParser {
                 continue
             }
 
-            // 3. Search target: "search channel droomp", "cari video kucing", "cari droomp"
+            // 4. Search target: "search channel droomp", "cari video kucing", "cari droomp"
             val searchMatch = Regex(
                 """^(?:search|cari(?:kan|in)?|temukan|telusuri)\s+(.+)""",
                 RegexOption.IGNORE_CASE
@@ -187,8 +388,8 @@ object VoiceCommandParser {
                 continue
             }
 
-            // 4. Bare "buka reels" or "masuk ke reels" right after "buka instagram"
-            val bareOpenMatch = Regex("""^(?:buka(?:kan|in)?|ke|pilih|masuk(?:\s+ke)?)\s+(.+)""", RegexOption.IGNORE_CASE).find(s)
+            // 5. Bare "buka reels" or "masuk ke reels" right after "buka instagram"
+            val bareOpenMatch = Regex("""^(?:buka(?:kan|in)?|ke|pilih|masuk(?:\s+ke)?|geser(?:\s+ke)?)\s+(.+)""", RegexOption.IGNORE_CASE).find(s)
             if (bareOpenMatch != null) {
                 val target = cleanTrailingFillers(bareOpenMatch.groupValues[1])
                 if (target.equals("reels", true) || target.equals("shorts", true) ||
@@ -214,7 +415,9 @@ object VoiceCommandParser {
             searchQuery = searchQuery,
             chatTarget = chatTarget,
             tabTarget = tabTarget,
-            preferChannel = preferChannel
+            preferChannel = preferChannel,
+            actionType = DeviceActionType.LAUNCH_OR_NAVIGATE,
+            typeText = typeText
         )
     }
 

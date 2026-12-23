@@ -1,6 +1,10 @@
 package com.example.assistant
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -15,6 +19,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 private const val A11Y_TAG = "SyrionA11yService"
 
@@ -23,6 +29,7 @@ data class AutomationTask(
     val searchQuery: String = "",
     val chatTarget: String = "",
     val tabTarget: String = "",
+    val typeText: String = "",
     val preferChannel: Boolean = false,
     val expiresAtMs: Long = System.currentTimeMillis() + 18_000L
 )
@@ -31,6 +38,10 @@ class SyrionAccessibilityService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var runnerJob: Job? = null
+    private var quickActionJob: Job? = null
+
+    @Volatile
+    private var lastNonOverlayPackage: String = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -41,12 +52,20 @@ class SyrionAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString().orEmpty()
+        if (pkg.isNotBlank() &&
+            pkg != packageName &&
+            !pkg.contains("systemui", ignoreCase = true) &&
+            !pkg.contains("inputmethod", ignoreCase = true)
+        ) {
+            lastNonOverlayPackage = pkg
+        }
+
         val task = pendingTask ?: return
         if (System.currentTimeMillis() > task.expiresAtMs) {
             pendingTask = null
             return
         }
-        val pkg = event?.packageName?.toString().orEmpty()
         if (pkg == task.targetPackage && (runnerJob == null || runnerJob?.isActive == false)) {
             startTaskRunner(task)
         }
@@ -54,10 +73,12 @@ class SyrionAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         runnerJob?.cancel()
+        quickActionJob?.cancel()
     }
 
     override fun onDestroy() {
         runnerJob?.cancel()
+        quickActionJob?.cancel()
         scope.cancel()
         if (instance === this) instance = null
         _isServiceConnected.value = false
@@ -105,6 +126,11 @@ class SyrionAccessibilityService : AccessibilityService() {
                         preferChannel = task.preferChannel
                     )
                 }
+
+                if (task.typeText.isNotBlank()) {
+                    delay(650L)
+                    typeTextIntoCurrentChat(task.typeText)
+                }
             } catch (e: Exception) {
                 Log.w(A11Y_TAG, "Automation task failed", e)
             } finally {
@@ -115,16 +141,371 @@ class SyrionAccessibilityService : AccessibilityService() {
         }
     }
 
-    private suspend fun executeTabSwitch(tabTarget: String) {
+    fun executeCloseAllTabs(onResult: (Boolean, String) -> Unit) {
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            val openedRecents = performGlobalAction(GLOBAL_ACTION_RECENTS)
+            if (!openedRecents) {
+                onResult(false, "Gagal membuka daftar tab Recent Apps.")
+                return@launch
+            }
+            delay(600L)
+
+            val clearLabels = listOf(
+                "clear all",
+                "hapus semua",
+                "tutup semua",
+                "close all",
+                "bersihkan",
+                "bersihkan semua"
+            )
+
+            // Look on initial Recents page, then swipe right toward the far-left Clear All button (Pixel/AOSP)
+            for (pass in 0 until 4) {
+                val nodes = collectActiveAndWindowNodes()
+                val clearBtn = nodes.firstOrNull { node ->
+                    val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                    val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                    val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                    val labelMatch = clearLabels.any { lbl -> text == lbl || desc == lbl || text.contains(lbl) || desc.contains(lbl) }
+                    val idMatch = viewId.contains("clear_all") || viewId.contains("close_all") || viewId.contains("dismiss_all")
+                    (labelMatch || idMatch) && (node.isClickable || findClickableParent(node) != null)
+                }
+                if (clearBtn != null && clickNodeOrAncestor(clearBtn)) {
+                    delay(280L)
+                    onResult(true, "Semua tab aplikasi di HP telah ditutup.")
+                    return@launch
+                }
+                if (pass < 3) {
+                    performNormalizedSwipe(
+                        startXRatio = 0.22f,
+                        startYRatio = 0.50f,
+                        endXRatio = 0.86f,
+                        endYRatio = 0.50f,
+                        durationMs = 220L
+                    )
+                    delay(320L)
+                }
+            }
+
+            // Fallback: dismiss visible Recents cards one by one, then go Home
+            repeat(4) {
+                performNormalizedSwipe(
+                    startXRatio = 0.50f,
+                    startYRatio = 0.58f,
+                    endXRatio = 0.50f,
+                    endYRatio = 0.12f,
+                    durationMs = 200L
+                )
+                delay(240L)
+            }
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            onResult(true, "Tab aplikasi terbaru telah dibersihkan.")
+        }
+    }
+
+    fun executeCloseApp(targetQuery: String, onResult: (Boolean, String) -> Unit) {
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            val activePkg = currentActivePackage()
+            val openedRecents = performGlobalAction(GLOBAL_ACTION_RECENTS)
+            if (!openedRecents) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                onResult(true, "Keluar ke layar utama.")
+                return@launch
+            }
+            delay(520L)
+            // Swipe up center card to dismiss active app
+            performNormalizedSwipe(
+                startXRatio = 0.50f,
+                startYRatio = 0.58f,
+                endXRatio = 0.50f,
+                endYRatio = 0.10f,
+                durationMs = 240L
+            )
+            delay(320L)
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            val label = targetQuery.ifBlank {
+                activePkg.substringAfterLast('.').ifBlank { "aplikasi aktif" }
+            }
+            onResult(true, "Menutup $label dan kembali ke beranda.")
+        }
+    }
+
+    fun executeTypeInActiveChat(text: String, onResult: (Boolean, String) -> Unit) {
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            val ok = typeTextIntoCurrentChat(text)
+            if (ok) {
+                onResult(true, "Mengetikkan: \"$text\"")
+            } else {
+                onResult(false, "Kotak ketik chat tidak ditemukan di layar. Buka ruang chat dulu ya.")
+            }
+        }
+    }
+
+    fun executeSwitchToReelsOrShorts(tabTarget: String, onResult: (Boolean, String) -> Unit) {
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            val switched = executeTabSwitch(tabTarget)
+            if (switched) {
+                onResult(true, "Berhasil pindah ke tab ${tabTarget.replaceFirstChar { it.uppercase() }}.")
+            } else {
+                onResult(false, "Tab $tabTarget belum terlihat di layar. Pastikan Instagram atau YouTube terbuka.")
+            }
+        }
+    }
+
+    fun executeScrollShortVideo(
+        directionDown: Boolean,
+        requestedTarget: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            if (requestedTarget == "youtube_home") {
+                onResult(false, "Perintah scroll hanya aktif untuk Instagram Reels dan YouTube Shorts, bukan Beranda YouTube.")
+                return@launch
+            }
+
+            val nodes = collectActiveAndWindowNodes()
+            val pkg = detectForegroundPackage(nodes)
+
+            when (pkg) {
+                "com.instagram.android" -> {
+                    val inReels = isInstagramReelsActive(nodes)
+                    if (!inReels) {
+                        if (requestedTarget == "reels" || executeTabSwitch("reels")) {
+                            executeTabSwitch("reels")
+                            delay(750L)
+                        } else {
+                            onResult(false, "Pindah ke tab Reels Instagram dulu atau ucapkan \"buka Reels\".")
+                            return@launch
+                        }
+                    }
+                    val ok = dispatchVerticalShortSwipe(directionDown)
+                    if (ok) {
+                        onResult(true, if (directionDown) "Scroll Reels ke berikutnya." else "Scroll Reels ke sebelumnya.")
+                    } else {
+                        onResult(false, "Gagal melakukan gesture scroll di Reels.")
+                    }
+                }
+
+                "com.google.android.youtube" -> {
+                    val inShorts = isYouTubeShortsActive(nodes)
+                    if (!inShorts) {
+                        if (requestedTarget == "shorts") {
+                            val switched = executeTabSwitch("shorts")
+                            if (switched) {
+                                delay(800L)
+                            } else {
+                                onResult(false, "Tab YouTube Shorts belum terbuka.")
+                                return@launch
+                            }
+                        } else {
+                            onResult(false, "Scroll hanya aktif di YouTube Shorts dan Instagram Reels, bukan Beranda YouTube.")
+                            return@launch
+                        }
+                    }
+                    val ok = dispatchVerticalShortSwipe(directionDown)
+                    if (ok) {
+                        onResult(true, if (directionDown) "Scroll Shorts ke berikutnya." else "Scroll Shorts ke sebelumnya.")
+                    } else {
+                        onResult(false, "Gagal melakukan gesture scroll di YouTube Shorts.")
+                    }
+                }
+
+                else -> {
+                    onResult(false, "Scroll hanya aktif saat membuka Instagram Reels atau YouTube Shorts.")
+                }
+            }
+        }
+    }
+
+    private suspend fun dispatchVerticalShortSwipe(directionDown: Boolean): Boolean {
+        return if (directionDown) {
+            // Next Reel / Short = swipe finger upward cleanly
+            performNormalizedSwipe(
+                startXRatio = 0.50f,
+                startYRatio = 0.78f,
+                endXRatio = 0.50f,
+                endYRatio = 0.20f,
+                durationMs = 260L
+            )
+        } else {
+            // Previous Reel / Short = swipe finger downward cleanly
+            performNormalizedSwipe(
+                startXRatio = 0.50f,
+                startYRatio = 0.26f,
+                endXRatio = 0.50f,
+                endYRatio = 0.82f,
+                durationMs = 260L
+            )
+        }
+    }
+
+    private suspend fun performNormalizedSwipe(
+        startXRatio: Float,
+        startYRatio: Float,
+        endXRatio: Float,
+        endYRatio: Float,
+        durationMs: Long
+    ): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.coerceAtLeast(320)
+        val h = dm.heightPixels.coerceAtLeast(480)
+        val path = Path().apply {
+            moveTo(w * startXRatio, h * startYRatio)
+            lineTo(w * endXRatio, h * endYRatio)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        return suspendCancellableCoroutine { cont ->
+            val dispatched = runCatching {
+                dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null
+                )
+            }.getOrDefault(false)
+            if (!dispatched && cont.isActive) {
+                cont.resume(false)
+            }
+        }
+    }
+
+    private fun currentActivePackage(): String {
+        val rootPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (rootPkg.isNotBlank() && rootPkg != packageName && !rootPkg.contains("systemui", ignoreCase = true)) {
+            return rootPkg
+        }
+        return lastNonOverlayPackage
+    }
+
+    private fun detectForegroundPackage(nodes: List<AccessibilityNodeInfo>): String {
+        val rootPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (rootPkg.isNotBlank() && rootPkg != packageName && !rootPkg.contains("systemui", ignoreCase = true)) {
+            return rootPkg
+        }
+        val nodePkg = nodes.firstOrNull {
+            val p = it.packageName?.toString().orEmpty()
+            p.isNotBlank() && p != packageName && !p.contains("systemui", ignoreCase = true)
+        }?.packageName?.toString().orEmpty()
+        if (nodePkg.isNotBlank()) return nodePkg
+        return lastNonOverlayPackage
+    }
+
+    private fun isInstagramReelsActive(nodes: List<AccessibilityNodeInfo>): Boolean {
+        return nodes.any { node ->
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val clipsPlayer = viewId.contains("clips_video") ||
+                viewId.contains("clips_viewer") ||
+                viewId.contains("clips_media") ||
+                viewId.contains("clips_ufi") ||
+                viewId.contains("reel_viewer")
+            val selectedTab = node.isSelected && (
+                text == "reels" || desc == "reels" || viewId.contains("clips_tab")
+                )
+            clipsPlayer || selectedTab
+        }
+    }
+
+    private fun isYouTubeShortsActive(nodes: List<AccessibilityNodeInfo>): Boolean {
+        val hasShortsPlayer = nodes.any { node ->
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            viewId.contains("reel_watch") ||
+                viewId.contains("reel_player") ||
+                viewId.contains("reel_recycler") ||
+                viewId.contains("reel_progress") ||
+                viewId.contains("shorts_player") ||
+                (node.isSelected && (text == "shorts" || desc == "shorts" || desc.contains("shorts")))
+        }
+        return hasShortsPlayer
+    }
+
+    private fun typeTextIntoCurrentChat(textToType: String): Boolean {
+        val dmHeight = resources.displayMetrics.heightPixels.coerceAtLeast(800)
+        val nodes = collectActiveAndWindowNodes()
+        val editables = nodes.filter { node ->
+            val cls = node.className?.toString().orEmpty()
+            node.isEditable || cls.contains("EditText", ignoreCase = true)
+        }.filter { node ->
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString()?.lowercase().orEmpty()
+            } else {
+                ""
+            }
+            !viewId.contains("search") && !hint.contains("cari") && !hint.contains("search")
+        }
+
+        if (editables.isEmpty()) return false
+
+        val bounds = Rect()
+        val target = editables.minByOrNull { node ->
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            node.getBoundsInScreen(bounds)
+            val isBottomHalf = bounds.bottom > dmHeight * 0.45f
+            val looksComposer = viewId.contains("entry") ||
+                viewId.contains("message") ||
+                viewId.contains("composer") ||
+                viewId.contains("chat_input") ||
+                viewId.contains("comment") ||
+                viewId.contains("input")
+            when {
+                looksComposer && isBottomHalf -> 0
+                looksComposer -> 1
+                node.isFocused && isBottomHalf -> 2
+                isBottomHalf -> 3
+                else -> 4
+            }
+        } ?: return false
+
+        clickNodeOrAncestor(target)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+
+        val currentText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && target.isShowingHintText) {
+            ""
+        } else {
+            target.text?.toString().orEmpty()
+        }
+        val finalText = if (currentText.isNotBlank() && !currentText.equals(textToType, ignoreCase = true)) {
+            "$currentText $textToType".trim()
+        } else {
+            textToType
+        }
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
+        }
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private suspend fun executeTabSwitch(tabTarget: String): Boolean {
         val normalized = tabTarget.trim().lowercase()
         repeat(8) {
-            val root = rootInActiveWindow ?: return@repeat
-            val nodes = collectAllNodes(root)
+            val nodes = collectActiveAndWindowNodes()
             val matching = nodes.filter { node ->
                 val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                (text == normalized || desc == normalized ||
-                    text.contains(normalized) || desc.contains(normalized)) &&
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val matchesReelsId = normalized == "reels" && (viewId.contains("clips_tab") || viewId.contains("reels_tab"))
+                val matchesText = text == normalized || desc == normalized ||
+                    text.contains(normalized) || desc.contains(normalized)
+                (matchesReelsId || matchesText) &&
                     (node.isClickable || findClickableParent(node) != null)
             }
             val candidate = matching.minByOrNull { node ->
@@ -132,8 +513,10 @@ class SyrionAccessibilityService : AccessibilityService() {
                 val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
                 val viewId = node.viewIdResourceName?.lowercase().orEmpty()
                 val isNavId = viewId.contains("tab") || viewId.contains("clips") ||
-                    viewId.contains("reels") || viewId.contains("nav") || viewId.contains("bottom")
-                val isExact = text == normalized || desc == normalized
+                    viewId.contains("reels") || viewId.contains("nav") || viewId.contains("bottom") ||
+                    viewId.contains("pivot")
+                val isExact = text == normalized || desc == normalized ||
+                    (normalized == "reels" && viewId.contains("clips_tab"))
                 when {
                     isExact && isNavId -> 0
                     isExact && !node.isSelected -> 1
@@ -144,10 +527,11 @@ class SyrionAccessibilityService : AccessibilityService() {
             }
             if (candidate != null && clickNodeOrAncestor(candidate)) {
                 Log.i(A11Y_TAG, "Clicked tab '$tabTarget'")
-                return
+                return true
             }
             delay(350L)
         }
+        return false
     }
 
     private suspend fun executeSearchAndOpen(
@@ -185,9 +569,9 @@ class SyrionAccessibilityService : AccessibilityService() {
             }
             editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
-            // Wait for search results (or press Enter for YouTube)
+            // Wait for search results (or press Enter for YouTube on API 30+)
             delay(650L)
-            if (!isChatOrGroup) {
+            if (!isChatOrGroup && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 runCatching {
                     editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 }
@@ -212,8 +596,7 @@ class SyrionAccessibilityService : AccessibilityService() {
     }
 
     private fun findSearchButtonNode(targetPackage: String): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val nodes = collectAllNodes(root)
+        val nodes = collectActiveAndWindowNodes()
         return nodes.firstOrNull { node ->
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
             val text = node.text?.toString()?.lowercase().orEmpty()
@@ -230,8 +613,7 @@ class SyrionAccessibilityService : AccessibilityService() {
     }
 
     private fun findSearchInputNode(): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val nodes = collectAllNodes(root)
+        val nodes = collectActiveAndWindowNodes()
         val editables = nodes.filter { node ->
             val cls = node.className?.toString().orEmpty()
             node.isEditable || cls.contains("EditText", ignoreCase = true)
@@ -247,8 +629,7 @@ class SyrionAccessibilityService : AccessibilityService() {
         excludeEditText: Boolean,
         preferSubtitle: String? = null
     ): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val nodes = collectAllNodes(root)
+        val nodes = collectActiveAndWindowNodes()
         val candidates = nodes.filter { node ->
             if (excludeEditText && (node.isEditable || node.className?.toString()?.contains("EditText", true) == true)) {
                 return@filter false
@@ -271,11 +652,19 @@ class SyrionAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectAllNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+    private fun collectActiveAndWindowNodes(): List<AccessibilityNodeInfo> {
         val out = mutableListOf<AccessibilityNodeInfo>()
+        val roots = buildList {
+            rootInActiveWindow?.let { add(it) }
+            runCatching { windows }.getOrNull().orEmpty().forEach { win ->
+                win.root?.let { root ->
+                    if (none { it == root }) add(root)
+                }
+            }
+        }
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty() && out.size < 450) {
+        roots.forEach { queue.add(it) }
+        while (queue.isNotEmpty() && out.size < 650) {
             val cur = queue.removeFirst()
             out.add(cur)
             for (i in 0 until cur.childCount) {
