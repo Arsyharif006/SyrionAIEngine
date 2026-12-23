@@ -436,6 +436,15 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         navigateTo(AppTab.BROWSER)
     }
 
+    fun openUrlInChromeTab(url: String, label: String = "") {
+        _cookiePopoverSite.value = null
+        _overlayMode.value = OverlayMode.HIDDEN
+        val clean = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+        val engine = com.example.browser.CustomTabsHelper.openUrlInChromeOrBrave(getApplication(), clean)
+        val targetName = label.ifBlank { "Halaman" }
+        showToast("Membuka $targetName di ${engine.displayLabel}")
+    }
+
     fun openNewBrowserTab(
         url: String = "https://www.google.com/",
         title: String = "Tab Baru"
@@ -563,7 +572,46 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteCookieSession(siteId: String, sessionId: String) {
         cookieVault.deleteSession(siteId, sessionId)
-        _cookiePopoverSite.value = sites.value.find { it.id == siteId }
+        val refreshed = sites.value.find { it.id == siteId }
+        _cookiePopoverSite.value = refreshed
+        if (_activeSite.value?.id == siteId) {
+            _activeSite.value = refreshed
+        }
+    }
+
+    fun renameCookieSession(siteId: String, sessionId: String, newName: String, newEmail: String) {
+        cookieVault.renameSession(siteId, sessionId, newName, newEmail)
+        val refreshed = sites.value.find { it.id == siteId }
+        _cookiePopoverSite.value = refreshed
+        if (_activeSite.value?.id == siteId) {
+            _activeSite.value = refreshed
+        }
+        showToast("Nama sesi cookie diperbarui")
+    }
+
+    fun detectedAccountHintForSite(siteId: String): String? =
+        cookieVault.getDetectedAccountHint(siteId)
+
+    fun onWebViewAccountIdentity(
+        pageUrl: String,
+        identifier: String,
+        fullName: String,
+        fromTypedHint: Boolean
+    ) {
+        val matchingSite = cookieVault.findSiteForUrl(pageUrl) ?: _activeSite.value ?: return
+        cookieVault.recordLiveAccountIdentity(
+            siteId = matchingSite.id,
+            rawIdentifier = identifier,
+            rawFullName = fullName,
+            fromTypedHint = fromTypedHint
+        )
+        val refreshed = sites.value.find { it.id == matchingSite.id }
+        if (_activeSite.value?.id == matchingSite.id && refreshed != null) {
+            _activeSite.value = refreshed
+        }
+        if (_cookiePopoverSite.value?.id == matchingSite.id && refreshed != null) {
+            _cookiePopoverSite.value = refreshed
+        }
     }
 
     fun addCustomSite(name: String, url: String, showInBubble: Boolean = true) {
@@ -720,14 +768,14 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             awaitExternalResolve = true
         )
         activePlayJob = viewModelScope.launch {
-            var resolved = withTimeoutOrNull(16_000L) {
+            var resolved = withTimeoutOrNull(12_000L) {
                 musicRepo.resolvePlayableTrack(track)
             } ?: track
 
             if (audioPlayer.state.value.currentTrack?.id != track.id) return@launch
 
             if (!musicRepo.hasValidDirectStream(resolved)) {
-                resolved = withTimeoutOrNull(18_000L) {
+                resolved = withTimeoutOrNull(8_500L) {
                     musicRepo.cacheStreamLocallyOrFallback(resolved, forceRefresh = false)
                 } ?: resolved
             }
@@ -1509,7 +1557,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         if (audioPlayer.state.value.currentTrack != null) {
             toggleLyricBubbleByDoubleTap()
         } else {
-            navigateTo(AppTab.CHAT_AI)
+            navigateTo(AppTab.HOME)
         }
     }
 
@@ -1529,9 +1577,11 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onBubbleLongPress() {
-        if (audioPlayer.state.value.currentTrack != null) {
-            navigateTo(AppTab.NOW_PLAYING)
+        _overlayMode.value = OverlayMode.HIDDEN
+        if (graph.voiceAssistant.hasRecordPermission()) {
+            graph.voiceAssistant.triggerOneShotCommand()
         } else {
+            showToast("Berikan izin mikrofon di Opsi untuk bicara ke Syrion")
             navigateTo(AppTab.SETTINGS)
         }
     }
@@ -1667,7 +1717,10 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importMediaToDocumentDraft(uris: List<Uri>) {
         viewModelScope.launch {
-            val imported = docRepo.importMediaUris(uris, replaceDraft = false)
+            val imported = docRepo.importMediaUris(
+                uris = uris,
+                replaceDraft = false
+            )
             if (imported.isNotEmpty()) {
                 showToast("${imported.size} lampiran ditambahkan ke draft")
             } else {
@@ -1686,27 +1739,6 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeDocumentPage(pageId: String) {
         docRepo.removeDraftPage(pageId)
-    }
-
-    fun removeBgForDocumentPage(pageId: String, mode: BgRemovalMode, sensitivity: Float) {
-        val target = docDraft.value.pages.firstOrNull { it.id == pageId } ?: return
-        viewModelScope.launch {
-            _isRemovingBg.value = true
-            val res = bgRemover.removeBackgroundFromFile(
-                filePath = target.localImagePath,
-                displayName = "Halaman",
-                mode = mode,
-                sensitivity = sensitivity
-            )
-            _isRemovingBg.value = false
-            res.onSuccess { item ->
-                _activeBgItem.value = item
-                docRepo.replaceDraftPageImage(pageId, item.resultPath)
-                showToast("Background foto dihapus (${item.modeLabel})")
-            }.onFailure { err ->
-                showToast(err.localizedMessage ?: "Gagal menghapus background")
-            }
-        }
     }
 
     fun generateCurrentDocument() {

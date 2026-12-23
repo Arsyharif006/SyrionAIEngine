@@ -42,9 +42,11 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 media3 = "1.11.1"
 mlkitSubjectSegmentation = "16.0.0-beta1"
+androidxBrowser = "1.8.0"
 
 
 [libraries]
+androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "androidxBrowser" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }

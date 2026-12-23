@@ -69,7 +69,7 @@ object DeviceAppLauncher {
             .mapNotNull { info ->
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                 if (pkg == context.packageName) return@mapNotNull null
-                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                val label = info.loadLabel(pm).toString().trim()
                 if (label.isBlank()) return@mapNotNull null
                 InstalledAppInfo(label = label, packageName = pkg)
             }

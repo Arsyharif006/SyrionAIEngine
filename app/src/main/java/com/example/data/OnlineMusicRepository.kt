@@ -57,7 +57,13 @@ private const val APPLE_RSS_ID_CHARTS_URL =
     "https://rss.marketingtools.apple.com/api/v2/id/music/most-played/25/songs.json"
 private const val APPLE_RSS_US_CHARTS_URL =
     "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/25/songs.json"
+private const val DEEZER_SEARCH_URL = "https://api.deezer.com/search/track?limit=25&q="
+private const val DEEZER_CHART_URL = "https://api.deezer.com/chart/0/tracks?limit=35"
+private const val ITUNES_SEARCH_URL = "https://itunes.apple.com/search?entity=song&limit=25&term="
 
+private const val YTM_HOME_URL = "https://music.youtube.com/"
+private const val YTM_WATCH_URL = "https://music.youtube.com/watch?v="
+private const val YTM_SEARCH_WEB_URL = "https://music.youtube.com/search?q="
 private const val YTM_SEARCH_URL =
     "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
 private const val YTM_PLAYER_URL =
@@ -67,6 +73,7 @@ private const val YT_SEARCH_URL =
     "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
 private const val YT_PLAYER_URL =
     "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+private const val CLIPTO_YT_API_URL = "https://www.clipto.com/api/youtube"
 
 private const val LRCLIB_BASE_URL = "https://lrclib.net/api"
 private const val LRCLIB_UA = "Syrion/2.0 (https://github.com/Arsyharif006/SyrionAIEngine)"
@@ -83,6 +90,10 @@ private const val SOUNDCLOUD_HOME_URL = "https://soundcloud.com"
 
 private const val DESKTOP_WEB_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+private const val MWEB_YT_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+private const val VISIONOS_YT_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 private const val IOS_YT_UA =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 private const val ANDROID_VR_YT_UA =
@@ -102,11 +113,29 @@ private fun resolveYoutubeUserAgentForUrl(url: String): String {
             url.contains("c=ANDROID_MUSIC", ignoreCase = true) -> ANDROID_MUSIC_YT_UA
             url.contains("c=ANDROID_VR", ignoreCase = true) -> ANDROID_VR_YT_UA
             url.contains("c=ANDROID", ignoreCase = true) -> ANDROID_YT_UA
-            url.contains("c=WEB", ignoreCase = true) || url.contains("c=TVHTML5", ignoreCase = true) -> DESKTOP_WEB_UA
+            url.contains("c=VISIONOS", ignoreCase = true) -> VISIONOS_YT_UA
+            url.contains("c=MWEB", ignoreCase = true) -> MWEB_YT_UA
+            url.contains("c=WEB_REMIX", ignoreCase = true) ||
+                url.contains("c=WEB", ignoreCase = true) ||
+                url.contains("c=TVHTML5", ignoreCase = true) -> DESKTOP_WEB_UA
             else -> ANDROID_VR_YT_UA
         }
     }
     return DESKTOP_WEB_UA
+}
+
+private fun resolveYoutubeRefererForUrl(url: String): String? {
+    if (!url.contains("googlevideo.com", ignoreCase = true)) return null
+    if (url.contains("manifest.googlevideo.com", ignoreCase = true)) return null
+    return when {
+        url.contains("c=WEB_REMIX", ignoreCase = true) || url.contains("c=MWEB", ignoreCase = true) ->
+            "https://music.youtube.com/"
+        url.contains("c=WEB", ignoreCase = true) ||
+            url.contains("c=TVHTML5", ignoreCase = true) ||
+            url.contains("c=VISIONOS", ignoreCase = true) ->
+            "https://www.youtube.com/"
+        else -> null
+    }
 }
 
 class OnlineMusicRepository(private val context: Context) {
@@ -117,13 +146,13 @@ class OnlineMusicRepository(private val context: Context) {
         .build()
 
     private val fastClient = client.newBuilder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
+        .connectTimeout(3_500, TimeUnit.MILLISECONDS)
+        .readTimeout(5_500, TimeUnit.MILLISECONDS)
         .build()
 
     private val ultraFastClient = client.newBuilder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(2_800, TimeUnit.MILLISECONDS)
+        .readTimeout(4_500, TimeUnit.MILLISECONDS)
         .build()
 
     @Volatile
@@ -135,6 +164,14 @@ class OnlineMusicRepository(private val context: Context) {
     private var cachedYoutubeVisitorData: String = ""
     @Volatile
     private var youtubeVisitorFetchedAtMs: Long = 0L
+    @Volatile
+    private var cachedYtmApiKey: String = ""
+    @Volatile
+    private var cachedYtmClientVersion: String = "1.20250505.01.00"
+    @Volatile
+    private var cachedYtmSts: Int = 0
+    @Volatile
+    private var ytmConfigFetchedAtMs: Long = 0L
 
     @Volatile
     private var cachedInvidiousHosts: List<String> = emptyList()
@@ -365,14 +402,12 @@ class OnlineMusicRepository(private val context: Context) {
         coroutineScope {
             val updatedMap = toHydrate.map { track ->
                 async {
-                    val embedMeta = if (track.id.startsWith("sp_")) {
-                        fetchSpotifyTrackMetadata(track.id.removePrefix("sp_"))
-                    } else null
                     val query = "${track.title} ${track.artist}".trim()
-                    val found = embedMeta
-                        ?: searchSpotifyPathfinder(query, limit = 2).firstOrNull()
-                        ?: searchYoutubeMusicOfficialSongs(query, limit = 2).firstOrNull()
-                        ?: searchJioSaavnOfficial(query, limit = 2).firstOrNull()
+                    val found = kotlinx.coroutines.withTimeoutOrNull(2_400L) {
+                        searchDeezerTracks(query, limit = 2, allowVariants = true).firstOrNull()
+                            ?: searchItunesTracks(query, limit = 2, allowVariants = true).firstOrNull()
+                            ?: searchYoutubeMusicOfficialSongs(query, limit = 2).firstOrNull()
+                    }
                     if (found != null) {
                         track.id to track.copy(
                             artworkUrl = track.artworkUrl.ifBlank { found.artworkUrl },
@@ -436,16 +471,6 @@ class OnlineMusicRepository(private val context: Context) {
                 isExpiredStreamUrl(resolved.streamUrl) || resolved.streamUrl in excludeUrls)
 
         if (needsResolve) {
-            if (resolved.id.startsWith("sp_") && (resolved.durationMs <= 0L || resolved.durationMs == 205_000L || resolved.artworkUrl.isBlank())) {
-                kotlinx.coroutines.withTimeoutOrNull(2_400L) {
-                    fetchSpotifyTrackMetadata(resolved.id.removePrefix("sp_"))
-                }?.let { spMeta ->
-                    resolved = resolved.copy(
-                        artworkUrl = resolved.artworkUrl.ifBlank { spMeta.artworkUrl },
-                        durationMs = if (spMeta.durationMs > 0L) spMeta.durationMs else resolved.durationMs
-                    )
-                }
-            }
             val matchExpectedDur = if (resolved.album.contains("Charts", true) && resolved.durationMs == 205_000L) {
                 0L
             } else {
@@ -453,7 +478,7 @@ class OnlineMusicRepository(private val context: Context) {
             }
 
             val matchedTrack = raceNonNullTracks(
-                14_000L,
+                11_000L,
                 {
                     if (resolved.id.startsWith("ytm_")) {
                         val vid = resolved.id.removePrefix("ytm_")
@@ -464,32 +489,6 @@ class OnlineMusicRepository(private val context: Context) {
                         searchYoutubeMusicFull(resolved.title, resolved.artist, matchExpectedDur, limit = 2)
                             .firstOrNull { it.streamUrl !in excludeUrls }
                     }
-                },
-                {
-                    if (resolved.id.startsWith("kw_")) {
-                        val rid = resolved.id.removePrefix("kw_")
-                        MusicStreamProviders.resolveKuwoStreamUrl(ultraFastClient, rid)
-                            ?.takeIf { url ->
-                                url !in excludeUrls &&
-                                    MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, url, minTotalBytes = 550_000L)
-                            }
-                            ?.let { url -> resolved.copy(streamUrl = url, audioSpec = "Studio MP3 · Full") }
-                    } else {
-                        MusicStreamProviders.findKuwoBestMatch(
-                            ultraFastClient,
-                            resolved.title,
-                            resolved.artist,
-                            matchExpectedDur
-                        )?.takeIf { it.streamUrl !in excludeUrls }
-                    }
-                },
-                {
-                    findBilibiliFullMatch(resolved.title, resolved.artist, matchExpectedDur)
-                        ?.takeIf { it.streamUrl !in excludeUrls }
-                },
-                {
-                    findSoundCloudFullMatch(resolved.title, resolved.artist, matchExpectedDur)
-                        ?.takeIf { it.streamUrl !in excludeUrls }
                 },
                 {
                     findJioSaavnCandidates(resolved.title, resolved.artist, matchExpectedDur, limit = 3)
@@ -635,18 +634,13 @@ class OnlineMusicRepository(private val context: Context) {
 
         val matchDur = if (track.album.contains("Charts", true) && track.durationMs == 205_000L) 0L else track.durationMs
         coroutineScope {
-            val kuwoDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(4_500L) {
-                    listOfNotNull(MusicStreamProviders.findKuwoBestMatch(ultraFastClient, track.title, track.artist, matchDur))
-                }.orEmpty()
-            }
             val saavnDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                kotlinx.coroutines.withTimeoutOrNull(3_200L) {
                     findJioSaavnCandidates(track.title, track.artist, matchDur, limit = 3)
                 }.orEmpty()
             }
             val ytDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                kotlinx.coroutines.withTimeoutOrNull(4_500L) {
                     val out = mutableListOf<MusicTrack>()
                     if (track.id.startsWith("ytm_")) {
                         resolveYoutubeAudioStream(track.id.removePrefix("ytm_"))?.let { u ->
@@ -657,26 +651,13 @@ class OnlineMusicRepository(private val context: Context) {
                     out
                 }.orEmpty()
             }
-            val scDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(5_000L) {
-                    findSoundCloudCandidates(track.title, track.artist, matchDur, limit = 2)
-                }.orEmpty()
-            }
-            val biliDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(5_000L) {
-                    findBilibiliCandidates(track.title, track.artist, matchDur, limit = 2)
-                }.orEmpty()
-            }
             val audiusDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                kotlinx.coroutines.withTimeoutOrNull(3_000L) {
                     listOfNotNull(MusicStreamProviders.findAudiusBestMatch(ultraFastClient, track.title, track.artist, matchDur))
                 }.orEmpty()
             }
 
-            candidates += kuwoDeferred.await()
             candidates += ytDeferred.await()
-            candidates += biliDeferred.await()
-            candidates += scDeferred.await()
             candidates += saavnDeferred.await()
             candidates += audiusDeferred.await()
         }
@@ -779,10 +760,9 @@ class OnlineMusicRepository(private val context: Context) {
                 .url(url)
                 .header("User-Agent", ua)
                 .header("Accept", "*/*")
-            if (!referer.isNullOrBlank()) {
-                reqBuilder.header("Referer", referer)
-            } else if (url.contains("googlevideo.com", ignoreCase = true)) {
-                reqBuilder.header("Referer", "https://www.youtube.com/")
+            val effectiveReferer = referer ?: resolveYoutubeRefererForUrl(url)
+            if (!effectiveReferer.isNullOrBlank()) {
+                reqBuilder.header("Referer", effectiveReferer)
             }
             if (!cookie.isNullOrBlank()) reqBuilder.header("Cookie", cookie)
 
@@ -1082,10 +1062,9 @@ class OnlineMusicRepository(private val context: Context) {
     }
 
     /**
-     * Unified official-song + lyric search (YouTube Music, Spotify, Tidal, LRCLIB, JioSaavn):
-     * - Ranks results deterministically using exact title/artist match, lyric overlap, and multi-catalog consensus
-     *   so the original hit by the primary artist (e.g. Katy Perry - The One That Got Away) always ranks #1.
-     * - Zero 30-second previews are ever returned.
+     * Fast official-catalog + lyric search (Deezer API, iTunes API, YouTube Music InnerTube, JioSaavn Direct, LRCLIB):
+     * - Completes in ~0.5-2.5s without scraping Spotify HTML, Chinese Kuwo/Bilibili servers, or 30-request lyric fan-outs.
+     * - Zero 30-second previews are ever stored or returned.
      */
     suspend fun searchOnlineMusic(query: String, lyricsOnly: Boolean = false): List<MusicTrack> =
         withContext(Dispatchers.IO) {
@@ -1095,58 +1074,43 @@ class OnlineMusicRepository(private val context: Context) {
             val wordCount = cleanQuery.split(Regex("""\s+""")).count { it.isNotBlank() }
 
             coroutineScope {
-                val ytmDeferred = async {
-                    kotlinx.coroutines.withTimeoutOrNull(6_000L) {
-                        searchYoutubeMusicOfficialSongs(cleanQuery, limit = 25)
-                    }.orEmpty()
-                }
-                val spotifyDeferred = async {
-                    kotlinx.coroutines.withTimeoutOrNull(5_500L) {
-                        searchSpotifyPathfinder(cleanQuery, limit = 25)
-                    }.orEmpty()
-                }
-                val tidalDeferred = async {
-                    kotlinx.coroutines.withTimeoutOrNull(3_200L) {
-                        MusicStreamProviders.searchTidalHiFi(ultraFastClient, cleanQuery, limit = 15, allowVariants = allowVariants)
-                    }.orEmpty()
-                }
-                val kuwoDeferred = async {
+                val deezerDeferred = async {
                     if (!lyricsOnly) {
-                        kotlinx.coroutines.withTimeoutOrNull(4_200L) {
-                            MusicStreamProviders.searchKuwoTracks(ultraFastClient, cleanQuery, limit = 12, allowVariants = allowVariants)
+                        kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                            searchDeezerTracks(cleanQuery, limit = 25, allowVariants = allowVariants)
                         }.orEmpty()
                     } else emptyList()
                 }
-                val saavnDeferred = async {
-                    kotlinx.coroutines.withTimeoutOrNull(4_200L) {
-                        searchJioSaavnOfficial(cleanQuery, limit = 18)
+                val itunesDeferred = async {
+                    if (!lyricsOnly) {
+                        kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                            searchItunesTracks(cleanQuery, limit = 25, allowVariants = allowVariants)
+                        }.orEmpty()
+                    } else emptyList()
+                }
+                val ytmDeferred = async {
+                    kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                        searchYoutubeMusicOfficialSongs(cleanQuery, limit = 22)
                     }.orEmpty()
                 }
+                val saavnDeferred = async {
+                    if (!lyricsOnly) {
+                        kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                            MusicStreamProviders.searchJioSaavnDirect(ultraFastClient, cleanQuery, limit = 15, allowVariants = allowVariants)
+                        }.orEmpty()
+                    } else emptyList()
+                }
                 val lyricDeferred = async {
-                    if (lyricsOnly || wordCount >= 3) {
-                        kotlinx.coroutines.withTimeoutOrNull(5_200L) {
-                            searchByLyrics(cleanQuery, limit = 16)
+                    if (lyricsOnly || wordCount >= 5) {
+                        kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                            searchByLyrics(cleanQuery, limit = 12)
                         }.orEmpty()
                     } else emptyList()
                 }
                 val ytLyricFallbackDeferred = async {
-                    if (lyricsOnly || wordCount >= 4) {
-                        kotlinx.coroutines.withTimeoutOrNull(5_200L) {
-                            searchYoutubeMusicOfficialSongs("$cleanQuery lyrics", limit = 12)
-                        }.orEmpty()
-                    } else emptyList()
-                }
-                val audiusDeferred = async {
-                    if (!lyricsOnly) {
-                        kotlinx.coroutines.withTimeoutOrNull(4_200L) {
-                            MusicStreamProviders.searchAudiusTracks(fastClient, cleanQuery, limit = 12, allowVariants = allowVariants)
-                        }.orEmpty()
-                    } else emptyList()
-                }
-                val soundCloudDeferred = async {
-                    if (!lyricsOnly) {
-                        kotlinx.coroutines.withTimeoutOrNull(4_500L) {
-                            searchSoundCloudCatalog(cleanQuery, limit = 12, allowVariants = allowVariants)
+                    if (lyricsOnly || wordCount >= 5) {
+                        kotlinx.coroutines.withTimeoutOrNull(2_800L) {
+                            searchYoutubeMusicOfficialSongs("$cleanQuery lyrics", limit = 10)
                         }.orEmpty()
                     } else emptyList()
                 }
@@ -1155,23 +1119,20 @@ class OnlineMusicRepository(private val context: Context) {
                     query = cleanQuery,
                     lyricsOnly = lyricsOnly,
                     allowVariants = allowVariants,
+                    deezerTracks = deezerDeferred.await(),
+                    itunesTracks = itunesDeferred.await(),
                     ytmTracks = ytmDeferred.await(),
-                    spotifyTracks = spotifyDeferred.await(),
-                    tidalTracks = tidalDeferred.await(),
                     saavnTracks = saavnDeferred.await(),
                     lyricTracks = lyricDeferred.await(),
-                    ytLyricTracks = ytLyricFallbackDeferred.await(),
-                    audiusTracks = audiusDeferred.await() + kuwoDeferred.await(),
-                    soundCloudTracks = soundCloudDeferred.await()
+                    ytLyricTracks = ytLyricFallbackDeferred.await()
                 )
                 if (ranked.isNotEmpty()) return@coroutineScope ranked
             }
 
-            // Final fallback: direct LRCLIB lyric match
-            searchByLyrics(cleanQuery, limit = 20)
+            searchByLyrics(cleanQuery, limit = 15)
         }
 
-    suspend fun searchByLyrics(query: String, limit: Int = 14): List<MusicTrack> = withContext(Dispatchers.IO) {
+    suspend fun searchByLyrics(query: String, limit: Int = 12): List<MusicTrack> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         val allowVariants = isLikelyNonOriginalVariant(cleanQuery)
         val candidates = searchLyricsCandidates(cleanQuery)
@@ -1188,17 +1149,15 @@ class OnlineMusicRepository(private val context: Context) {
                 async {
                     val q = "${cand.title} ${cand.artist}".trim()
                     val expectedDurMs = cand.durationSec * 1000L
-                    // Resolve artwork & stream ID from YTM/Spotify first; ONLY accept meta if title + artist actually match!
-                    val officialMeta = if (idx < 10) {
-                        val pool = (
-                            searchYoutubeMusicOfficialSongs(q, limit = 3) +
-                                searchSpotifyPathfinder(q, limit = 3) +
-                                searchJioSaavnOfficial(q, limit = 2)
-                            )
-                        pool.filter { meta ->
-                            val s = scoreTrackMatch(meta, cand.title, cand.artist, expectedDurMs)
-                            s >= 18 && (allowVariants || !isLikelyNonOriginalVariant("${meta.title} ${meta.artist} ${meta.album}"))
-                        }.maxByOrNull { scoreTrackMatch(it, cand.title, cand.artist, expectedDurMs) }
+                    val officialMeta = if (idx < 4) {
+                        kotlinx.coroutines.withTimeoutOrNull(2_200L) {
+                            val pool = searchDeezerTracks(q, limit = 2, allowVariants = allowVariants) +
+                                searchYoutubeMusicOfficialSongs(q, limit = 2)
+                            pool.filter { meta ->
+                                val s = scoreTrackMatch(meta, cand.title, cand.artist, expectedDurMs)
+                                s >= 18 && (allowVariants || !isLikelyNonOriginalVariant("${meta.title} ${meta.artist} ${meta.album}"))
+                            }.maxByOrNull { scoreTrackMatch(it, cand.title, cand.artist, expectedDurMs) }
+                        }
                     } else null
 
                     val snippet = extractMatchingLyricSnippet(
@@ -1239,23 +1198,23 @@ class OnlineMusicRepository(private val context: Context) {
             else -> "Lady Gaga Bruno Mars The Weeknd"
         }
         coroutineScope {
-            val spDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(4_800L) {
-                    searchSpotifyPathfinder(searchQuery, limit = 12)
+            val deezerDeferred = async {
+                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                    searchDeezerTracks(searchQuery, limit = 14, allowVariants = false)
+                }.orEmpty()
+            }
+            val itunesDeferred = async {
+                kotlinx.coroutines.withTimeoutOrNull(2_600L) {
+                    searchItunesTracks(searchQuery, limit = 14, allowVariants = false)
                 }.orEmpty()
             }
             val ytmDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(4_800L) {
+                kotlinx.coroutines.withTimeoutOrNull(2_800L) {
                     searchYoutubeMusicOfficialSongs(searchQuery, limit = 12)
                 }.orEmpty()
             }
-            val saavnDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(3_800L) {
-                    searchJioSaavnOfficial(searchQuery, limit = 6)
-                }.orEmpty()
-            }
 
-            (spDeferred.await() + ytmDeferred.await() + saavnDeferred.await())
+            (deezerDeferred.await() + itunesDeferred.await() + ytmDeferred.await())
                 .filter { !isLikelyNonOriginalVariant("${it.title} ${it.artist}") }
                 .distinctBy { it.id }
                 .distinctBy { "${normalizeKeyText(it.title)}_${normalizeArtistKey(it.artist)}" }
@@ -1264,31 +1223,31 @@ class OnlineMusicRepository(private val context: Context) {
 
     suspend fun fetchDeezerChart(): List<MusicTrack> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val spotifyChartsDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(5_500L) {
-                    fetchSpotifyGlobalCharts()
+            val deezerChartDeferred = async {
+                kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                    fetchDeezerGlobalCharts()
                 }.orEmpty()
             }
             val appleIdChartsDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                kotlinx.coroutines.withTimeoutOrNull(3_000L) {
                     fetchAppleMusicTopCharts(APPLE_RSS_ID_CHARTS_URL, genreLabel = "Indonesia Top", limit = 20)
                 }.orEmpty()
             }
             val appleUsChartsDeferred = async {
-                kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                kotlinx.coroutines.withTimeoutOrNull(3_000L) {
                     fetchAppleMusicTopCharts(APPLE_RSS_US_CHARTS_URL, genreLabel = "Global Top", limit = 20)
                 }.orEmpty()
             }
 
             val starterHits = curatedPopularStarterTracks()
-            val spCharts = spotifyChartsDeferred.await()
+            val dzCharts = deezerChartDeferred.await()
             val appleId = appleIdChartsDeferred.await()
             val appleUs = appleUsChartsDeferred.await()
 
             val chartBuckets = listOf(
                 starterHits.take(6),
+                dzCharts,
                 appleId,
-                spCharts,
                 appleUs,
                 starterHits.drop(6)
             )
@@ -1306,36 +1265,10 @@ class OnlineMusicRepository(private val context: Context) {
                 .distinctBy { "${normalizeKeyText(it.title)}_${normalizeArtistKey(it.artist)}" }
                 .take(45)
             if (combined.isNotEmpty()) {
-                // Hydrate artwork for top chart entries missing covers
-                return@coroutineScope hydrateChartMetadataSubset(combined)
+                return@coroutineScope combined
             }
         }
         curatedPopularStarterTracks()
-    }
-
-    private suspend fun hydrateChartMetadataSubset(tracks: List<MusicTrack>): List<MusicTrack> = coroutineScope {
-        val updated = tracks.mapIndexed { idx, track ->
-            async {
-                if (idx < 14 && (track.artworkUrl.isBlank() || (track.id.startsWith("sp_") && track.durationMs == 205_000L))) {
-                    val meta = if (track.id.startsWith("sp_")) {
-                        kotlinx.coroutines.withTimeoutOrNull(2_200L) {
-                            fetchSpotifyTrackMetadata(track.id.removePrefix("sp_"))
-                        }
-                    } else {
-                        kotlinx.coroutines.withTimeoutOrNull(2_200L) {
-                            searchSpotifyPathfinder("${track.title} ${track.artist}", limit = 1).firstOrNull()
-                        }
-                    }
-                    if (meta != null) {
-                        track.copy(
-                            artworkUrl = track.artworkUrl.ifBlank { meta.artworkUrl },
-                            durationMs = if (meta.durationMs > 30_000L) meta.durationMs else track.durationMs
-                        )
-                    } else track
-                } else track
-            }
-        }.awaitAll()
-        updated
     }
 
     // --- 1. JioSaavn Direct Official Web API (320kbps AAC via DES-ECB) ---
@@ -1524,15 +1457,83 @@ class OnlineMusicRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    // --- 2B. Deezer & iTunes Official Fast Catalog Search & Charts ---
+
+    private fun searchDeezerTracks(query: String, limit: Int, allowVariants: Boolean): List<MusicTrack> {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        return runCatching {
+            val req = Request.Builder()
+                .url("$DEEZER_SEARCH_URL$encoded")
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept", "application/json")
+                .build()
+            ultraFastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                parseDeezerTracksResponse(resp.body?.string().orEmpty(), genreLabel = "Official", allowVariants = allowVariants, limit = limit)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Deezer search failed for $query", e)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchDeezerGlobalCharts(): List<MusicTrack> {
+        return runCatching {
+            val req = Request.Builder()
+                .url(DEEZER_CHART_URL)
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept", "application/json")
+                .build()
+            ultraFastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                parseDeezerTracksResponse(resp.body?.string().orEmpty(), genreLabel = "Global Top", allowVariants = false, limit = 30)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Deezer chart fetch failed", e)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun searchItunesTracks(query: String, limit: Int, allowVariants: Boolean): List<MusicTrack> {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        return runCatching {
+            val req = Request.Builder()
+                .url("$ITUNES_SEARCH_URL$encoded&country=ID")
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept", "application/json")
+                .build()
+            val idHits = ultraFastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList()
+                else parseItunesSearchResponse(resp.body?.string().orEmpty(), allowVariants = allowVariants, limit = limit)
+            }
+            if (idHits.isNotEmpty()) return@runCatching idHits
+
+            val usReq = Request.Builder()
+                .url("$ITUNES_SEARCH_URL$encoded&country=US")
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept", "application/json")
+                .build()
+            ultraFastClient.newCall(usReq).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList()
+                else parseItunesSearchResponse(resp.body?.string().orEmpty(), allowVariants = allowVariants, limit = limit)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "iTunes search failed for $query", e)
+        }.getOrDefault(emptyList())
+    }
+
     // --- 3. YouTube Music Official InnerTube + Federated Piped/Invidious Registries ---
 
     private fun searchYoutubeMusicOfficialSongs(query: String, limit: Int): List<MusicTrack> {
+        val cfg = ensureYtmWebConfig()
+        val apiKey = cfg.apiKey
+        val visitorData = cfg.visitorData
+        val clientVersion = cfg.clientVersion.ifBlank { "1.20250505.01.00" }
         try {
             val payload = JSONObject().apply {
                 put("context", JSONObject().apply {
                     put("client", JSONObject().apply {
                         put("clientName", "WEB_REMIX")
-                        put("clientVersion", "1.20250505.01.00")
+                        put("clientVersion", clientVersion)
+                        if (visitorData.isNotBlank()) put("visitorData", visitorData)
                         put("hl", "en")
                         put("gl", "US")
                     })
@@ -1541,16 +1542,21 @@ class OnlineMusicRepository(private val context: Context) {
                 put("params", YTM_SONGS_FILTER_PARAMS)
             }.toString()
 
-            val req = Request.Builder()
-                .url(YTM_SEARCH_URL)
+            val searchEndpoint = if (apiKey.isNotBlank()) "$YTM_SEARCH_URL&key=$apiKey" else YTM_SEARCH_URL
+            val reqBuilder = Request.Builder()
+                .url(searchEndpoint)
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .header("Content-Type", "application/json")
                 .header("User-Agent", DESKTOP_WEB_UA)
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", clientVersion)
                 .header("Origin", "https://music.youtube.com")
                 .header("Referer", "https://music.youtube.com/")
-                .build()
+            if (visitorData.isNotBlank()) {
+                reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+            }
 
-            fastClient.newCall(req).execute().use { resp ->
+            ultraFastClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val items = parseYoutubeMusicSongsSearch(resp.body?.string().orEmpty(), limit)
                     if (items.isNotEmpty()) return items
@@ -1560,9 +1566,30 @@ class OnlineMusicRepository(private val context: Context) {
             Log.w(TAG, "YouTube Music InnerTube search failed for $query", e)
         }
 
-        val topicHits = searchYoutubeOfficialTopicFallback(query, limit)
-        if (topicHits.isNotEmpty()) return topicHits
-        return searchYoutubeMusicViaPipedPool(query, limit)
+        val scraped = scrapeYoutubeMusicSearchHtml(query, limit)
+        if (scraped.isNotEmpty()) return scraped
+
+        val piped = searchYoutubeMusicViaPipedPool(query, limit)
+        if (piped.isNotEmpty()) return piped
+
+        return searchYoutubeOfficialTopicFallback(query, limit)
+    }
+
+    private fun scrapeYoutubeMusicSearchHtml(query: String, limit: Int): List<MusicTrack> {
+        return runCatching {
+            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+            val req = Request.Builder()
+                .url("$YTM_SEARCH_WEB_URL$encoded")
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", YTM_HOME_URL)
+                .build()
+            ultraFastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val html = resp.body?.string().orEmpty()
+                parseYoutubeMusicSearchHtml(html, limit)
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun getHealthyPipedHosts(): List<String> {
@@ -1834,6 +1861,57 @@ class OnlineMusicRepository(private val context: Context) {
         val playerEndpoint: String = YT_PLAYER_URL
     )
 
+    private fun ensureYtmWebConfig(forceRefresh: Boolean = false): YtmWebConfig {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh &&
+            cachedYoutubeVisitorData.isNotBlank() &&
+            cachedYtmApiKey.isNotBlank() &&
+            (now - ytmConfigFetchedAtMs) < 30 * 60_000L
+        ) {
+            return YtmWebConfig(
+                visitorData = cachedYoutubeVisitorData,
+                apiKey = cachedYtmApiKey,
+                clientVersion = cachedYtmClientVersion,
+                sts = cachedYtmSts
+            )
+        }
+
+        // Direct no-login scrape of https://music.youtube.com/ to obtain visitorData, apiKey, clientVersion & STS
+        runCatching {
+            val req = Request.Builder()
+                .url(YTM_HOME_URL)
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            ultraFastClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val parsed = parseYtmConfigFromHtml(resp.body?.string().orEmpty())
+                    if (parsed.visitorData.isNotBlank()) {
+                        cachedYoutubeVisitorData = parsed.visitorData
+                        youtubeVisitorFetchedAtMs = now
+                    }
+                    if (parsed.apiKey.isNotBlank()) cachedYtmApiKey = parsed.apiKey
+                    if (parsed.clientVersion.isNotBlank()) cachedYtmClientVersion = parsed.clientVersion
+                    if (parsed.sts > 0) cachedYtmSts = parsed.sts
+                    if (parsed.visitorData.isNotBlank() || parsed.apiKey.isNotBlank()) {
+                        ytmConfigFetchedAtMs = now
+                    }
+                }
+            }
+        }
+
+        if (cachedYoutubeVisitorData.isBlank()) {
+            ensureYoutubeVisitorData()
+        }
+        return YtmWebConfig(
+            visitorData = cachedYoutubeVisitorData,
+            apiKey = cachedYtmApiKey,
+            clientVersion = cachedYtmClientVersion,
+            sts = cachedYtmSts
+        )
+    }
+
     private fun ensureYoutubeVisitorData(): String {
         val now = System.currentTimeMillis()
         if (cachedYoutubeVisitorData.isNotBlank() && (now - youtubeVisitorFetchedAtMs) < 30 * 60_000L) {
@@ -1897,6 +1975,26 @@ class OnlineMusicRepository(private val context: Context) {
         }
         val hlsManifest = streaming.optString("hlsManifestUrl", "")
         if (hlsManifest.startsWith("http")) return hlsManifest
+
+        val muxed = streaming.optJSONArray("formats")
+        if (muxed != null) {
+            var bestMuxedUrl = ""
+            var bestBitrate = -1L
+            for (i in 0 until muxed.length()) {
+                val f = muxed.optJSONObject(i) ?: continue
+                val url = f.optString("url", "")
+                if (!url.startsWith("http")) continue
+                val hasAudio = f.optInt("audioChannels", 0) > 0 ||
+                    f.optString("audioQuality", "").isNotBlank() ||
+                    f.optInt("itag", 0) in setOf(18, 22, 37, 43)
+                val br = f.optLong("bitrate", 0L)
+                if (hasAudio && br >= bestBitrate) {
+                    bestBitrate = br
+                    bestMuxedUrl = url
+                }
+            }
+            if (bestMuxedUrl.isNotBlank()) return bestMuxedUrl
+        }
         return null
     }
 
@@ -1931,7 +2029,7 @@ class OnlineMusicRepository(private val context: Context) {
         val cookie = readCookieSyncOnMain { cm ->
             val ytCookie = cm.getCookie("https://www.youtube.com").orEmpty()
             val ytmCookie = cm.getCookie("https://music.youtube.com").orEmpty()
-            ytCookie.ifBlank { ytmCookie }
+            ytmCookie.ifBlank { ytCookie }
         }
         if (cookie.isBlank()) return "" to ""
 
@@ -1941,7 +2039,7 @@ class OnlineMusicRepository(private val context: Context) {
 
         val ts = System.currentTimeMillis() / 1000L
         val digest = MessageDigest.getInstance("SHA-1")
-            .digest("$ts $sapisid https://www.youtube.com".toByteArray(Charsets.UTF_8))
+            .digest("$ts $sapisid https://music.youtube.com".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         return cookie to "SAPISIDHASH ${ts}_${digest}"
     }
@@ -1949,7 +2047,9 @@ class OnlineMusicRepository(private val context: Context) {
     private fun fetchYoutubeInnerTubeAudio(
         videoId: String,
         spec: InnerTubeClientSpec,
-        visitorData: String
+        visitorData: String,
+        apiKey: String = "",
+        sts: Int = 0
     ): String? {
         return runCatching {
             val clientObj = JSONObject().apply {
@@ -1977,16 +2077,29 @@ class OnlineMusicRepository(private val context: Context) {
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
                 put("context", contextObj)
+                if (sts > 0) {
+                    put("playbackContext", JSONObject().apply {
+                        put("contentPlaybackContext", JSONObject().apply {
+                            put("signatureTimestamp", sts)
+                        })
+                    })
+                }
             }.toString()
 
-            val (ytCookie, authHeader) = getYoutubeCookieAndAuth()
             val endpointOrigin = if (spec.playerEndpoint == YTM_PLAYER_URL) {
                 "https://music.youtube.com"
             } else {
                 "https://www.youtube.com"
             }
+            val targetUrl = if (apiKey.isNotBlank() && !spec.playerEndpoint.contains("key=")) {
+                "${spec.playerEndpoint}&key=$apiKey"
+            } else {
+                spec.playerEndpoint
+            }
+            val useWebCookies = spec.name.startsWith("WEB") || spec.name.startsWith("TVHTML5")
+            val (ytCookie, authHeader) = if (useWebCookies) getYoutubeCookieAndAuth() else ("" to "")
             val reqBuilder = Request.Builder()
-                .url(spec.playerEndpoint)
+                .url(targetUrl)
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .header("Content-Type", "application/json")
                 .header("User-Agent", spec.userAgent)
@@ -2012,13 +2125,55 @@ class OnlineMusicRepository(private val context: Context) {
                 val candidateUrl = pickBestAudioFromStreamingData(root.optJSONObject("streamingData"))
                     ?: return@use null
                 val playerUa = resolveYoutubeUserAgentForUrl(candidateUrl)
+                val playerReferer = resolveYoutubeRefererForUrl(candidateUrl)
                 candidateUrl.takeIf {
                     MusicStreamProviders.verifyPlayableStreamUrl(
                         http = ultraFastClient,
                         url = it,
                         userAgent = playerUa,
-                        referer = "https://www.youtube.com/",
-                        minTotalBytes = 520_000L
+                        referer = playerReferer,
+                        minTotalBytes = 150_000L
+                    )
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun scrapeYoutubeMusicWatchPageAudio(videoId: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url("$YTM_WATCH_URL$videoId")
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", YTM_HOME_URL)
+                .build()
+            ultraFastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val html = resp.body?.string().orEmpty()
+                val cfg = parseYtmConfigFromHtml(html)
+                val now = System.currentTimeMillis()
+                if (cfg.visitorData.isNotBlank()) {
+                    cachedYoutubeVisitorData = cfg.visitorData
+                    youtubeVisitorFetchedAtMs = now
+                }
+                if (cfg.apiKey.isNotBlank()) cachedYtmApiKey = cfg.apiKey
+                if (cfg.sts > 0) cachedYtmSts = cfg.sts
+
+                val playerJson = parseYoutubePlayerResponseFromHtml(html) ?: return@use null
+                val status = playerJson.optJSONObject("playabilityStatus")?.optString("status", "").orEmpty()
+                if (status != "OK" && status.isNotBlank()) return@use null
+                val url = pickBestAudioFromStreamingData(playerJson.optJSONObject("streamingData"))
+                    ?: return@use null
+                val playerUa = resolveYoutubeUserAgentForUrl(url)
+                val playerReferer = resolveYoutubeRefererForUrl(url)
+                url.takeIf {
+                    MusicStreamProviders.verifyPlayableStreamUrl(
+                        http = ultraFastClient,
+                        url = it,
+                        userAgent = playerUa,
+                        referer = playerReferer,
+                        minTotalBytes = 150_000L
                     )
                 }
             }
@@ -2027,63 +2182,81 @@ class OnlineMusicRepository(private val context: Context) {
 
     private fun scrapeYoutubeWatchPageAudio(videoId: String): String? {
         return runCatching {
-            val (ytCookie, _) = getYoutubeCookieAndAuth()
-            val reqBuilder = Request.Builder()
+            val req = Request.Builder()
                 .url("https://m.youtube.com/watch?v=$videoId")
-                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("User-Agent", MWEB_YT_UA)
                 .header("Accept-Language", "en-US,en;q=0.9")
-            if (ytCookie.isNotBlank()) reqBuilder.header("Cookie", ytCookie)
-            ultraFastClient.newCall(reqBuilder.build()).execute().use { resp ->
+                .build()
+            ultraFastClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val html = resp.body?.string().orEmpty()
-                val marker = "ytInitialPlayerResponse = "
-                val startIdx = html.indexOf(marker)
-                if (startIdx < 0) return@use null
-                val jsonStart = html.indexOf('{', startIdx + marker.length)
-                if (jsonStart < 0) return@use null
-                var depth = 0
-                var inString = false
-                var escaped = false
-                var jsonEnd = -1
-                for (i in jsonStart until minOf(html.length, jsonStart + 450_000)) {
-                    val ch = html[i]
-                    if (escaped) {
-                        escaped = false
-                    } else if (ch == '\\' && inString) {
-                        escaped = true
-                    } else if (ch == '"') {
-                        inString = !inString
-                    } else if (!inString) {
-                        if (ch == '{') depth++
-                        else if (ch == '}') {
-                            depth--
-                            if (depth == 0) {
-                                jsonEnd = i + 1
-                                break
-                            }
-                        }
-                    }
-                }
-                if (jsonEnd <= jsonStart) return@use null
-                val playerJson = JSONObject(html.substring(jsonStart, jsonEnd))
+                val playerJson = parseYoutubePlayerResponseFromHtml(html) ?: return@use null
                 val url = pickBestAudioFromStreamingData(playerJson.optJSONObject("streamingData"))
                     ?: return@use null
                 val playerUa = resolveYoutubeUserAgentForUrl(url)
+                val playerReferer = resolveYoutubeRefererForUrl(url)
                 url.takeIf {
                     MusicStreamProviders.verifyPlayableStreamUrl(
                         http = ultraFastClient,
                         url = it,
                         userAgent = playerUa,
-                        referer = "https://www.youtube.com/",
-                        minTotalBytes = 520_000L
+                        referer = playerReferer,
+                        minTotalBytes = 150_000L
                     )
                 }
             }
         }.getOrNull()
     }
 
+    private fun fetchYoutubeAudioViaClipto(videoId: String): String? {
+        return runCatching {
+            val payload = JSONObject().put("url", "$YTM_WATCH_URL$videoId").toString()
+            val req = Request.Builder()
+                .url(CLIPTO_YT_API_URL)
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .header("User-Agent", DESKTOP_WEB_UA)
+                .header("Accept", "application/json")
+                .header("Origin", "https://www.clipto.com")
+                .header("Referer", "https://www.clipto.com/")
+                .build()
+            ultraFastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val medias = root.optJSONArray("medias") ?: return@use null
+                val candidates = (0 until medias.length()).mapNotNull { i ->
+                    val m = medias.optJSONObject(i) ?: return@mapNotNull null
+                    val url = m.optString("url", "")
+                    if (!url.startsWith("http")) return@mapNotNull null
+                    val type = m.optString("type", "").lowercase()
+                    val ext = m.optString("extension", "").lowercase()
+                    val bitrate = m.optLong("bitrate", 0L)
+                    val score = when {
+                        type == "audio" && (ext == "m4a" || ext == "mp4") -> 1_000_000L + bitrate
+                        type == "audio" -> 800_000L + bitrate
+                        ext == "mp4" -> 100_000L + bitrate
+                        else -> 0L
+                    }
+                    if (score <= 0L) null else (score to url)
+                }.sortedByDescending { it.first }
+                candidates.firstOrNull { (_, candidateUrl) ->
+                    MusicStreamProviders.verifyPlayableStreamUrl(
+                        http = ultraFastClient,
+                        url = candidateUrl,
+                        userAgent = DESKTOP_WEB_UA,
+                        referer = null,
+                        minTotalBytes = 150_000L
+                    )
+                }?.second
+            }
+        }.getOrNull()
+    }
+
     private suspend fun resolveYoutubeAudioStream(videoId: String): String? {
-        val visitorData = cachedYoutubeVisitorData
+        val ytmCfg = ensureYtmWebConfig()
+        val visitorData = ytmCfg.visitorData
+        val apiKey = ytmCfg.apiKey
+        val sts = ytmCfg.sts
+
         val vrSpec = InnerTubeClientSpec(
             name = "ANDROID_VR",
             version = "1.65.10",
@@ -2116,6 +2289,12 @@ class OnlineMusicRepository(private val context: Context) {
             osName = "iPhone",
             osVersion = "18.3.2.22D82"
         )
+        val visionOsSpec = InnerTubeClientSpec(
+            name = "VISIONOS",
+            version = "1.0",
+            numericId = "101",
+            userAgent = VISIONOS_YT_UA
+        )
         val ytmSpec = InnerTubeClientSpec(
             name = "ANDROID_MUSIC",
             version = "7.29.52",
@@ -2128,14 +2307,24 @@ class OnlineMusicRepository(private val context: Context) {
             osVersion = "14",
             playerEndpoint = YTM_PLAYER_URL
         )
+        val tvEmbedSpec = InnerTubeClientSpec(
+            name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            version = "2.0",
+            numericId = "85",
+            userAgent = DESKTOP_WEB_UA,
+            isEmbedded = true
+        )
 
         val directWinner = MusicStreamProviders.raceNonNullString(
-            3_800L,
+            5_200L,
             listOf(
-                { fetchYoutubeInnerTubeAudio(videoId, vrSpec, visitorData.ifBlank { ensureYoutubeVisitorData() }) },
-                { fetchYoutubeInnerTubeAudio(videoId, ytmSpec, visitorData) },
-                { fetchYoutubeInnerTubeAudio(videoId, androidSpec, visitorData) },
-                { fetchYoutubeInnerTubeAudio(videoId, iosSpec, visitorData) },
+                { scrapeYoutubeMusicWatchPageAudio(videoId) },
+                { fetchYoutubeInnerTubeAudio(videoId, vrSpec, visitorData, apiKey, sts) },
+                { fetchYoutubeInnerTubeAudio(videoId, iosSpec, visitorData, apiKey, sts) },
+                { fetchYoutubeInnerTubeAudio(videoId, visionOsSpec, visitorData, apiKey, sts) },
+                { fetchYoutubeInnerTubeAudio(videoId, ytmSpec, visitorData, apiKey, sts) },
+                { fetchYoutubeInnerTubeAudio(videoId, tvEmbedSpec, visitorData, apiKey, sts) },
+                { fetchYoutubeInnerTubeAudio(videoId, androidSpec, visitorData, apiKey, sts) },
                 { scrapeYoutubeWatchPageAudio(videoId) }
             )
         )
@@ -2149,7 +2338,9 @@ class OnlineMusicRepository(private val context: Context) {
             }
         } ?: (listOf("https://inv.nadeko.net", "https://yewtu.be") to listOf("https://pipedapi.kavin.rocks"))
 
-        val mirrorProducers = invHosts.map { host ->
+        val mirrorProducers = listOf<suspend () -> String?>(
+            { fetchYoutubeAudioViaClipto(videoId) }
+        ) + invHosts.map { host ->
             suspend {
                 runCatching {
                     val req = Request.Builder()
@@ -2170,7 +2361,7 @@ class OnlineMusicRepository(private val context: Context) {
                                 br + if (mime.contains("mp4", true)) 100_000L else 0L
                             }
                         val u = best?.optString("url", "")?.takeIf { it.isNotBlank() } ?: return@use null
-                        u.takeIf { MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = DESKTOP_WEB_UA) }
+                        u.takeIf { MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = DESKTOP_WEB_UA, minTotalBytes = 150_000L) }
                     }
                 }.getOrNull()
             }
@@ -2195,13 +2386,13 @@ class OnlineMusicRepository(private val context: Context) {
                                 br + if (mime.contains("mp4", true) || mime.contains("m4a", true)) 100_000L else 0L
                             }
                         val u = best?.optString("url", "")?.takeIf { it.isNotBlank() } ?: return@use null
-                        u.takeIf { MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = DESKTOP_WEB_UA) }
+                        u.takeIf { MusicStreamProviders.verifyPlayableStreamUrl(ultraFastClient, it, userAgent = DESKTOP_WEB_UA, minTotalBytes = 150_000L) }
                     }
                 }.getOrNull()
             }
         }
 
-        return MusicStreamProviders.raceNonNullString(2_600L, mirrorProducers)
+        return MusicStreamProviders.raceNonNullString(3_800L, mirrorProducers)
     }
 
     // --- 4. Strict Official Bilibili & SoundCloud Full-Length Fallbacks ---
@@ -2712,6 +2903,8 @@ class OnlineMusicRepository(private val context: Context) {
             query: String,
             lyricsOnly: Boolean = false,
             allowVariants: Boolean = isLikelyNonOriginalVariant(query),
+            deezerTracks: List<MusicTrack> = emptyList(),
+            itunesTracks: List<MusicTrack> = emptyList(),
             ytmTracks: List<MusicTrack> = emptyList(),
             spotifyTracks: List<MusicTrack> = emptyList(),
             tidalTracks: List<MusicTrack> = emptyList(),
@@ -2780,12 +2973,14 @@ class OnlineMusicRepository(private val context: Context) {
                 }
             }
 
+            collectSource(deezerTracks, "dz", authorityBonus = 56, rankDecay = 32)
+            collectSource(itunesTracks, "am", authorityBonus = 54, rankDecay = 30)
             collectSource(ytmTracks, "ytm", authorityBonus = 52, rankDecay = 32)
             collectSource(spotifyTracks, "sp", authorityBonus = 50, rankDecay = 28)
             collectSource(tidalTracks, "td", authorityBonus = 44, rankDecay = 24)
             collectSource(lyricTracks, "lrc", authorityBonus = if (lyricsOnly) 60 else 40, rankDecay = 24)
             collectSource(ytLyricTracks, "ytlrc", authorityBonus = if (lyricsOnly) 48 else 26, rankDecay = 18)
-            collectSource(saavnTracks, "sv", authorityBonus = 22, rankDecay = 14)
+            collectSource(saavnTracks, "sv", authorityBonus = 26, rankDecay = 16)
             collectSource(audiusTracks, "aud", authorityBonus = 6, rankDecay = 8)
             collectSource(soundCloudTracks, "sc", authorityBonus = 6, rankDecay = 8)
 
@@ -2793,13 +2988,19 @@ class OnlineMusicRepository(private val context: Context) {
 
             val grouped = entries.groupBy { it.canonicalKey }
             return grouped.values.map { group ->
-                val officialSources = group.map { it.sourceTag }.distinct().count { it in setOf("ytm", "sp", "td", "lrc") }
+                val officialSources = group.map { it.sourceTag }.distinct().count {
+                    it in setOf("dz", "am", "ytm", "sp", "td", "lrc")
+                }
                 val consensusBoost = if (officialSources >= 2) (officialSources - 1) * 95 else 0
                 val best = group.maxBy { it.baseScore }
                 val mergedLyricsTrack = group.firstOrNull { it.track.syncedLyrics.isNotEmpty() || it.track.matchedLyricSnippet.isNotBlank() }?.track
                 val mergedArtwork = group.firstOrNull { it.track.artworkUrl.isNotBlank() }?.track?.artworkUrl.orEmpty()
                 val mergedStream = group.firstOrNull { it.track.streamUrl.startsWith("http") }?.track?.streamUrl.orEmpty()
+                val preferredIdTrack = group.firstOrNull { it.sourceTag == "ytm" }?.track
+                    ?: group.firstOrNull { it.sourceTag == "sv" && it.track.streamUrl.startsWith("http") }?.track
+                    ?: best.track
                 val mergedTrack = best.track.copy(
+                    id = preferredIdTrack.id,
                     artworkUrl = best.track.artworkUrl.ifBlank { mergedArtwork },
                     streamUrl = best.track.streamUrl.ifBlank { mergedStream },
                     syncedLyrics = if (best.track.syncedLyrics.isNotEmpty()) best.track.syncedLyrics else mergedLyricsTrack?.syncedLyrics.orEmpty(),
@@ -3128,6 +3329,209 @@ class OnlineMusicRepository(private val context: Context) {
             val sb = StringBuilder()
             for (i in 0 until runs.length()) {
                 sb.append(runs.optJSONObject(i)?.optString("text", "").orEmpty())
+            }
+            return sb.toString()
+        }
+
+        data class YtmWebConfig(
+            val visitorData: String = "",
+            val apiKey: String = "",
+            val clientVersion: String = "",
+            val sts: Int = 0
+        )
+
+        fun parseYtmConfigFromHtml(html: String): YtmWebConfig {
+            if (html.isBlank()) return YtmWebConfig()
+            val normalized = html
+                .replace("\\x22", "\"")
+                .replace("\\x27", "'")
+                .replace("\\x7b", "{")
+                .replace("\\x7d", "}")
+            val visitorData = Regex("""["'](?:VISITOR_DATA|visitorData)["']\s*:\s*["']([^"']{8,})["']""")
+                .find(normalized)?.groupValues?.getOrNull(1).orEmpty()
+            val apiKey = Regex("""["']INNERTUBE_API_KEY["']\s*:\s*["']([^"']{16,})["']""")
+                .find(normalized)?.groupValues?.getOrNull(1).orEmpty()
+            val clientVersion = Regex("""["']INNERTUBE_CLIENT_VERSION["']\s*:\s*["']([^"']+)["']""")
+                .find(normalized)?.groupValues?.getOrNull(1).orEmpty()
+            val sts = Regex("""["']STS["']\s*:\s*(\d{4,6})""")
+                .find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            return YtmWebConfig(
+                visitorData = visitorData,
+                apiKey = apiKey,
+                clientVersion = clientVersion,
+                sts = sts
+            )
+        }
+
+        fun parseYoutubePlayerResponseFromHtml(html: String): JSONObject? {
+            if (html.isBlank()) return null
+
+            // 1. Standard ytInitialPlayerResponse JSON object
+            val markerRegex = Regex("""(?:var\s+|window\[["'])?ytInitialPlayerResponse(?:["']\])?\s*=\s*\{""")
+            val markerMatch = markerRegex.find(html)
+            if (markerMatch != null) {
+                val braceIdx = html.indexOf('{', markerMatch.range.first)
+                if (braceIdx >= 0) {
+                    val jsonStr = extractBalancedJsonObject(html, braceIdx)
+                    if (!jsonStr.isNullOrBlank()) {
+                        val parsed = runCatching { JSONObject(jsonStr) }.getOrNull()
+                        if (parsed != null && (parsed.has("streamingData") || parsed.has("playabilityStatus"))) {
+                            return parsed
+                        }
+                    }
+                }
+            }
+
+            // 2. YouTube Music initialData.push({path: '/player', ..., data: '...'})
+            val pushRegex = Regex(
+                """initialData\.push\(\s*\{.*?path\s*:\s*['"]/player['"].*?data\s*:\s*(?:JSON\.parse\(\s*)?(['"])((?:\\.|(?!\1).)*)\1""",
+                setOf(RegexOption.DOT_MATCHES_ALL)
+            )
+            for (m in pushRegex.findAll(html)) {
+                val escapedPayload = m.groupValues.getOrNull(2).orEmpty()
+                if (escapedPayload.isBlank()) continue
+                val unescaped = unescapeYtmJsString(escapedPayload)
+                val parsed = runCatching { JSONObject(unescaped) }.getOrNull()
+                if (parsed != null && (parsed.has("streamingData") || parsed.has("playabilityStatus"))) {
+                    return parsed
+                }
+            }
+            return null
+        }
+
+        fun parseYoutubeMusicSearchHtml(html: String, limit: Int): List<MusicTrack> {
+            if (html.isBlank()) return emptyList()
+
+            // 1. YouTube Music initialData.push({path: '/search', ..., data: '...'})
+            val pushRegex = Regex(
+                """initialData\.push\(\s*\{.*?path\s*:\s*['"]/(?:search|browse)['"].*?data\s*:\s*(?:JSON\.parse\(\s*)?(['"])((?:\\.|(?!\1).)*)\1""",
+                setOf(RegexOption.DOT_MATCHES_ALL)
+            )
+            for (m in pushRegex.findAll(html)) {
+                val escapedPayload = m.groupValues.getOrNull(2).orEmpty()
+                if (escapedPayload.isBlank()) continue
+                val unescaped = unescapeYtmJsString(escapedPayload)
+                val tracks = parseYoutubeMusicSongsSearch(unescaped, limit)
+                if (tracks.isNotEmpty()) return tracks
+            }
+
+            // 2. Fallback: var ytInitialData = {...}
+            val dataMarker = Regex("""(?:var\s+|window\[["'])?ytInitialData(?:["']\])?\s*=\s*\{""")
+            val dataMatch = dataMarker.find(html)
+            if (dataMatch != null) {
+                val braceIdx = html.indexOf('{', dataMatch.range.first)
+                if (braceIdx >= 0) {
+                    val jsonStr = extractBalancedJsonObject(html, braceIdx)
+                    if (!jsonStr.isNullOrBlank()) {
+                        val tracks = parseYoutubeMusicSongsSearch(jsonStr, limit)
+                        if (tracks.isNotEmpty()) return tracks
+                    }
+                }
+            }
+            return emptyList()
+        }
+
+        private fun extractBalancedJsonObject(source: String, openBraceIndex: Int): String? {
+            if (openBraceIndex !in source.indices || source[openBraceIndex] != '{') return null
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (i in openBraceIndex until source.length) {
+                val c = source[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                } else {
+                    when (c) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) {
+                                return source.substring(openBraceIndex, i + 1)
+                            }
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun unescapeYtmJsString(raw: String): String {
+            if (!raw.contains('\\')) return raw
+            val sb = StringBuilder(raw.length)
+            var i = 0
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '\\' && i + 1 < raw.length) {
+                    val next = raw[i + 1]
+                    when (next) {
+                        'x' -> {
+                            if (i + 3 < raw.length) {
+                                val hex = raw.substring(i + 2, i + 4).toIntOrNull(16)
+                                if (hex != null) {
+                                    sb.append(hex.toChar())
+                                    i += 4
+                                    continue
+                                }
+                            }
+                            sb.append(c)
+                            i++
+                        }
+                        'u' -> {
+                            if (i + 5 < raw.length) {
+                                val hex = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                                if (hex != null) {
+                                    sb.append(hex.toChar())
+                                    i += 6
+                                    continue
+                                }
+                            }
+                            sb.append(c)
+                            i++
+                        }
+                        '\\' -> {
+                            sb.append('\\')
+                            i += 2
+                        }
+                        '\'' -> {
+                            sb.append('\'')
+                            i += 2
+                        }
+                        '"' -> {
+                            sb.append('"')
+                            i += 2
+                        }
+                        '/' -> {
+                            sb.append('/')
+                            i += 2
+                        }
+                        'n' -> {
+                            sb.append('\n')
+                            i += 2
+                        }
+                        'r' -> {
+                            sb.append('\r')
+                            i += 2
+                        }
+                        't' -> {
+                            sb.append('\t')
+                            i += 2
+                        }
+                        else -> {
+                            sb.append(next)
+                            i += 2
+                        }
+                    }
+                } else {
+                    sb.append(c)
+                    i++
+                }
             }
             return sb.toString()
         }
@@ -3491,6 +3895,100 @@ class OnlineMusicRepository(private val context: Context) {
                             streamUrl = "",
                             genre = genreLabel,
                             audioSpec = "Chart · Full Audio",
+                            isHiRes = true
+                        )
+                    )
+                    if (out.size >= limit) break
+                }
+            }
+            return out
+        }
+
+        fun parseDeezerTracksResponse(
+            jsonBody: String,
+            genreLabel: String = "Official",
+            allowVariants: Boolean = false,
+            limit: Int = 25
+        ): List<MusicTrack> {
+            if (jsonBody.isBlank()) return emptyList()
+            val out = mutableListOf<MusicTrack>()
+            runCatching {
+                val root = JSONObject(jsonBody)
+                val data = root.optJSONArray("data")
+                    ?: root.optJSONObject("tracks")?.optJSONArray("data")
+                    ?: return emptyList()
+                for (i in 0 until data.length()) {
+                    val item = data.optJSONObject(i) ?: continue
+                    val id = item.optLong("id", 0L)
+                    val title = item.optString("title", "").ifBlank { item.optString("title_short", "") }.trim()
+                    if (id <= 0L || title.isBlank()) continue
+                    val durSec = item.optLong("duration", 0L)
+                    if (durSec < 60L) continue
+                    val artist = item.optJSONObject("artist")?.optString("name", "").orEmpty().trim().ifBlank { "Artis" }
+                    val albumObj = item.optJSONObject("album")
+                    val album = albumObj?.optString("title", "").orEmpty().trim()
+                    if (!allowVariants && isLikelyNonOriginalVariant("$title $artist $album")) continue
+                    val artworkUrl = albumObj?.optString("cover_xl", "").orEmpty()
+                        .ifBlank { albumObj?.optString("cover_big", "").orEmpty() }
+                        .ifBlank { albumObj?.optString("cover_medium", "").orEmpty() }
+                        .replace("http://", "https://")
+                    // Never store Deezer's 30s preview MP3 URL; streamUrl stays empty until full stream resolves.
+                    out.add(
+                        MusicTrack(
+                            id = "dz_$id",
+                            title = title,
+                            artist = artist,
+                            album = album.ifBlank { genreLabel },
+                            durationMs = durSec * 1000L,
+                            artworkUrl = artworkUrl,
+                            streamUrl = "",
+                            genre = genreLabel,
+                            audioSpec = "Deezer · Official Master",
+                            isHiRes = true
+                        )
+                    )
+                    if (out.size >= limit) break
+                }
+            }
+            return out
+        }
+
+        fun parseItunesSearchResponse(
+            jsonBody: String,
+            allowVariants: Boolean = false,
+            limit: Int = 25
+        ): List<MusicTrack> {
+            if (jsonBody.isBlank()) return emptyList()
+            val out = mutableListOf<MusicTrack>()
+            runCatching {
+                val results = JSONObject(jsonBody).optJSONArray("results") ?: return emptyList()
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    val wrapper = item.optString("wrapperType", "track")
+                    if (wrapper != "track" && wrapper.isNotBlank()) continue
+                    val id = item.optLong("trackId", 0L)
+                    val title = item.optString("trackName", "").trim()
+                    val artist = item.optString("artistName", "").trim()
+                    if (id <= 0L || title.isBlank()) continue
+                    val durMs = item.optLong("trackTimeMillis", 0L)
+                    if (durMs < 60_000L) continue
+                    val album = item.optString("collectionName", "").trim()
+                    if (!allowVariants && isLikelyNonOriginalVariant("$title $artist $album")) continue
+                    val rawArt = item.optString("artworkUrl100", "").ifBlank { item.optString("artworkUrl60", "") }
+                    val artworkUrl = rawArt.replace(Regex("""/\d+x\d+bb\.jpg$"""), "/600x600bb.jpg")
+                        .replace("http://", "https://")
+                    // Never store iTunes's 30s previewUrl; streamUrl stays empty until full stream resolves.
+                    out.add(
+                        MusicTrack(
+                            id = "am_$id",
+                            title = title,
+                            artist = artist.ifBlank { "Artis" },
+                            album = album.ifBlank { "Apple Music" },
+                            durationMs = durMs,
+                            artworkUrl = artworkUrl,
+                            streamUrl = "",
+                            genre = item.optString("primaryGenreName", "Official").ifBlank { "Official" },
+                            audioSpec = "Apple Catalog · Full Audio",
                             isHiRes = true
                         )
                     )

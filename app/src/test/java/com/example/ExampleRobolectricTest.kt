@@ -455,7 +455,16 @@ class ExampleRobolectricTest {
     assertEquals("Halo Bro, apa kabar?", dictDirect?.typeText)
     assertTrue(dictDirect?.awaitDictationPrompt == false)
 
-    val dictPrompt = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("ketikkan ini")
+    val dictSingleK = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("ketikan Halo")
+    assertEquals(com.example.assistant.DeviceActionType.TYPE_IN_CHAT, dictSingleK?.actionType)
+    assertEquals("Halo", dictSingleK?.typeText)
+    assertTrue(dictSingleK?.awaitDictationPrompt == false)
+
+    val wakeShirianKetikan = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("Hello Shirian ketikan test pesan")
+    assertTrue(wakeShirianKetikan.triggered)
+    assertEquals("ketikan test pesan", wakeShirianKetikan.trailingCommand)
+
+    val dictPrompt = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("ketikan ini")
     assertEquals(com.example.assistant.DeviceActionType.TYPE_IN_CHAT, dictPrompt?.actionType)
     assertTrue(dictPrompt?.awaitDictationPrompt == true)
 
@@ -482,14 +491,15 @@ class ExampleRobolectricTest {
     val scrollYtHome = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("scroll beranda youtube")
     assertEquals("youtube_home", scrollYtHome?.tabTarget)
 
-    // 6. VoiceWakeMode persistence & SyrionVoiceAssistant safe state transitions
+    // 6. VoiceWakeMode persistence, legacy key migration, & SyrionVoiceAssistant safe transitions
     val context = ApplicationProvider.getApplicationContext<Context>()
     val prefsRepo = AppPreferencesRepository(context)
     assertEquals(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE, prefsRepo.preferencesFlow.first().voiceWakeMode)
-    prefsRepo.setVoiceWakeMode(com.example.data.VoiceWakeMode.PUSH_TO_TALK)
-    assertEquals(com.example.data.VoiceWakeMode.PUSH_TO_TALK, prefsRepo.preferencesFlow.first().voiceWakeMode)
+    assertEquals(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE, com.example.data.VoiceWakeMode.fromKey("push_to_talk"))
     prefsRepo.setVoiceWakeMode(com.example.data.VoiceWakeMode.ALWAYS_HANDS_FREE)
     assertEquals(com.example.data.VoiceWakeMode.ALWAYS_HANDS_FREE, prefsRepo.preferencesFlow.first().voiceWakeMode)
+    prefsRepo.setVoiceWakeMode(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE)
+    assertEquals(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE, prefsRepo.preferencesFlow.first().voiceWakeMode)
 
     val assistant = com.example.assistant.SyrionVoiceAssistant(context)
     assistant.setVoiceWakeMode(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE)
@@ -609,13 +619,15 @@ class ExampleRobolectricTest {
       durationMs = 205_000L
     )
 
-    // Idle gestures: 1x menu, 2x Chat AI, 3x Online Music, long press Settings
+    // Idle gestures: 1x menu, 2x Home screen, 3x Online Music, long press voice speech (falls back to Settings when mic permission denied)
+    vm.navigateTo(com.example.model.AppTab.CHAT_AI)
     vm.onBubbleDoubleTap()
-    assertEquals(com.example.model.AppTab.CHAT_AI, vm.currentTab.value)
+    assertEquals(com.example.model.AppTab.HOME, vm.currentTab.value)
     vm.onBubbleLongPress()
     assertEquals(com.example.model.AppTab.SETTINGS, vm.currentTab.value)
+    assertEquals(com.example.model.OverlayMode.HIDDEN, vm.overlayMode.value)
 
-    // Active music gestures: 1x toggle play/pause, 2x lyric pill, 3x menu rail, long press Now Playing
+    // Active music gestures: 1x toggle play/pause, 2x lyric pill, 3x menu rail, long press voice speech
     vm.audioPlayer.setQueueAndPlay(sample, listOf(sample), awaitExternalResolve = true)
     vm.navigateTo(com.example.model.AppTab.HOME)
     assertEquals(com.example.model.OverlayMode.HIDDEN, vm.overlayMode.value)
@@ -627,10 +639,13 @@ class ExampleRobolectricTest {
     assertEquals(com.example.model.OverlayMode.MENU_RAIL, vm.overlayMode.value)
 
     vm.onBubbleLongPress()
-    assertEquals(com.example.model.AppTab.NOW_PLAYING, vm.currentTab.value)
     assertEquals(com.example.model.OverlayMode.HIDDEN, vm.overlayMode.value)
+    assertEquals(com.example.model.AppTab.SETTINGS, vm.currentTab.value)
 
     // Stop music resets track and pops NOW_PLAYING back to previous screen
+    vm.navigateTo(com.example.model.AppTab.HOME)
+    vm.navigateTo(com.example.model.AppTab.NOW_PLAYING)
+    assertEquals(com.example.model.AppTab.NOW_PLAYING, vm.currentTab.value)
     vm.stopMusicPlayback()
     assertEquals(null, vm.playbackState.value.currentTrack)
     assertEquals(com.example.model.AppTab.HOME, vm.currentTab.value)
@@ -856,5 +871,142 @@ class ExampleRobolectricTest {
     val cutout = com.example.data.ImageBackgroundRemover.applyBorderColorBackdropRemoval(bmp, 0.55f)
     assertEquals(0, android.graphics.Color.alpha(cutout.getPixel(2, 2)))
     assertEquals(255, android.graphics.Color.alpha(cutout.getPixel(60, 40)))
+  }
+
+  @Test
+  fun `deezer and itunes parsers ignore 30s preview urls and rank with fast consensus`() {
+    val deezerJson = """
+      {"data":[
+        {"id":9001,"title":"Die With A Smile","duration":251,"preview":"https://cdns-preview.dzcdn.net/30s.mp3",
+         "artist":{"name":"Lady Gaga"},"album":{"title":"Mayhem","cover_xl":"https://e-cdns-images.dzcdn.net/images/cover/1000x1000.jpg"}},
+        {"id":9002,"title":"Short Intro","duration":28,"preview":"https://cdns-preview.dzcdn.net/short.mp3",
+         "artist":{"name":"Lady Gaga"},"album":{"title":"Intro"}}
+      ]}
+    """.trimIndent()
+    val dzTracks = OnlineMusicRepository.parseDeezerTracksResponse(deezerJson, limit = 10)
+    assertEquals(1, dzTracks.size)
+    assertEquals("dz_9001", dzTracks[0].id)
+    assertEquals("", dzTracks[0].streamUrl)
+    assertEquals(251_000L, dzTracks[0].durationMs)
+
+    val itunesJson = """
+      {"results":[
+        {"wrapperType":"track","trackId":7788,"trackName":"Die With A Smile","artistName":"Lady Gaga & Bruno Mars",
+         "collectionName":"Die With A Smile - Single","trackTimeMillis":251667,"previewUrl":"https://audio-ssl.itunes.apple.com/30s.m4a",
+         "artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg","primaryGenreName":"Pop"}
+      ]}
+    """.trimIndent()
+    val itTracks = OnlineMusicRepository.parseItunesSearchResponse(itunesJson, limit = 10)
+    assertEquals(1, itTracks.size)
+    assertEquals("am_7788", itTracks[0].id)
+    assertEquals("", itTracks[0].streamUrl)
+    assertEquals("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg", itTracks[0].artworkUrl)
+
+    val ranked = OnlineMusicRepository.rankOnlineSearchResults(
+      query = "Die With A Smile",
+      deezerTracks = dzTracks,
+      itunesTracks = itTracks
+    )
+    assertTrue(ranked.isNotEmpty())
+    assertEquals("Die With A Smile", ranked.first().title)
+    assertTrue(CookieVaultManager.hasStrongSessionCookie("claude", "lastActiveOrg=org_abc123"))
+  }
+
+  @Test
+  fun `cookie vault assigns distinct email and account names instead of static webview placeholder`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val vault = CookieVaultManager(context)
+
+    // 1. Generic placeholder detection catches legacy "ChatGPT Sesi" / "Sesi WebView Aktif"
+    assertTrue(CookieVaultManager.isGenericSessionPlaceholder("ChatGPT Sesi", "Sesi WebView Aktif", "ChatGPT"))
+    assertTrue(!CookieVaultManager.isGenericSessionPlaceholder("ruangsintaks@gmail.com", "ChatGPT · Akun Terhubung", "ChatGPT"))
+
+    // 2. Cookie identity extractor decodes JWT payloads and GitHub dotcom_user
+    val jwtPayload = android.util.Base64.encodeToString(
+      """{"email":"ruangsintaks@gmail.com","sub":"user_123"}""".toByteArray(Charsets.UTF_8),
+      android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+    )
+    val fakeJwt = "eyJhbGciOiJIUzI1NiJ9.$jwtPayload.sig"
+    assertEquals(
+      "ruangsintaks@gmail.com",
+      CookieVaultManager.extractIdentityFromCookies("__Secure-next-auth.session-token=$fakeJwt")
+    )
+    assertEquals(
+      "@Arsyharif006",
+      CookieVaultManager.extractIdentityFromCookies("dotcom_user=Arsyharif006; logged_in=yes")
+    )
+    assertEquals(null, CookieVaultManager.extractIdentityFromCookies("oai-did=abc; email=noreply@example.com"))
+
+    // 3. Different cookie tokens generate distinct 4-char fingerprints
+    val fp1 = CookieVaultManager.shortCookieFingerprint("__Secure-next-auth.session-token=token_alpha_1")
+    val fp2 = CookieVaultManager.shortCookieFingerprint("__Secure-next-auth.session-token=token_beta_2")
+    assertTrue(fp1.length == 4 && fp2.length == 4 && fp1 != fp2)
+
+    // 4. Live account identity detection updates active placeholder session to email and supports rename
+    val cm = android.webkit.CookieManager.getInstance()
+    cm.setCookie("https://chatgpt.com", "__Secure-next-auth.session-token=tok_account_1; Path=/; Secure")
+    cm.flush()
+    vault.captureCurrentWebViewCookies("chatgpt", "https://chatgpt.com/")
+    val initialSession = vault.sites.value.first { it.id == "chatgpt" }.sessions.first()
+    assertTrue(initialSession.displayName != "ChatGPT Sesi")
+    assertTrue(initialSession.accountEmail != "Sesi WebView Aktif")
+
+    vault.recordLiveAccountIdentity("chatgpt", "ruangsintaks@gmail.com", "Ruang Sintaks", fromTypedHint = false)
+    val updatedSession = vault.sites.value.first { it.id == "chatgpt" }.sessions.first()
+    assertEquals("ruangsintaks@gmail.com", updatedSession.displayName)
+    assertEquals("Ruang Sintaks · ChatGPT", updatedSession.accountEmail)
+
+    vault.renameSession("chatgpt", updatedSession.id, "GPT Utama", "ruangsintaks@gmail.com")
+    val renamedSession = vault.sites.value.first { it.id == "chatgpt" }.sessions.first()
+    assertEquals("GPT Utama", renamedSession.displayName)
+    assertEquals("ruangsintaks@gmail.com", renamedSession.accountEmail)
+  }
+
+  @Test
+  fun `music youtube html parsers extract config player stream and search songs without login`() {
+    val homeHtml = """
+      <html><head><script>
+      ytcfg.set({"VISITOR_DATA":"Cgt1234567890abcd","INNERTUBE_API_KEY":"AIzaSyDummyApiKey1234567","INNERTUBE_CLIENT_VERSION":"1.20250601.01.00","STS":20155});
+      </script></head></html>
+    """.trimIndent()
+    val cfg = OnlineMusicRepository.parseYtmConfigFromHtml(homeHtml)
+    assertEquals("Cgt1234567890abcd", cfg.visitorData)
+    assertEquals("AIzaSyDummyApiKey1234567", cfg.apiKey)
+    assertEquals("1.20250601.01.00", cfg.clientVersion)
+    assertEquals(20155, cfg.sts)
+
+    // 1) Standard ytInitialPlayerResponse JSON
+    val watchHtml = """
+      <script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":131072,"url":"https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140"}]}};</script>
+    """.trimIndent()
+    val watchPlayer = OnlineMusicRepository.parseYoutubePlayerResponseFromHtml(watchHtml)
+    assertTrue(watchPlayer != null)
+    assertEquals(
+      "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140",
+      watchPlayer?.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")?.optJSONObject(0)?.optString("url")
+    )
+
+    // 2) YouTube Music initialData.push('/player', ...) with hex-escaped JS string
+    val ytmPushWatchHtml = """
+      <script>initialData.push({path: '/player', params: {}, data: '\x7b\x22playabilityStatus\x22:\x7b\x22status\x22:\x22OK\x22\x7d,\x22streamingData\x22:\x7b\x22adaptiveFormats\x22:[\x7b\x22mimeType\x22:\x22audio/webm; codecs=\\\x22opus\\\x22\x22,\x22bitrate\x22:160000,\x22url\x22:\x22https://rr2---sn-xyz.googlevideo.com/videoplayback?itag=251\x22\x7d]\x7d\x7d'});</script>
+    """.trimIndent()
+    val ytmPushPlayer = OnlineMusicRepository.parseYoutubePlayerResponseFromHtml(ytmPushWatchHtml)
+    assertTrue(ytmPushPlayer != null)
+    assertEquals(
+      "https://rr2---sn-xyz.googlevideo.com/videoplayback?itag=251",
+      ytmPushPlayer?.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")?.optJSONObject(0)?.optString("url")
+    )
+
+    // 3) YouTube Music initialData.push('/search', ...) with hex-escaped song list
+    val rawSearchJson = """
+      {"contents":{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"kPa7bsKwL-c"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Die With A Smile"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Lady Gaga & Bruno Mars"},{"text":" • "},{"text":"4:11"}]}}}]}}}
+    """.trim().replace("\"", "\\x22").replace("{", "\\x7b").replace("}", "\\x7d")
+    val searchHtml = """<script>initialData.push({path: '/search', params: {}, data: '$rawSearchJson'});</script>"""
+    val parsedSongs = OnlineMusicRepository.parseYoutubeMusicSearchHtml(searchHtml, limit = 10)
+    assertEquals(1, parsedSongs.size)
+    assertEquals("ytm_kPa7bsKwL-c", parsedSongs[0].id)
+    assertEquals("Die With A Smile", parsedSongs[0].title)
+    assertEquals("Lady Gaga & Bruno Mars", parsedSongs[0].artist)
+    assertEquals(251_000L, parsedSongs[0].durationMs)
   }
 }

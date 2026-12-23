@@ -205,7 +205,7 @@ fun SettingsScreen(
             SettingsToggleCard(
                 title = "Panggil \"Hello Syrion\" (Voice Wake)",
                 subtitle = if (hasRecordAudio && prefs.wakeWordEnabled) {
-                    "Aktif (${prefs.voiceWakeMode.title}) · Bisa juga ketuk 'Bicara' di Bubble/Notif"
+                    "Aktif (${prefs.voiceWakeMode.title}) · Tekan tahan Bubble Syrion kapan saja untuk bicara"
                 } else {
                     "Aktifkan asisten suara terintegrasi agar Syrion bisa dipanggil kapan saja"
                 },
@@ -249,7 +249,7 @@ fun SettingsScreen(
             }
             SettingsToggleCard(
                 title = "Floating Overlay Bubble",
-                subtitle = "Saat musik aktif: 1x jeda/putar, 2x tampil/sembunyi lirik, 3x menu situs, tahan buka menu musik.",
+                subtitle = "Idle: 1x menu, 2x Beranda, 3x Musik, tahan bicara. Saat musik: 1x jeda/putar, 2x lirik, 3x menu situs, tahan bicara.",
                 checked = prefs.overlayEnabled,
                 onCheckedChange = onToggleOverlay
             )

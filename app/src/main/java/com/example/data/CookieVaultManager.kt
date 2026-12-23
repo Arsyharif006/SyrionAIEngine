@@ -28,6 +28,14 @@ class CookieVaultManager(private val context: Context) {
     private val _sites = MutableStateFlow<List<SiteShortcut>>(emptyList())
     val sites: StateFlow<List<SiteShortcut>> = _sites.asStateFlow()
 
+    private data class AccountIdentityHint(
+        val identifier: String,
+        val fullName: String = "",
+        val isVerified: Boolean = false
+    )
+
+    private val liveAccountHints = mutableMapOf<String, AccountIdentityHint>()
+
     init {
         loadVault()
     }
@@ -116,6 +124,7 @@ class CookieVaultManager(private val context: Context) {
         val migratingFromLegacy = sourceFile == legacyVaultFile
         val migratingToV3 = sourceFile != vaultFile
         var strippedSeedSessions = false
+        var migratedGenericLabels = false
         try {
             val raw = sourceFile.readText()
             val arr = JSONArray(raw)
@@ -124,15 +133,17 @@ class CookieVaultManager(private val context: Context) {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val siteId = obj.getString("id")
+                val siteName = obj.getString("name")
                 val sessionsArr = obj.optJSONArray("sessions") ?: JSONArray()
                 val sessions = mutableListOf<CookieSession>()
                 for (j in 0 until sessionsArr.length()) {
                     val s = sessionsArr.getJSONObject(j)
                     val sId = s.getString("id")
-                    val sName = s.getString("displayName")
+                    val rawName = s.getString("displayName")
+                    val rawEmail = s.optString("accountEmail", "")
                     val sCookie = s.optString("cookieHeader", "")
                     val isUntouchedSeed = (sId in legacySeedSessionIds && sCookie.trim() in legacySeedCookies) ||
-                        (sName == "Sesi Default" && sCookie.isBlank())
+                        (rawName == "Sesi Default" && sCookie.isBlank())
                     if (isUntouchedSeed) {
                         strippedSeedSessions = true
                         continue
@@ -149,11 +160,27 @@ class CookieVaultManager(private val context: Context) {
                             }
                         }
                     }
+
+                    var finalName = rawName
+                    var finalEmail = rawEmail
+                    if (isGenericSessionPlaceholder(rawName, rawEmail, siteName)) {
+                        val extracted = extractIdentityFromCookies(sCookie, originCookiesMap)
+                        val fp = shortCookieFingerprint(sCookie, originCookiesMap)
+                        if (extracted != null) {
+                            finalName = extracted
+                            finalEmail = buildAccountSubtitle(siteName, extracted, "")
+                        } else {
+                            finalName = "$siteName · Akun #${sessions.size + 1} ($fp)"
+                            finalEmail = "Cookie $fp · Ketuk pensil untuk ubah"
+                        }
+                        migratedGenericLabels = true
+                    }
+
                     sessions.add(
                         CookieSession(
                             id = sId,
-                            displayName = sName,
-                            accountEmail = s.optString("accountEmail", ""),
+                            displayName = finalName,
+                            accountEmail = finalEmail,
                             cookieHeader = sCookie,
                             originCookies = originCookiesMap,
                             lastUsedMillis = s.optLong("lastUsedMillis", System.currentTimeMillis()),
@@ -175,8 +202,8 @@ class CookieVaultManager(private val context: Context) {
                 parsed.add(
                     SiteShortcut(
                         id = siteId,
-                        name = obj.getString("name"),
-                        badgeChar = obj.optString("badgeChar", obj.getString("name").take(1)),
+                        name = siteName,
+                        badgeChar = obj.optString("badgeChar", siteName.take(1)),
                         url = obj.getString("url"),
                         domain = obj.getString("domain"),
                         accentHex = obj.optLong("accentHex", defaults.find { s -> s.id == siteId }?.accentHex ?: 0xFFFFFFFF),
@@ -195,7 +222,7 @@ class CookieVaultManager(private val context: Context) {
                 parsed
             }
             _sites.value = if (ensuredSites.isNotEmpty()) ensuredSites else defaults
-            if (migratingToV3 || strippedSeedSessions) {
+            if (migratingToV3 || strippedSeedSessions || migratedGenericLabels) {
                 saveVaultSync(_sites.value)
             }
         } catch (_: Exception) {
@@ -317,12 +344,36 @@ class CookieVaultManager(private val context: Context) {
             }
         }
 
+        val hint = liveAccountHints[siteId]
+        val cookieIdentity = extractIdentityFromCookies(combinedCookie, originMap)
+        val resolvedIdentifier = hint?.identifier ?: cookieIdentity
+        val resolvedFullName = hint?.fullName.orEmpty()
+        val fp = shortCookieFingerprint(combinedCookie, originMap)
+
         val updated = _sites.value.map { item ->
             if (item.id != siteId) item
             else if (activeId != null) {
                 val updatedSessions = item.sessions.map { s ->
                     if (s.id == activeId) {
+                        val isPlaceholder = isGenericSessionPlaceholder(s.displayName, s.accountEmail, item.name)
+                        val nextDisplay = if (resolvedIdentifier != null && isPlaceholder) {
+                            resolvedIdentifier
+                        } else {
+                            s.displayName
+                        }
+                        val nextSubtitle = when {
+                            resolvedIdentifier != null && isPlaceholder ->
+                                buildAccountSubtitle(item.name, resolvedIdentifier, resolvedFullName)
+                            resolvedIdentifier != null &&
+                                (s.accountEmail.isBlank() ||
+                                    s.accountEmail.equals("Sesi WebView Aktif", ignoreCase = true) ||
+                                    s.accountEmail.startsWith("Cookie ")) ->
+                                resolvedIdentifier
+                            else -> s.accountEmail
+                        }
                         s.copy(
+                            displayName = nextDisplay,
+                            accountEmail = nextSubtitle,
                             cookieHeader = combinedCookie,
                             originCookies = mergeOriginMaps(s.originCookies, originMap),
                             lastUsedMillis = System.currentTimeMillis()
@@ -331,10 +382,17 @@ class CookieVaultManager(private val context: Context) {
                 }
                 item.copy(sessions = updatedSessions)
             } else {
+                val nextIndex = item.sessions.size + 1
+                val autoDisplayName = resolvedIdentifier ?: "${item.name} · Akun #$nextIndex ($fp)"
+                val autoAccountEmail = if (resolvedIdentifier != null) {
+                    buildAccountSubtitle(item.name, resolvedIdentifier, resolvedFullName)
+                } else {
+                    "Cookie $fp · Ketuk pensil untuk ubah"
+                }
                 val newSession = CookieSession(
                     id = UUID.randomUUID().toString(),
-                    displayName = "${item.name} Sesi",
-                    accountEmail = "Sesi WebView Aktif",
+                    displayName = autoDisplayName,
+                    accountEmail = autoAccountEmail,
                     cookieHeader = combinedCookie,
                     originCookies = originMap,
                     isActive = true
@@ -344,6 +402,66 @@ class CookieVaultManager(private val context: Context) {
                     activeSessionId = newSession.id
                 )
             }
+        }
+        _sites.value = updated
+        saveVaultSync(updated)
+    }
+
+    fun getDetectedAccountHint(siteId: String): String? = liveAccountHints[siteId]?.identifier
+
+    fun recordLiveAccountIdentity(
+        siteId: String,
+        rawIdentifier: String,
+        rawFullName: String = "",
+        fromTypedHint: Boolean = false
+    ) {
+        val cleanId = sanitizeAccountIdentifier(rawIdentifier) ?: return
+        val cleanFull = rawFullName.trim().take(60)
+        val existingHint = liveAccountHints[siteId]
+        if (fromTypedHint && existingHint?.isVerified == true) {
+            return
+        }
+        liveAccountHints[siteId] = AccountIdentityHint(
+            identifier = cleanId,
+            fullName = if (cleanFull.isNotBlank()) cleanFull else existingHint?.fullName.orEmpty(),
+            isVerified = !fromTypedHint
+        )
+
+        val site = _sites.value.find { it.id == siteId } ?: return
+        val activeId = site.activeSessionId ?: return
+        val activeSession = site.sessions.find { it.id == activeId } ?: return
+        val isPlaceholder = isGenericSessionPlaceholder(activeSession.displayName, activeSession.accountEmail, site.name)
+        if (fromTypedHint && !isPlaceholder) {
+            return
+        }
+
+        val customLabel = !isPlaceholder &&
+            !activeSession.displayName.contains("@") &&
+            !activeSession.displayName.startsWith("@") &&
+            !activeSession.displayName.startsWith("u/")
+        val targetDisplay = if (customLabel) activeSession.displayName else cleanId
+        val targetEmail = if (customLabel) {
+            cleanId
+        } else {
+            buildAccountSubtitle(site.name, cleanId, cleanFull)
+        }
+
+        if (activeSession.displayName == targetDisplay && activeSession.accountEmail == targetEmail) {
+            return
+        }
+
+        val updated = _sites.value.map { item ->
+            if (item.id != siteId) item
+            else item.copy(
+                sessions = item.sessions.map { s ->
+                    if (s.id == activeId) {
+                        s.copy(
+                            displayName = targetDisplay,
+                            accountEmail = targetEmail
+                        )
+                    } else s
+                }
+            )
         }
         _sites.value = updated
         saveVaultSync(updated)
@@ -364,11 +482,22 @@ class CookieVaultManager(private val context: Context) {
             return@withContext false
         }
 
+        val detected = liveAccountHints[siteId]?.identifier ?: extractIdentityFromCookies(combinedCookie, originMap)
+        val fp = shortCookieFingerprint(combinedCookie, originMap)
+        val cleanName = displayName.trim()
+        val cleanEmail = accountEmail.trim()
+        val resolvedEmail = cleanEmail.ifBlank {
+            detected ?: "Cookie $fp · ${site.domain}"
+        }
+        val resolvedName = cleanName.ifBlank {
+            detected ?: "${site.name} · Akun #${site.sessions.size + 1} ($fp)"
+        }
+
         val newId = UUID.randomUUID().toString()
         val newSession = CookieSession(
             id = newId,
-            displayName = displayName.ifBlank { "Sesi ${site.sessions.size + 1}" },
-            accountEmail = accountEmail.ifBlank { site.domain },
+            displayName = resolvedName,
+            accountEmail = resolvedEmail,
             cookieHeader = combinedCookie,
             originCookies = originMap,
             isActive = true
@@ -407,6 +536,7 @@ class CookieVaultManager(private val context: Context) {
         withContext(Dispatchers.Main) {
             val site = _sites.value.find { it.id == siteId } ?: return@withContext false
             val targetSession = site.sessions.find { it.id == sessionId } ?: return@withContext false
+            liveAccountHints.remove(siteId)
 
             val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return@withContext false
             cm.setAcceptCookie(true)
@@ -463,6 +593,7 @@ class CookieVaultManager(private val context: Context) {
     suspend fun prepareFreshLoginSession(siteId: String): Boolean =
         withContext(Dispatchers.Main) {
             val site = _sites.value.find { it.id == siteId } ?: return@withContext false
+            liveAccountHints.remove(siteId)
             val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return@withContext false
             cm.setAcceptCookie(true)
             runCatching { cm.flush() }
@@ -594,7 +725,7 @@ class CookieVaultManager(private val context: Context) {
 
     fun deleteSession(siteId: String, sessionId: String) {
         val targetSite = _sites.value.find { it.id == siteId }
-        val deletingActive = targetSite?.activeSessionId == sessionId
+        val activeTargetSite = targetSite?.takeIf { it.activeSessionId == sessionId }
         val updated = _sites.value.map { item ->
             if (item.id != siteId) item
             else {
@@ -609,19 +740,42 @@ class CookieVaultManager(private val context: Context) {
         _sites.value = updated
         saveVaultSync(updated)
 
-        if (deletingActive && targetSite != null) {
+        if (activeTargetSite != null) {
             val cm = runCatching { CookieManager.getInstance() }.getOrNull()
             if (cm != null) {
                 val nextSession = updated.find { it.id == siteId }?.let { s ->
                     s.sessions.find { it.id == s.activeSessionId }
                 }
-                clearSiteCookiesAndStorage(cm, targetSite, originsForSite(targetSite))
+                clearSiteCookiesAndStorage(cm, activeTargetSite, originsForSite(activeTargetSite))
                 if (nextSession != null) {
-                    injectSessionCookies(cm, targetSite, nextSession)
+                    injectSessionCookies(cm, activeTargetSite, nextSession)
                 }
                 runCatching { cm.flush() }
             }
         }
+    }
+
+    fun renameSession(siteId: String, sessionId: String, newDisplayName: String, newAccountEmail: String = "") {
+        val trimmedName = newDisplayName.trim()
+        val trimmedEmail = newAccountEmail.trim()
+        if (trimmedName.isBlank() && trimmedEmail.isBlank()) return
+        val updated = _sites.value.map { item ->
+            if (item.id != siteId) item
+            else {
+                item.copy(
+                    sessions = item.sessions.map { s ->
+                        if (s.id == sessionId) {
+                            s.copy(
+                                displayName = trimmedName.ifBlank { s.displayName },
+                                accountEmail = trimmedEmail.ifBlank { s.accountEmail }
+                            )
+                        } else s
+                    }
+                )
+            }
+        }
+        _sites.value = updated
+        saveVaultSync(updated)
     }
 
     fun toggleShowInBubble(siteId: String) {
@@ -731,8 +885,12 @@ class CookieVaultManager(private val context: Context) {
 
         private val STRONG_AUTH_COOKIE_NAMES = setOf(
             "sessionkey",
+            "lastactiveorg",
+            "claude_session",
+            "ajs_user_id",
             "__secure-next-auth.session-token",
             "__secure-next-auth.session-token.0",
+            "__secure-next-auth.session-token.1",
             "next-auth.session-token",
             "__secure-authjs.session-token",
             "__secure-authjs.session-token.0",
@@ -895,7 +1053,11 @@ class CookieVaultManager(private val context: Context) {
             if (allNames.any { it.contains("session-token") || it.contains("session_token") }) return true
 
             return when (siteId) {
-                "claude" -> "sessionkey" in allNames || anyStartsWith(allNames, "__secure-session")
+                "claude" -> "sessionkey" in allNames ||
+                    "lastactiveorg" in allNames ||
+                    "claude_session" in allNames ||
+                    anyStartsWith(allNames, "__secure-session") ||
+                    allNames.any { it.contains("session") && !it.startsWith("__cf") }
                 "chatgpt" -> anyContains(allNames, "next-auth.session-token") || anyContains(allNames, "authjs.session-token")
                 else -> false
             }
@@ -929,6 +1091,128 @@ class CookieVaultManager(private val context: Context) {
                 }
             }
             return out
+        }
+
+        private val EMAIL_REGEX = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}""")
+        private val NOISY_EMAIL_PREFIXES = setOf(
+            "noreply", "no-reply", "donotreply", "do-not-reply", "support", "help",
+            "privacy", "legal", "security", "abuse", "postmaster", "admin", "mailer-daemon"
+        )
+        private val NOISY_EMAIL_DOMAINS = setOf(
+            "example.com", "example.org", "example.net", "test.com", "sentry.io",
+            "ingest.sentry.io", "localhost", "domain.com", "email.com"
+        )
+
+        fun sanitizeAccountIdentifier(raw: String?): String? {
+            val text = raw?.trim().orEmpty()
+            if (text.isBlank() || text.length > 120) return null
+            val emailMatch = EMAIL_REGEX.find(text)?.value?.lowercase()
+            if (emailMatch != null) {
+                val local = emailMatch.substringBefore("@")
+                val domain = emailMatch.substringAfter("@")
+                if (local in NOISY_EMAIL_PREFIXES || domain in NOISY_EMAIL_DOMAINS) return null
+                return emailMatch
+            }
+            if ((text.startsWith("@") || text.startsWith("u/")) && text.length in 3..42 && !text.contains(" ")) {
+                return text
+            }
+            return null
+        }
+
+        fun isGenericSessionPlaceholder(displayName: String, accountEmail: String, siteName: String): Boolean {
+            val name = displayName.trim()
+            val email = accountEmail.trim()
+            if (email.equals("Sesi WebView Aktif", ignoreCase = true)) return true
+            val genericName = name == "$siteName Sesi" ||
+                name.startsWith("$siteName · Akun #") ||
+                name.startsWith("Sesi ") ||
+                name.startsWith("Akun #")
+            val genericEmail = email.isBlank() ||
+                email.startsWith("Cookie ") ||
+                email.startsWith("ID Cookie ") ||
+                email.contains("WebView", ignoreCase = true)
+            return genericName && genericEmail
+        }
+
+        fun buildAccountSubtitle(siteName: String, identifier: String, fullName: String): String {
+            val cleanFull = fullName.trim()
+            return if (cleanFull.isNotBlank() && !cleanFull.equals(identifier, ignoreCase = true)) {
+                "$cleanFull · $siteName"
+            } else {
+                "$siteName · Akun Terhubung"
+            }
+        }
+
+        fun shortCookieFingerprint(
+            combinedCookie: String,
+            originCookies: Map<String, String> = emptyMap()
+        ): String {
+            val allPairs = linkedMapOf<String, String>()
+            parseCookiePairs(combinedCookie).forEach { (k, v) -> allPairs[k] = v }
+            originCookies.values.forEach { hdr ->
+                parseCookiePairs(hdr).forEach { (k, v) -> allPairs[k] = v }
+            }
+            val prioritySeed = allPairs.entries.firstOrNull { (k, _) ->
+                val low = k.lowercase()
+                low in STRONG_AUTH_COOKIE_NAMES || low.contains("session") || low == "c_user" || low == "dotcom_user"
+            }?.let { "${it.key}=${it.value}" } ?: combinedCookie.ifBlank { originCookies.values.joinToString(";") }
+
+            val crc = java.util.zip.CRC32()
+            crc.update(prioritySeed.toByteArray(Charsets.UTF_8))
+            val num = (crc.value and 0xFFFFL).toInt()
+            return num.toString(16).uppercase().padStart(4, '0')
+        }
+
+        fun extractIdentityFromCookies(
+            combinedCookie: String,
+            originCookies: Map<String, String> = emptyMap()
+        ): String? {
+            val allPairs = linkedMapOf<String, String>()
+            originCookies.values.forEach { hdr ->
+                parseCookiePairs(hdr).forEach { (k, v) -> allPairs[k] = v }
+            }
+            parseCookiePairs(combinedCookie).forEach { (k, v) -> allPairs[k] = v }
+            if (allPairs.isEmpty()) return null
+
+            // 1. Direct email scan inside decoded cookie values & JWT payloads
+            for ((key, rawVal) in allPairs) {
+                val decoded = runCatching { java.net.URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal)
+                sanitizeAccountIdentifier(decoded)?.let { return it }
+
+                // Check JWT body if cookie value is header.payload.signature
+                val parts = decoded.split(".")
+                if (parts.size == 3 && parts[1].length >= 12) {
+                    val jsonText = runCatching {
+                        val b = android.util.Base64.decode(
+                            parts[1],
+                            android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+                        )
+                        String(b, Charsets.UTF_8)
+                    }.getOrNull()
+                    if (!jsonText.isNullOrBlank()) {
+                        runCatching {
+                            val obj = JSONObject(jsonText)
+                            val candidate = obj.optString("email", "").ifBlank {
+                                obj.optJSONObject("user")?.optString("email", "").orEmpty()
+                            }.ifBlank {
+                                obj.optString("preferred_username", "")
+                            }.ifBlank {
+                                obj.optString("upn", "")
+                            }.ifBlank {
+                                obj.optString("login", "").let { if (it.isNotBlank()) "@$it" else "" }
+                            }
+                            sanitizeAccountIdentifier(candidate)?.let { return it }
+                        }
+                    }
+                }
+
+                // 2. GitHub plain cookie: dotcom_user=<username>
+                if (key.equals("dotcom_user", ignoreCase = true) && decoded.isNotBlank()) {
+                    val handle = if (decoded.startsWith("@")) decoded else "@$decoded"
+                    sanitizeAccountIdentifier(handle)?.let { return it }
+                }
+            }
+            return null
         }
     }
 }

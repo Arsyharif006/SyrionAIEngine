@@ -19,12 +19,7 @@ enum class VoiceWakeMode(
     SMART_MEDIA_SAFE(
         storageKey = "smart_media_safe",
         title = "Mode Pintar (Anti-Pause Video)",
-        subtitle = "Auto-detect \"Hello Syrion\" saat hening. Saat nonton YouTube/musik, mic standby otomatis agar video tidak berhenti — tetap bisa dipanggil lewat tombol Bubble/Notifikasi."
-    ),
-    PUSH_TO_TALK(
-        storageKey = "push_to_talk",
-        title = "Mode Tombol Mengambang (Tanpa Mic Terus)",
-        subtitle = "Mikrofon tidak menyala terus-menerus. Mendengar hanya saat kamu mengetuk tombol Mic di Bubble Mengambang, Notifikasi, atau Chat AI."
+        subtitle = "Auto-detect \"Hello Syrion\" saat hening. Saat nonton YouTube/musik, mic standby otomatis agar video tidak berhenti — tetap bisa dipanggil dengan tekan tahan Bubble Mengambang."
     ),
     ALWAYS_HANDS_FREE(
         storageKey = "always_hands_free",

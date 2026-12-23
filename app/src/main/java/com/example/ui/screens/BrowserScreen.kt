@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ServiceWorkerController
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Summarize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -178,6 +180,7 @@ fun BrowserScreen(
     onToggleUrlBar: (Boolean) -> Unit,
     onPageUpdated: (String, String) -> Unit,
     onPopupPageUpdated: (String) -> Unit = {},
+    onAccountIdentityDetected: (pageUrl: String, identifier: String, fullName: String, fromTypedHint: Boolean) -> Unit = { _, _, _, _ -> },
     onVideoDetected: (String) -> Unit,
     onNavigateUrl: (String) -> Unit,
     onSelectTab: (String) -> Unit,
@@ -186,6 +189,7 @@ fun BrowserScreen(
     onOpenCookiePopover: () -> Unit,
     onInspectDownload: () -> Unit,
     onAskAiAboutPage: (title: String, url: String, snippet: String, autoPrompt: String?) -> Unit,
+    onOpenInChromeTab: (String) -> Unit = {},
     onBackHome: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -357,6 +361,17 @@ fun BrowserScreen(
                     )
                 }
 
+                IconButton(
+                    onClick = { onOpenInChromeTab(webViewRef?.url?.takeIf { it.startsWith("http") } ?: url) },
+                    modifier = Modifier.testTag("browser_open_chrome_tab_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.OpenInBrowser,
+                        contentDescription = "Buka di Chrome atau Brave",
+                        tint = BunnyWhite
+                    )
+                }
+
                 if (activeSite != null) {
                     IconButton(
                         onClick = onOpenCookiePopover,
@@ -501,6 +516,10 @@ fun BrowserScreen(
                 AndroidView(
                     factory = { context ->
                         WebView(context).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             setBackgroundColor(android.graphics.Color.WHITE)
                             if (useSoftwareLayer) {
                                 setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -519,12 +538,44 @@ fun BrowserScreen(
                                     fun onVideoElementFound(src: String) {
                                         post { onVideoDetected(src) }
                                     }
+
+                                    @JavascriptInterface
+                                    fun onAccountIdentityDetected(identifier: String, displayName: String, pageUrl: String) {
+                                        post {
+                                            onAccountIdentityDetected(pageUrl, identifier, displayName, false)
+                                        }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onAccountHintTyped(identifier: String, pageUrl: String) {
+                                        post {
+                                            onAccountIdentityDetected(pageUrl, identifier, "", true)
+                                        }
+                                    }
                                 },
                                 "BunnyBridge"
                             )
 
                             lateinit var attachPopupHandlers: (WebView) -> Unit
                             attachPopupHandlers = { targetPopup ->
+                                targetPopup.addJavascriptInterface(
+                                    object {
+                                        @JavascriptInterface
+                                        fun onAccountIdentityDetected(identifier: String, displayName: String, pageUrl: String) {
+                                            targetPopup.post {
+                                                onAccountIdentityDetected(pageUrl, identifier, displayName, false)
+                                            }
+                                        }
+
+                                        @JavascriptInterface
+                                        fun onAccountHintTyped(identifier: String, pageUrl: String) {
+                                            targetPopup.post {
+                                                onAccountIdentityDetected(pageUrl, identifier, "", true)
+                                            }
+                                        }
+                                    },
+                                    "BunnyBridge"
+                                )
                                 targetPopup.webChromeClient = object : WebChromeClient() {
                                     override fun onCloseWindow(window: WebView?) {
                                         post {
@@ -532,6 +583,9 @@ fun BrowserScreen(
                                             val parentUrlBeforeClose = webViewRef?.url.orEmpty()
                                             closePopupWebView()
                                             val wv = webViewRef ?: return@post
+                                            wv.onResume()
+                                            wv.requestLayout()
+                                            wv.invalidate()
                                             wv.postDelayed({
                                                 val current = wv.url.orEmpty().lowercase()
                                                 if (current == parentUrlBeforeClose.lowercase() &&
@@ -548,7 +602,7 @@ fun BrowserScreen(
                                                         wv.reload()
                                                     }
                                                 }
-                                            }, 450L)
+                                            }, 350L)
                                         }
                                     }
 
@@ -559,6 +613,10 @@ fun BrowserScreen(
                                         resultMsg: Message?
                                     ): Boolean {
                                         val child = WebView(context).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
                                             setBackgroundColor(android.graphics.Color.WHITE)
                                             configureAuthWebView(this, desktopMode)
                                         }
@@ -598,6 +656,7 @@ fun BrowserScreen(
                                         CookieManager.getInstance().flush()
                                         if (!newUrl.isNullOrBlank()) {
                                             onPopupPageUpdated(newUrl)
+                                            view?.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
                                             // If an OAuth popup lands directly on the main site home without calling window.close()
                                             val siteDomain = activeSite?.domain
                                             val lower = newUrl.lowercase()
@@ -614,9 +673,17 @@ fun BrowserScreen(
                                                     if (popupWebView == targetPopup) {
                                                         CookieManager.getInstance().flush()
                                                         closePopupWebView()
-                                                        webViewRef?.loadUrl(newUrl)
+                                                        val wv = webViewRef
+                                                        if (wv != null) {
+                                                            wv.onResume()
+                                                            wv.requestLayout()
+                                                            wv.invalidate()
+                                                            if (wv.url != newUrl) {
+                                                                wv.loadUrl(newUrl)
+                                                            }
+                                                        }
                                                     }
-                                                }, 400L)
+                                                }, 250L)
                                             }
                                         }
                                     }
@@ -647,6 +714,10 @@ fun BrowserScreen(
                                     resultMsg: Message?
                                 ): Boolean {
                                     val popup = WebView(context).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
                                         setBackgroundColor(android.graphics.Color.WHITE)
                                         configureAuthWebView(this, desktopMode)
                                     }
@@ -709,6 +780,43 @@ fun BrowserScreen(
                                         """.trimIndent(),
                                         null
                                     )
+                                    view?.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
+                                    view?.postDelayed({
+                                        if (webViewRef == view) {
+                                            view.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
+                                        }
+                                    }, 1600L)
+                                    if (newUrl?.contains("claude.ai", ignoreCase = true) == true &&
+                                        !newUrl.contains("/login", ignoreCase = true)
+                                    ) {
+                                        view?.postDelayed({
+                                            if (webViewRef == view && view.url?.contains("claude.ai", ignoreCase = true) == true) {
+                                                view.evaluateJavascript(
+                                                    """
+                                                    (function(){
+                                                      try {
+                                                        var b = document.body;
+                                                        var txt = (b && b.innerText) ? b.innerText.trim().length : 0;
+                                                        var interactive = document.querySelectorAll('button,textarea,input,[contenteditable],main,form').length;
+                                                        if (txt === 0 && interactive === 0 && !sessionStorage.getItem('__syrion_claude_recover')) {
+                                                          sessionStorage.setItem('__syrion_claude_recover', '1');
+                                                          return 'BLANK';
+                                                        }
+                                                        return 'OK';
+                                                      } catch(e) { return 'ERR'; }
+                                                    })();
+                                                    """.trimIndent()
+                                                ) { res ->
+                                                    if (decodeJsString(res) == "BLANK") {
+                                                        CookieManager.getInstance().flush()
+                                                        view.requestLayout()
+                                                        view.invalidate()
+                                                        view.loadUrl(newUrl)
+                                                    }
+                                                }
+                                            }
+                                        }, 2400L)
+                                    }
                                 }
 
                                 override fun shouldInterceptRequest(
@@ -749,12 +857,15 @@ fun BrowserScreen(
                                 }
                             }
 
+                            CookieManager.getInstance().flush()
                             lastLoadedNavSeq = navigationSeq
                             loadUrl(url)
                             webViewRef = this
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 )
             }
         }
@@ -1004,15 +1115,27 @@ private fun configureAuthWebView(webView: WebView, desktopMode: Boolean) {
     val cm = CookieManager.getInstance()
     cm.setAcceptCookie(true)
     cm.setAcceptThirdPartyCookies(webView, true)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        runCatching {
+            ServiceWorkerController.getInstance().serviceWorkerWebSettings.apply {
+                allowContentAccess = true
+                allowFileAccess = true
+                blockNetworkLoads = false
+                cacheMode = WebSettings.LOAD_DEFAULT
+            }
+        }
+    }
     webView.isFocusable = true
     webView.isFocusableInTouchMode = true
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        @Suppress("DEPRECATION")
         databaseEnabled = true
         allowContentAccess = true
         allowFileAccess = true
         loadsImagesAutomatically = true
+        cacheMode = WebSettings.LOAD_DEFAULT
         mediaPlaybackRequiresUserGesture = true
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(true)
@@ -1020,6 +1143,13 @@ private fun configureAuthWebView(webView: WebView, desktopMode: Boolean) {
         userAgentString = resolveUserAgent(webView.context, desktopMode)
         useWideViewPort = true
         loadWithOverviewMode = desktopMode
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            forceDark = WebSettings.FORCE_DARK_OFF
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            isAlgorithmicDarkeningAllowed = false
+        }
     }
 }
 
@@ -1072,3 +1202,125 @@ private fun decodeJsString(raw: String?): String {
         (parsed as? String).orEmpty().trim()
     }.getOrDefault("")
 }
+
+private val ACCOUNT_IDENTITY_PROBE_JS = """
+    (function(){
+      try {
+        if (typeof BunnyBridge === 'undefined') return;
+        var emailRe = /[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}/;
+        var reported = false;
+        function isUsefulEmail(val) {
+          if (!val || typeof val !== 'string') return false;
+          var m = val.match(emailRe);
+          if (!m) return false;
+          var e = m[0].toLowerCase();
+          if (/^(noreply|no-reply|donotreply|support|help|privacy|legal|security|abuse|admin)@/.test(e)) return false;
+          if (/@(example\.com|example\.org|test\.com|sentry\.io|ingest\.sentry\.io|localhost)$/.test(e)) return false;
+          return true;
+        }
+        function report(idVal, fullName) {
+          if (!idVal || reported) return;
+          var clean = String(idVal).trim();
+          if (!clean) return;
+          if (clean.indexOf('@') > 0 && !isUsefulEmail(clean)) return;
+          reported = true;
+          BunnyBridge.onAccountIdentityDetected(clean, String(fullName || '').trim(), location.href || '');
+        }
+        if (!window.__syrionInputWatch) {
+          window.__syrionInputWatch = true;
+          var checkInput = function(el) {
+            if (!el || el.tagName !== 'INPUT') return;
+            var t = (el.type || '').toLowerCase();
+            var n = (el.name || '').toLowerCase();
+            var a = (el.getAttribute('autocomplete') || '').toLowerCase();
+            if (t === 'email' || a === 'username' || a === 'email' || n.indexOf('email') >= 0 || n.indexOf('user') >= 0 || n.indexOf('identifier') >= 0) {
+              var v = (el.value || '').trim();
+              if (isUsefulEmail(v)) {
+                BunnyBridge.onAccountHintTyped(v.match(emailRe)[0].toLowerCase(), location.href || '');
+              }
+            }
+          };
+          document.addEventListener('change', function(e){ checkInput(e.target); }, true);
+          document.addEventListener('blur', function(e){ checkInput(e.target); }, true);
+          document.addEventListener('submit', function(){
+            var inputs = document.querySelectorAll('input');
+            for (var i = 0; i < inputs.length; i++) checkInput(inputs[i]);
+          }, true);
+        }
+
+        var host = (location.hostname || '').toLowerCase();
+        var path = (location.pathname || '').toLowerCase();
+
+        if (host.indexOf('chatgpt.com') >= 0 || host.indexOf('chat.openai.com') >= 0) {
+          fetch('/api/auth/session', { credentials: 'include' })
+            .then(function(r){ return r && r.ok ? r.json() : null; })
+            .then(function(d){
+              if (d && d.user && d.user.email) {
+                report(d.user.email, d.user.name || '');
+              }
+            }).catch(function(){});
+        } else if (host.indexOf('claude.ai') >= 0) {
+          fetch('/api/auth/current_account', { credentials: 'include' })
+            .then(function(r){ return r && r.ok ? r.json() : null; })
+            .then(function(d){
+              var acc = (d && d.account) ? d.account : d;
+              if (acc && (acc.email_address || acc.email)) {
+                report(acc.email_address || acc.email, acc.full_name || acc.display_name || '');
+              }
+            }).catch(function(){});
+        } else if (host.indexOf('github.com') >= 0) {
+          var ghMeta = document.querySelector('meta[name="user-login"]');
+          if (ghMeta && ghMeta.content && ghMeta.content.trim()) {
+            var displayMeta = document.querySelector('meta[name="user-name"]');
+            report('@' + ghMeta.content.trim(), displayMeta ? (displayMeta.content || '') : '');
+          }
+        } else if (host.indexOf('reddit.com') >= 0) {
+          var sh = document.querySelector('shreddit-app[user-name]');
+          if (sh && sh.getAttribute('user-name')) {
+            report('u/' + sh.getAttribute('user-name'), '');
+          } else {
+            fetch('/api/v1/me.json', { credentials: 'include' })
+              .then(function(r){ return r && r.ok ? r.json() : null; })
+              .then(function(d){ if (d && d.name) report('u/' + d.name, ''); })
+              .catch(function(){});
+          }
+        } else if (host.indexOf('youtube.com') >= 0 || host.indexOf('accounts.google.com') >= 0) {
+          if (window.ytcfg && window.ytcfg.data_) {
+            var ytEm = window.ytcfg.data_.ACTIVE_ACCOUNT_EMAIL || window.ytcfg.data_.LOGGED_IN_USER_EMAIL || '';
+            if (isUsefulEmail(ytEm)) report(ytEm.match(emailRe)[0], '');
+          }
+          var gNodes = document.querySelectorAll('[data-email],[aria-label*="@"],[title*="@"]');
+          for (var g = 0; g < gNodes.length && g < 20; g++) {
+            var cand = gNodes[g].getAttribute('data-email') || gNodes[g].getAttribute('aria-label') || gNodes[g].getAttribute('title') || '';
+            if (isUsefulEmail(cand)) {
+              report(cand.match(emailRe)[0], '');
+              break;
+            }
+          }
+        }
+
+        if (!reported && path.indexOf('/login') < 0 && path.indexOf('/signin') < 0) {
+          var ariaNodes = document.querySelectorAll('[data-testid*="profile"],[data-testid*="account"],[aria-label*="@"]');
+          for (var j = 0; j < ariaNodes.length && j < 20; j++) {
+            var txt = (ariaNodes[j].getAttribute('aria-label') || '') + ' ' + (ariaNodes[j].innerText || '');
+            if (isUsefulEmail(txt)) {
+              report(txt.match(emailRe)[0], '');
+              break;
+            }
+          }
+        }
+        if (!reported && window.localStorage) {
+          for (var k = 0; k < localStorage.length && k < 30; k++) {
+            var key = (localStorage.key(k) || '').toLowerCase();
+            if (key.indexOf('email') >= 0 || key.indexOf('user') >= 0 || key.indexOf('account') >= 0) {
+              var val = localStorage.getItem(localStorage.key(k)) || '';
+              if (val.length <= 2500 && isUsefulEmail(val)) {
+                report(val.match(emailRe)[0], '');
+                break;
+              }
+            }
+          }
+        }
+      } catch(e) {}
+    })();
+""".trimIndent()

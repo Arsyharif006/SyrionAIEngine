@@ -50,6 +50,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Check
@@ -58,7 +59,6 @@ import androidx.compose.material.icons.outlined.Equalizer
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -495,7 +495,7 @@ fun MusicLibraryScreen(
                                         if (isScrubbing && displayedTracks.isNotEmpty()) {
                                             val targetIdx = scrubFraction * displayedTracks.lastIndex
                                             val dist = abs(index - targetIdx)
-                                            exp(-(dist * dist) / 5.2f).toFloat()
+                                            exp(-(dist * dist) / 5.2f)
                                         } else {
                                             val visibleInfo = listState.layoutInfo.visibleItemsInfo
                                             val itemInfo = visibleInfo.find { it.index == index }
@@ -797,7 +797,7 @@ fun MusicLibraryScreen(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.QueueMusic,
+                                            imageVector = Icons.AutoMirrored.Outlined.QueueMusic,
                                             contentDescription = null,
                                             tint = SyrionElectricBlue,
                                             modifier = Modifier.size(30.dp)
@@ -857,7 +857,7 @@ fun MusicLibraryScreen(
                                                 .background(BunnySurfaceElevated),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Outlined.QueueMusic, contentDescription = null, tint = BunnyWhite)
+                                            Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null, tint = BunnyWhite)
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(pl.name, style = MaterialTheme.typography.titleMedium, color = BunnyWhite)

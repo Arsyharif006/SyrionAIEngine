@@ -38,7 +38,6 @@ import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
@@ -115,7 +114,6 @@ fun DocumentStudioScreen(
     onRotatePage: (String, Int) -> Unit,
     onMovePage: (String, Int) -> Unit,
     onRemovePage: (String) -> Unit,
-    onRemoveBgForPage: (String, BgRemovalMode, Float) -> Unit,
     onClearDraft: () -> Unit,
     onGenerateDocument: () -> Unit,
     onOpenDocument: (GeneratedDocumentItem) -> Unit,
@@ -286,7 +284,7 @@ fun DocumentStudioScreen(
                     }
                 }
 
-                // Draft Photo Pages with Rotation, Ordering, & Inline Remove BG
+                // Draft Photo Pages with Rotation & Ordering
                 if (draft.pages.isEmpty()) {
                     item {
                         Surface(
@@ -428,6 +426,21 @@ fun DocumentStudioScreen(
                                             )
                                         }
                                         IconButton(
+                                            onClick = { onRemovePage(page.id) },
+                                            modifier = Modifier.testTag("doc_page_delete_$idx")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Hapus foto",
+                                                tint = BunnyDanger
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
                                             onClick = { onMovePage(page.id, -1) },
                                             enabled = idx > 0,
                                             modifier = Modifier.testTag("doc_page_up_$idx")
@@ -447,53 +460,6 @@ fun DocumentStudioScreen(
                                                 Icons.Outlined.ArrowDownward,
                                                 contentDescription = "Geser turun",
                                                 tint = if (idx < draft.pages.lastIndex) BunnyWhite else BunnyTextSecondary.copy(alpha = 0.35f)
-                                            )
-                                        }
-                                    }
-
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = BunnySurfaceElevated,
-                                            border = BorderStroke(1.dp, BunnyBorderBright),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .clickable(enabled = !isRemovingBg) {
-                                                    onRemoveBgForPage(page.id, bgMode, bgSensitivity)
-                                                }
-                                                .testTag("doc_page_removebg_$idx")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center
-                                            ) {
-                                                Icon(
-                                                    Icons.Outlined.AutoFixHigh,
-                                                    contentDescription = null,
-                                                    tint = BunnyWhite,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = if (isRemovingBg) "Proses..." else "Remove BG",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = BunnyWhite
-                                                )
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = { onRemovePage(page.id) },
-                                            modifier = Modifier.testTag("doc_page_delete_$idx")
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.DeleteOutline,
-                                                contentDescription = "Hapus foto",
-                                                tint = BunnyDanger
                                             )
                                         }
                                     }

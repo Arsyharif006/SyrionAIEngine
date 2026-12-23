@@ -37,9 +37,9 @@ object VoiceCommandParser {
 
     private const val WAKE_PREFIX = """(?:hai|hay|hey|hei|halo|hello|helo|hi|ai|oke|ok|oy|oi|eh)"""
     private const val WAKE_NAMES_WITH_PREFIX =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri|si\s*rion|seri\s*on|serion|serian|sirian|seriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirin|syrien|siriyon|siriyun|siren|sarion|cireon|sirio)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri|si\s*rion|seri\s*on|serion|serian|sirian|seriun|siriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirian|shirin|syrien|siriyon|siriyun|siriyen|siren|sarion|cireon|sirio)"""
     private const val WAKE_NAMES_CLIPPED =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|si\s*rion|seri\s*on|shirien|shirion|shyrion|siriyon|siriyun|sirian)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|si\s*rion|seri\s*on|shirien|shirion|shyrion|shirian|siriyon|siriyun|sirian|siriun)"""
 
     private val WAKE_REGEX = Regex(
         """(?:(?:^|\b)$WAKE_PREFIX[\s,.:;!?-]+$WAKE_NAMES_WITH_PREFIX|(?:^|[\s,.:;!?-])$WAKE_NAMES_CLIPPED)\b[\s,.:;!?-]*(.*)""",
@@ -206,9 +206,9 @@ object VoiceCommandParser {
             }
         }
 
-        // 3. Voice dictation into open chat (e.g., "ketikkan Halo Bro, apa kabar?" or "ketikkan ini")
+        // 3. Voice dictation into open chat (e.g., "ketikkan Halo Bro, apa kabar?" or "ketikan")
         val typePromptOnlyRegex = Regex(
-            """^(?:ketik(?:kan|in)?|tulis(?:kan)?|tuliskanlah|type|dictate)(?:\s+(?:ini|pesan(?:\s+ini)?|teks(?:\s+ini)?|this))?$""",
+            """^(?:ketik(?:k?an|in)?|tulis(?:kan)?|tuliskanlah|type|dictate)(?:\s+(?:ini|pesan(?:\s+ini)?|teks(?:\s+ini)?|this))?$""",
             RegexOption.IGNORE_CASE
         )
         if (typePromptOnlyRegex.matches(cleanedForTabs)) {
@@ -219,7 +219,7 @@ object VoiceCommandParser {
             )
         }
         val typeTextMatch = Regex(
-            """^(?:ketik(?:kan|in)?|tulis(?:kan)?|type)\s+(.+)$""",
+            """^(?:ketik(?:k?an|in)?|tulis(?:kan)?|type)\s+(.+)$""",
             RegexOption.IGNORE_CASE
         ).find(normalized)
         if (typeTextMatch != null) {

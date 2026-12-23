@@ -232,9 +232,9 @@ class BunnyAssistantOverlayService : Service() {
         )
         val voiceState = graph.voiceAssistant.state.value
         val wakeText = when {
-            voiceState.isMediaStandby -> "Mode Video Aman · Ketuk 'Bicara' atau Bubble untuk panggil"
-            voiceState.wakeWordEnabled -> "Ucapkan \"Hello Syrion\" atau ketuk 'Bicara'"
-            else -> "Musik: 1x jeda/putar, 2x lirik, 3x menu, tahan menu musik"
+            voiceState.isMediaStandby -> "Mode Video Aman · Tahan Bubble untuk bicara ke Syrion"
+            voiceState.wakeWordEnabled -> "Ucapkan \"Hello Syrion\" atau tahan Bubble untuk bicara"
+            else -> "Ketuk 1x menu, 2x Beranda, 3x Musik, tahan Bubble untuk bicara"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Syrion Assistant Aktif")
@@ -265,7 +265,7 @@ class BunnyAssistantOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = dp(10)
+            x = dp(2)
             y = dp(240)
         }
 
@@ -315,10 +315,11 @@ class BunnyAssistantOverlayService : Service() {
         lyricColumn.addView(nextLyricText)
 
         // Right: Unified Bubble (Syrion logo when idle, Spinning Vinyl + dotted arrow handle when song active)
-        val initialBubbleSizePx = dp((76f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+        val initialBubbleW = dp((68f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+        val initialBubbleH = dp((74f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
         bubbleView = UnifiedBubbleCanvasView(this).apply {
             bubbleScale = currentBubbleScale
-            layoutParams = LinearLayout.LayoutParams(initialBubbleSizePx, initialBubbleSizePx)
+            layoutParams = LinearLayout.LayoutParams(initialBubbleW, initialBubbleH)
         }
 
         var downRawX = 0f
@@ -378,7 +379,7 @@ class BunnyAssistantOverlayService : Service() {
                         runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
                     }
                     if (isDragging) {
-                        val minFallback = dp((76f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+                        val minFallback = dp((68f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
                         val bWidth = bubbleView.width.coerceAtLeast(minFallback)
                         val maxLeft = (screenWidthPx - bWidth).coerceAtLeast(0)
                         val targetLeft = (initBubbleScreenLeft + dx).roundToInt().coerceIn(0, maxLeft)
@@ -419,10 +420,10 @@ class BunnyAssistantOverlayService : Service() {
                             tapCount = 0
                         }
                     } else {
-                        val minFallback = dp((76f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+                        val minFallback = dp((68f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
                         val bWidth = bubbleView.width.coerceAtLeast(minFallback)
                         val maxLeft = (screenWidthPx - bWidth).coerceAtLeast(0)
-                        val edgePad = dp(10)
+                        val edgePad = dp(2)
                         val wantLeft = (currentDragLeft + bWidth / 2) < (screenWidthPx / 2)
                         val targetEdgeLeft = if (wantLeft) {
                             edgePad.coerceAtMost(maxLeft)
@@ -531,9 +532,10 @@ class BunnyAssistantOverlayService : Service() {
         val s = scale.coerceIn(BunnyPreferences.MIN_BUBBLE_SCALE, BunnyPreferences.MAX_BUBBLE_SCALE)
         currentBubbleScale = s
         if (!overlayViewsBuilt) return
-        val sizePx = dp((76f * s).roundToInt()).coerceAtLeast(dp(48))
+        val wPx = dp((68f * s).roundToInt()).coerceAtLeast(dp(48))
+        val hPx = dp((74f * s).roundToInt()).coerceAtLeast(dp(48))
         bubbleView.bubbleScale = s
-        bubbleView.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+        bubbleView.layoutParams = LinearLayout.LayoutParams(wPx, hPx)
         bubbleView.requestLayout()
         bubbleView.invalidate()
         runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
@@ -682,7 +684,7 @@ class BunnyAssistantOverlayService : Service() {
         if (graph.audioPlayer.state.value.currentTrack != null) {
             toggleLyricPreference()
         } else {
-            launchMainActivityTab(AppTab.CHAT_AI)
+            launchMainActivityTab(AppTab.HOME)
         }
     }
 
@@ -695,8 +697,8 @@ class BunnyAssistantOverlayService : Service() {
     }
 
     private fun onSystemBubbleLongPress() {
-        if (graph.audioPlayer.state.value.currentTrack != null) {
-            launchMainActivityTab(AppTab.NOW_PLAYING)
+        if (graph.voiceAssistant.hasRecordPermission()) {
+            graph.voiceAssistant.triggerOneShotCommand()
         } else {
             launchMainActivityTab(AppTab.SETTINGS)
         }
@@ -729,7 +731,7 @@ class BunnyAssistantOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or (if (isBubbleOnLeft) Gravity.START else Gravity.END)
-            x = bubbleLayoutParams.x.coerceAtLeast(dp(10))
+            x = bubbleLayoutParams.x.coerceAtLeast(dp(2))
             y = (bubbleLayoutParams.y - dp(110)).coerceAtLeast(dp(42))
         }
 
@@ -788,38 +790,11 @@ class BunnyAssistantOverlayService : Service() {
             }
             setOnLongClickListener {
                 dismissQuickMenu(immediate = true)
-                launchMainActivityTab(if (isTrackActive) AppTab.NOW_PLAYING else AppTab.HOME)
+                onSystemBubbleLongPress()
                 true
             }
         }
         container.addView(centerHub)
-
-        // Quick Voice Mic pill (works reliably even during YouTube/Music playback)
-        val quickMicPill = TextView(this).apply {
-            text = "Bicara ke Syrion"
-            textSize = 11.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            minimumHeight = dp(48)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF0B1C3D"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#3B82F6"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(8)
-            }
-            setOnClickListener {
-                dismissQuickMenu(immediate = true)
-                graph.voiceAssistant.triggerOneShotCommand()
-            }
-        }
-        container.addView(quickMicPill)
 
         // Bottom bubble apps
         bottomSites.forEach { site ->
@@ -1032,25 +1007,25 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
         super.onDraw(canvas)
         val s = bubbleScale.coerceIn(0.70f, 1.35f)
         val discSize = 54f * density * s
-        val cx = if (isBubbleOnLeft) width - discSize * 0.56f else discSize * 0.56f
-        val cy = height - discSize * 0.54f
         val r = discSize * 0.48f
+        val cx = if (isBubbleOnLeft) discSize * 0.52f else width - discSize * 0.52f
+        val cy = height - discSize * 0.52f
 
         if (hasTrack) {
-            // Upward-rising graduated dots along upper curved handle + arrowhead + sparkles
-            val orbitR = discSize * 0.68f
+            // Upward-rising graduated dots along upper inward curved handle + arrowhead + sparkles
+            val orbitR = discSize * 0.66f
             val count = 9
             val liftWave = sin(arrowPhase * PI).toFloat().coerceAtLeast(0f)
             val riseShiftY = -4.2f * density * s * liftWave
             val waveFront = (1f - arrowPhase) * (count + 1.5f)
-            val mirror = if (isBubbleOnLeft) -1f else 1f
+            val mirror = if (isBubbleOnLeft) 1f else -1f
 
             for (i in 0 until count) {
                 val t = i.toFloat() / (count - 1)
-                val deg = if (isBubbleOnLeft) (-102f - t * 92f) else (-78f + t * 92f)
+                val deg = -78f + t * 92f
                 val rad = deg * (PI / 180.0)
                 val pulse = (1f - (abs(i.toFloat() - waveFront) / 2.4f)).coerceIn(0f, 1f)
-                val px = cx + (orbitR * cos(rad)).toFloat()
+                val px = cx + mirror * (orbitR * cos(rad)).toFloat()
                 val py = cy + (orbitR * sin(rad)).toFloat() + riseShiftY * (1f - t * 0.55f) - (1.8f * density * s * pulse)
                 val baseDotR = (3.3f * density * s * (1f - t * 0.58f)).coerceAtLeast(1.1f * density)
                 val dotR = baseDotR * (0.92f + 0.34f * pulse)
@@ -1062,19 +1037,13 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             val tipPulse = (1f - abs(waveFront + 0.4f) / 2.2f).coerceIn(0f, 1f)
             val tipScale = 1f + 0.16f * tipPulse
             dotPaint.alpha = ((0.78f + 0.22f * tipPulse).coerceAtMost(1f) * 255).toInt()
-            val tipRad = (if (isBubbleOnLeft) -82f else -98f) * (PI / 180.0)
-            val tipX = cx + (orbitR * cos(tipRad)).toFloat() + (if (isBubbleOnLeft) 2f else -2f) * density * s
+            val tipRad = -98f * (PI / 180.0)
+            val tipX = cx + mirror * ((orbitR * cos(tipRad)).toFloat() - 2f * density * s)
             val tipY = cy + (orbitR * sin(tipRad)).toFloat() + 2f * density * s + riseShiftY * 1.25f
             reusableArrowPath.reset()
-            if (isBubbleOnLeft) {
-                reusableArrowPath.moveTo(tipX + 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
-                reusableArrowPath.lineTo(tipX - 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
-                reusableArrowPath.lineTo(tipX - 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
-            } else {
-                reusableArrowPath.moveTo(tipX - 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
-                reusableArrowPath.lineTo(tipX + 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
-                reusableArrowPath.lineTo(tipX + 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
-            }
+            reusableArrowPath.moveTo(tipX - mirror * 6f * density * s * tipScale, tipY + 2f * density * s * tipScale)
+            reusableArrowPath.lineTo(tipX + mirror * 4f * density * s * tipScale, tipY - 5f * density * s * tipScale)
+            reusableArrowPath.lineTo(tipX + mirror * 3f * density * s * tipScale, tipY + 7f * density * s * tipScale)
             reusableArrowPath.close()
             canvas.drawPath(reusableArrowPath, dotPaint)
 
@@ -1134,7 +1103,7 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             )
             val drawW = bunnyFallbackBitmap.width * scale
             val drawH = bunnyFallbackBitmap.height * scale
-            val logoCx = width / 2f
+            val logoCx = if (isBubbleOnLeft) drawW * 0.50f else width - drawW * 0.50f
             val logoCy = height / 2f
             reusableDstRect.set(
                 logoCx - drawW / 2f,

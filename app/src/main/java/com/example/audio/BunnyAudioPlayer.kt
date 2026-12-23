@@ -42,6 +42,10 @@ private const val TAG = "BunnyAudioPlayer"
 
 private const val DESKTOP_WEB_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+private const val MWEB_YT_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+private const val VISIONOS_YT_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 private const val IOS_YT_UA =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 private const val ANDROID_VR_YT_UA =
@@ -59,7 +63,11 @@ private fun userAgentForStreamUrl(url: String): String {
             url.contains("c=ANDROID_MUSIC", ignoreCase = true) -> ANDROID_MUSIC_YT_UA
             url.contains("c=ANDROID_VR", ignoreCase = true) -> ANDROID_VR_YT_UA
             url.contains("c=ANDROID", ignoreCase = true) -> ANDROID_YT_UA
-            url.contains("c=WEB", ignoreCase = true) || url.contains("c=TVHTML5", ignoreCase = true) -> DESKTOP_WEB_UA
+            url.contains("c=VISIONOS", ignoreCase = true) -> VISIONOS_YT_UA
+            url.contains("c=MWEB", ignoreCase = true) -> MWEB_YT_UA
+            url.contains("c=WEB_REMIX", ignoreCase = true) ||
+                url.contains("c=WEB", ignoreCase = true) ||
+                url.contains("c=TVHTML5", ignoreCase = true) -> DESKTOP_WEB_UA
             else -> ANDROID_VR_YT_UA
         }
     }
@@ -91,6 +99,7 @@ class BunnyAudioPlayer(private val context: Context) {
     private var exoPlayer: ExoPlayer? = null
     private var bassBoost: BassBoost? = null
     private var equalizer: Equalizer? = null
+    @Suppress("DEPRECATION")
     private var virtualizer: Virtualizer? = null
     private var tickerJob: Job? = null
     private var prepareTimeoutJob: Job? = null
@@ -127,8 +136,15 @@ class BunnyAudioPlayer(private val context: Context) {
                     url.contains("hdslb.com", true)
                 ) {
                     builder.header("Referer", "https://www.bilibili.com/")
-                } else if (url.contains("googlevideo.com", true)) {
-                    builder.header("Referer", "https://www.youtube.com/")
+                } else if (url.contains("googlevideo.com", true) && !url.contains("manifest.googlevideo.com", true)) {
+                    when {
+                        url.contains("c=WEB_REMIX", true) || url.contains("c=MWEB", true) ->
+                            builder.header("Referer", "https://music.youtube.com/")
+                        url.contains("c=WEB", true) ||
+                            url.contains("c=TVHTML5", true) ||
+                            url.contains("c=VISIONOS", true) ->
+                            builder.header("Referer", "https://www.youtube.com/")
+                    }
                 }
                 chain.proceed(builder.build())
             }
@@ -392,6 +408,7 @@ class BunnyAudioPlayer(private val context: Context) {
             dsp.eqBandsActive > 0
     }
 
+    @Suppress("DEPRECATION")
     private fun attachAudioEffects(sessionId: Int) {
         if (sessionId <= 0) return
         runCatching {
@@ -409,6 +426,7 @@ class BunnyAudioPlayer(private val context: Context) {
         applyDsp(_state.value.dsp)
     }
 
+    @Suppress("DEPRECATION")
     private fun applyDsp(dsp: DspSettings) {
         runCatching {
             bassBoost?.let { bb ->

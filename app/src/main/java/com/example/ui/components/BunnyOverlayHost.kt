@@ -32,14 +32,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,9 +59,11 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -111,6 +117,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.audio.AudioPlaybackState
+import com.example.model.CookieSession
 import com.example.model.OverlayMode
 import com.example.model.SiteShortcut
 import com.example.ui.theme.BunnyBlack
@@ -190,13 +197,17 @@ fun BunnyOverlayHost(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical)
+                    .union(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            )
     ) {
         val maxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val maxHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val activeBubbleDp = if (hasActiveTrack) (scaledDiscDp + 24.dp) else scaledLogoDp.coerceAtLeast(48.dp)
-        val bubblePx = with(density) { activeBubbleDp.toPx() }
-        val edgeMarginPx = with(density) { 10.dp.toPx() }
+        val activeBubbleWidthDp = if (hasActiveTrack) (scaledDiscDp + 14.dp) else scaledLogoDp.coerceAtLeast(48.dp)
+        val activeBubbleHeightDp = if (hasActiveTrack) (scaledDiscDp + 18.dp) else scaledLogoDp.coerceAtLeast(48.dp)
+        val bubblePx = with(density) { activeBubbleWidthDp.toPx() }
+        val edgeMarginPx = with(density) { 2.dp.toPx() }
         val minBubbleX = edgeMarginPx
         val maxBubbleX = (maxWidthPx - bubblePx - edgeMarginPx).coerceAtLeast(minBubbleX)
 
@@ -244,7 +255,7 @@ fun BunnyOverlayHost(
         }
 
         val railAnchorPivot = TransformOrigin(if (isBubbleOnLeft) 0.1f else 0.9f, 0.5f)
-        val safeLyricMaxWidthDp = (this@BoxWithConstraints.maxWidth - activeBubbleDp - 28.dp).coerceIn(132.dp, 210.dp)
+        val safeLyricMaxWidthDp = (this@BoxWithConstraints.maxWidth - activeBubbleWidthDp - 24.dp).coerceIn(132.dp, 210.dp)
 
         // Single floating bubble (Syrion logo when idle -> Vinyl when song active)
         AnimatedVisibility(
@@ -274,7 +285,7 @@ fun BunnyOverlayHost(
                         maxWidthDp = safeLyricMaxWidthDp,
                         modifier = Modifier
                             .align(if (isBubbleOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                            .offset { IntOffset(lyricOffsetPx, dragY.roundToInt() + with(density) { 10.dp.roundToPx() }) }
+                            .offset { IntOffset(lyricOffsetPx, dragY.roundToInt() + with(density) { 8.dp.roundToPx() }) }
                     )
                 }
 
@@ -282,7 +293,7 @@ fun BunnyOverlayHost(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .offset { IntOffset(currentXFromLeft.roundToInt(), dragY.roundToInt()) }
-                        .size(width = activeBubbleDp.coerceAtLeast(48.dp), height = activeBubbleDp.coerceAtLeast(48.dp))
+                        .size(width = activeBubbleWidthDp.coerceAtLeast(48.dp), height = activeBubbleHeightDp.coerceAtLeast(48.dp))
                         .zIndex(2f)
                         .pointerInput(maxWidthPx, maxBubbleX, maxHeightPx) {
                             detectDragGestures(
@@ -346,7 +357,7 @@ fun BunnyOverlayHost(
                             )
                         }
                         .testTag("floating_bunny_bubble"),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = if (isBubbleOnLeft) Alignment.CenterStart else Alignment.CenterEnd
                 ) {
                     if (hasActiveTrack) {
                         VinylDiscBubble(
@@ -358,7 +369,7 @@ fun BunnyOverlayHost(
                     } else {
                         Image(
                             painter = painterResource(id = R.drawable.syrion_logo),
-                            contentDescription = "Ketuk 1x menu, 2x Chat AI, 3x Musik, tahan Opsi",
+                            contentDescription = "Ketuk 1x menu, 2x Beranda, 3x Musik, tahan Bicara ke Syrion",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(scaledLogoDp)
                         )
@@ -472,7 +483,8 @@ fun BunnyOverlayHost(
                                         onClick = onOpenNowPlaying,
                                         onLongClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onOpenNowPlaying()
+                                            onCloseOverlay()
+                                            onBubbleLongPress()
                                         }
                                     )
                                     .testTag("overlay_center_bunny"),
@@ -501,11 +513,8 @@ fun BunnyOverlayHost(
                                         },
                                         onLongClick = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (isOnBrowser) {
-                                                onSwitchOverlayMode(OverlayMode.BROWSER_TOOLS)
-                                            } else {
-                                                onBubbleLongPress()
-                                            }
+                                            onCloseOverlay()
+                                            onBubbleLongPress()
                                         }
                                     )
                                     .testTag("overlay_center_bunny"),
@@ -1215,15 +1224,19 @@ fun SiteVectorGlyph(
 fun CookieSwitcherPopover(
     site: SiteShortcut,
     allSites: List<SiteShortcut>,
+    detectedAccountHint: String? = null,
     onDismiss: () -> Unit,
     onSelectSite: (SiteShortcut) -> Unit,
     onSelectSession: (String) -> Unit,
     onSaveNewSession: (String, String) -> Unit,
+    onRenameSession: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteSession: (String) -> Unit,
-    onStartFreshLogin: () -> Unit = {}
+    onStartFreshLogin: () -> Unit = {},
+    onOpenInChromeTab: (SiteShortcut) -> Unit = {}
 ) {
     var manageMode by remember { mutableStateOf(false) }
     var showAddSessionDialog by remember { mutableStateOf(false) }
+    var editingSession by remember { mutableStateOf<CookieSession?>(null) }
     var isShown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { isShown = true }
     val backdropAlpha by animateFloatAsState(
@@ -1406,11 +1419,30 @@ fun CookieSwitcherPopover(
                                                     )
                                                 }
                                                 if (manageMode) {
+                                                    IconButton(
+                                                        onClick = { editingSession = session },
+                                                        modifier = Modifier.testTag("cookie_rename_session_${session.id}")
+                                                    ) {
+                                                        Icon(Icons.Outlined.Edit, contentDescription = "Ubah nama sesi", tint = BunnyWhite)
+                                                    }
                                                     IconButton(onClick = { onDeleteSession(session.id) }) {
                                                         Icon(Icons.Outlined.DeleteOutline, contentDescription = "Hapus", tint = BunnyTextSecondary)
                                                     }
-                                                } else if (isActive) {
-                                                    Icon(Icons.Outlined.Check, contentDescription = "Aktif", tint = BunnyGreenReady, modifier = Modifier.size(16.dp))
+                                                } else {
+                                                    if (isActive) {
+                                                        Icon(Icons.Outlined.Check, contentDescription = "Aktif", tint = BunnyGreenReady, modifier = Modifier.size(16.dp))
+                                                    }
+                                                    IconButton(
+                                                        onClick = { editingSession = session },
+                                                        modifier = Modifier.testTag("cookie_rename_session_${session.id}")
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Outlined.Edit,
+                                                            contentDescription = "Ubah nama sesi",
+                                                            tint = BunnyTextSecondary,
+                                                            modifier = Modifier.size(17.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1442,6 +1474,36 @@ fun CookieSwitcherPopover(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = "Login Akun ${site.name} Baru",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = BunnyWhite
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { onOpenInChromeTab(site) },
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xFF0C1220),
+                                border = BorderStroke(1.dp, SyrionElectricBlue.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cookie_open_chrome_tab_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.OpenInBrowser,
+                                        contentDescription = null,
+                                        tint = SyrionElectricBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Buka di Chrome / Brave Tab",
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                         color = BunnyWhite
                                     )
@@ -1530,8 +1592,11 @@ fun CookieSwitcherPopover(
     }
 
     if (showAddSessionDialog) {
-        var name by remember { mutableStateOf("") }
-        var email by remember { mutableStateOf("") }
+        val suggestedEmail = remember(site.id, detectedAccountHint) {
+            detectedAccountHint?.takeIf { it.isNotBlank() }.orEmpty()
+        }
+        var name by remember(site.id) { mutableStateOf(suggestedEmail) }
+        var email by remember(site.id) { mutableStateOf(suggestedEmail) }
         AlertDialog(
             onDismissRequest = { showAddSessionDialog = false },
             containerColor = BunnySurface,
@@ -1541,13 +1606,13 @@ fun CookieSwitcherPopover(
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Label sesi (mis. Akun Kerja)") },
+                        label = { Text("Nama / Label Akun (mis. ruangsintaks@gmail.com)") },
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
-                        label = { Text("Email / Username") },
+                        label = { Text("Email / Keterangan") },
                         singleLine = true
                     )
                 }
@@ -1562,6 +1627,45 @@ fun CookieSwitcherPopover(
             },
             dismissButton = {
                 TextButton(onClick = { showAddSessionDialog = false }) {
+                    Text("Batal", color = BunnyTextSecondary)
+                }
+            }
+        )
+    }
+
+    editingSession?.let { target ->
+        var editName by remember(target.id) { mutableStateOf(target.displayName) }
+        var editEmail by remember(target.id) { mutableStateOf(target.accountEmail) }
+        AlertDialog(
+            onDismissRequest = { editingSession = null },
+            containerColor = BunnySurface,
+            title = { Text("Ubah Nama Sesi ${site.name}", color = BunnyWhite) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text("Nama Akun / Email") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = editEmail,
+                        onValueChange = { editEmail = it },
+                        label = { Text("Keterangan / Email Cadangan") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRenameSession(target.id, editName, editEmail)
+                    editingSession = null
+                }) {
+                    Text("Simpan", color = BunnyWhite)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingSession = null }) {
                     Text("Batal", color = BunnyTextSecondary)
                 }
             }

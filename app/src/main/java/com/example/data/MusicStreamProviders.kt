@@ -249,30 +249,51 @@ object MusicStreamProviders {
         allowVariants: Boolean
     ): List<MusicTrack> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val orderedHosts = buildOrderedTidalHosts(http)
-        for (host in orderedHosts.take(3)) {
-            val hits = runCatching {
-                val req = Request.Builder()
-                    .url("$host/search/?s=$encoded&limit=$limit")
-                    .header("User-Agent", JIOSAAVN_WEB_UA)
-                    .header("Accept", "application/json")
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) emptyList()
-                    else {
-                        val body = resp.body?.string().orEmpty()
-                        if (!body.trimStart().startsWith("{")) emptyList()
-                        else parseTidalSearchResults(body, allowVariants).take(limit)
+        val orderedHosts = buildOrderedTidalHosts().take(2)
+        val winner = withTimeoutOrNull(2_400L) {
+            val channel = Channel<List<MusicTrack>>(orderedHosts.size)
+            val raceJob = SupervisorJob(coroutineContext[Job])
+            val raceScope = CoroutineScope(coroutineContext + raceJob)
+            try {
+                orderedHosts.forEach { host ->
+                    raceScope.launch {
+                        val hits = runCatching {
+                            val req = Request.Builder()
+                                .url("$host/search/?s=$encoded&limit=$limit")
+                                .header("User-Agent", JIOSAAVN_WEB_UA)
+                                .header("Accept", "application/json")
+                                .build()
+                            http.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) emptyList()
+                                else {
+                                    val body = resp.body?.string().orEmpty()
+                                    if (!body.trimStart().startsWith("{")) emptyList()
+                                    else parseTidalSearchResults(body, allowVariants).take(limit)
+                                }
+                            }
+                        }.getOrDefault(emptyList())
+                        if (hits.isNotEmpty()) {
+                            preferredTidalHost = host
+                            preferredTidalCheckedAtMs = System.currentTimeMillis()
+                        }
+                        channel.trySend(hits)
                     }
                 }
-            }.getOrDefault(emptyList())
-            if (hits.isNotEmpty()) {
-                preferredTidalHost = host
-                preferredTidalCheckedAtMs = System.currentTimeMillis()
-                return hits
+                var found = emptyList<MusicTrack>()
+                repeat(orderedHosts.size) {
+                    val res = channel.receive()
+                    if (res.isNotEmpty()) {
+                        found = res
+                        return@withTimeoutOrNull found
+                    }
+                }
+                found
+            } finally {
+                raceJob.cancel()
+                channel.close()
             }
         }
-        return emptyList()
+        return winner.orEmpty()
     }
 
     suspend fun findTidalHiFiMatch(
@@ -306,11 +327,10 @@ object MusicStreamProviders {
 
     suspend fun resolveTidalStreamUrl(http: OkHttpClient, tidalTrackId: String): String? {
         if (tidalTrackId.isBlank()) return null
-        val orderedHosts = buildOrderedTidalHosts(http)
-        return raceNonNullString(3_500L, orderedHosts.take(4).map { host ->
+        val orderedHosts = buildOrderedTidalHosts()
+        return raceNonNullString(2_600L, orderedHosts.take(3).map { host ->
             suspend {
                 val url = fetchTidalTrackFromHost(http, host, tidalTrackId, "HIGH")
-                    ?: fetchTidalTrackFromHost(http, host, tidalTrackId, "LOSSLESS")
                 url?.takeIf { verifyPlayableStreamUrl(http, it) }
             }
         })
@@ -504,35 +524,8 @@ object MusicStreamProviders {
         return out
     }
 
-    private fun buildOrderedTidalHosts(http: OkHttpClient): List<String> {
+    private fun buildOrderedTidalHosts(): List<String> {
         val now = System.currentTimeMillis()
-        if (dynamicTidalHosts.isEmpty() || now - tidalHostsFetchedAtMs > 15 * 60_000L) {
-            runCatching {
-                val req = Request.Builder()
-                    .url(MONOCHROME_INSTANCES_URL)
-                    .header("User-Agent", JIOSAAVN_WEB_UA)
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val obj = JSONObject(resp.body?.string().orEmpty())
-                        val combined = mutableListOf<String>()
-                        listOf("streaming", "api").forEach { key ->
-                            val arr = obj.optJSONArray(key)
-                            if (arr != null) {
-                                for (i in 0 until arr.length()) {
-                                    val u = arr.optString(i, "").trim().trimEnd('/')
-                                    if (u.startsWith("https://")) combined.add(u)
-                                }
-                            }
-                        }
-                        if (combined.isNotEmpty()) {
-                            dynamicTidalHosts = combined.distinct()
-                            tidalHostsFetchedAtMs = now
-                        }
-                    }
-                }
-            }
-        }
         val pool = (dynamicTidalHosts + defaultTidalHosts).distinct()
         return if (now - preferredTidalCheckedAtMs < 15 * 60_000L && preferredTidalHost.isNotBlank()) {
             listOf(preferredTidalHost) + pool.filter { it != preferredTidalHost }

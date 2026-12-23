@@ -251,7 +251,8 @@ fun VinylDiscBubble(
         label = "arrow_rise_cycle"
     )
 
-    val outerBoxSize = if (showDottedHandle) discSize + 24.dp else discSize
+    val outerBoxWidth = if (showDottedHandle) discSize + 14.dp else discSize
+    val outerBoxHeight = if (showDottedHandle) discSize + 18.dp else discSize
     val discRotation = if (playback.isPlaying) {
         spinAngle + rockDeg * 0.55f
     } else {
@@ -264,16 +265,16 @@ fun VinylDiscBubble(
     }
 
     Box(
-        modifier = modifier.size(outerBoxSize),
-        contentAlignment = if (isBubbleOnLeft) Alignment.BottomEnd else Alignment.BottomStart
+        modifier = modifier.size(width = outerBoxWidth, height = outerBoxHeight),
+        contentAlignment = if (isBubbleOnLeft) Alignment.BottomStart else Alignment.BottomEnd
     ) {
         if (showDottedHandle) {
-            // Upward-rising curved dotted arc + arrowhead + twinkling sparkles
+            // Upward-rising curved dotted arc + arrowhead + twinkling sparkles tucked on the inward side
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val centerX = if (isBubbleOnLeft) size.width - discSize.toPx() * 0.56f else discSize.toPx() * 0.56f
-                val centerY = size.height - discSize.toPx() * 0.54f
-                val orbitR = discSize.toPx() * 0.68f
-                val mirror = if (isBubbleOnLeft) -1f else 1f
+                val centerX = if (isBubbleOnLeft) discSize.toPx() * 0.52f else size.width - discSize.toPx() * 0.52f
+                val centerY = size.height - discSize.toPx() * 0.52f
+                val orbitR = discSize.toPx() * 0.66f
+                val mirror = if (isBubbleOnLeft) 1f else -1f
                 val liftWave = sin(arrowCycle * PI).toFloat().coerceAtLeast(0f)
                 val riseShiftY = -4.2.dp.toPx() * liftWave
 

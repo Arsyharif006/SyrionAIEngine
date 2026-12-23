@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -45,7 +46,6 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
@@ -719,7 +719,7 @@ fun NowPlayingScreen(
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Outlined.QueueMusic,
+                                    imageVector = Icons.AutoMirrored.Outlined.QueueMusic,
                                     contentDescription = "Buka antrean",
                                     tint = BunnyWhite,
                                     modifier = Modifier.size(18.dp)

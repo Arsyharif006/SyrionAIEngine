@@ -351,6 +351,9 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onToggleUrlBar = { showBrowserUrlBar = it },
                 onPageUpdated = { u, t -> viewModel.onBrowserPageUpdated(u, t) },
                 onPopupPageUpdated = { u -> viewModel.onAuthPopupPageUpdated(u) },
+                onAccountIdentityDetected = { pageUrl, identifier, fullName, fromTypedHint ->
+                    viewModel.onWebViewAccountIdentity(pageUrl, identifier, fullName, fromTypedHint)
+                },
                 onVideoDetected = { viewModel.onWebViewVideoStreamDetected(it) },
                 onNavigateUrl = { viewModel.openUrlInBrowser(it) },
                 onSelectTab = { viewModel.switchBrowserTab(it) },
@@ -364,6 +367,9 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 },
                 onAskAiAboutPage = { pageTitle, pageUrl, snippet, autoPrompt ->
                     viewModel.attachBrowserPageToChat(pageTitle, pageUrl, snippet, autoPrompt)
+                },
+                onOpenInChromeTab = { targetUrl ->
+                    viewModel.openUrlInChromeTab(targetUrl, activeSite?.name ?: browserTitle)
                 },
                 onBackHome = { viewModel.navigateBack() }
             )
@@ -395,14 +401,13 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 isRemovingBg = isRemovingBg,
                 onBack = { viewModel.navigateBack() },
                 onSelectSubTab = { viewModel.setDocumentStudioSubTab(it) },
-                onPickMediaForDocument = { viewModel.importMediaToDocumentDraft(it) },
+                onPickMediaForDocument = { uris -> viewModel.importMediaToDocumentDraft(uris) },
                 onDraftTitleChange = { viewModel.docRepo.updateDraftTitle(it) },
                 onDraftDescriptionChange = { viewModel.docRepo.updateDraftDescription(it) },
                 onSelectFormat = { viewModel.docRepo.setDraftFormat(it) },
                 onRotatePage = { id, deg -> viewModel.rotateDocumentPage(id, deg) },
                 onMovePage = { id, dir -> viewModel.moveDocumentPage(id, dir) },
                 onRemovePage = { id -> viewModel.removeDocumentPage(id) },
-                onRemoveBgForPage = { id, mode, sens -> viewModel.removeBgForDocumentPage(id, mode, sens) },
                 onClearDraft = { viewModel.docRepo.clearDraft() },
                 onGenerateDocument = { viewModel.generateCurrentDocument() },
                 onOpenDocument = { viewModel.openGeneratedDocument(it) },
@@ -521,12 +526,17 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             CookieSwitcherPopover(
                 site = site,
                 allSites = sites,
+                detectedAccountHint = viewModel.detectedAccountHintForSite(site.id),
                 onDismiss = { viewModel.dismissCookiePopover() },
                 onSelectSite = { viewModel.showCookiePopover(it) },
                 onSelectSession = { sessionId -> viewModel.switchCookieSession(site.id, sessionId) },
                 onSaveNewSession = { name, email -> viewModel.saveCurrentBrowserSession(site.id, name, email) },
+                onRenameSession = { sessionId, newName, newEmail ->
+                    viewModel.renameCookieSession(site.id, sessionId, newName, newEmail)
+                },
                 onDeleteSession = { sessionId -> viewModel.deleteCookieSession(site.id, sessionId) },
-                onStartFreshLogin = { viewModel.startFreshSiteLogin(site.id) }
+                onStartFreshLogin = { viewModel.startFreshSiteLogin(site.id) },
+                onOpenInChromeTab = { targetSite -> viewModel.openUrlInChromeTab(targetSite.url, targetSite.name) }
             )
         }
 

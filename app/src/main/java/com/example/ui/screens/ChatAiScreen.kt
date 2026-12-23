@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -64,7 +65,6 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -552,8 +552,7 @@ fun ChatAiScreen(
                         Text(
                             text = when {
                                 voiceState.isAwaitingCommand -> "Katakan perintah..."
-                                isWakeActive && voiceState.isMediaStandby -> "Mode Video Aman (Bubble/Notif)"
-                                isWakeActive && voiceWakeMode == VoiceWakeMode.PUSH_TO_TALK -> "Mode Tombol Mengambang"
+                                isWakeActive && voiceState.isMediaStandby -> "Mode Video Aman (Tahan Bubble)"
                                 isWakeActive -> "\"Hello Syrion\" Aktif"
                                 else -> "Aktifkan \"Hello Syrion\""
                             },
@@ -966,7 +965,7 @@ private fun AiMusicRecommendationDeck(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.QueueMusic,
+                        imageVector = Icons.AutoMirrored.Outlined.QueueMusic,
                         contentDescription = null,
                         tint = SyrionElectricBlue,
                         modifier = Modifier.size(16.dp)

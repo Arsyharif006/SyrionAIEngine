@@ -58,8 +58,7 @@ data class VoiceAssistantUiState(
  *
  * - SMART_MEDIA_SAFE (default): Uses instant Direct STT when idle/quiet. The moment YouTube, Reels,
  *   Spotify, or Syrion music starts, it releases the microphone cleanly (no video pause, no AudioRecord crash)
- *   and stays ready via One-Tap Bubble / Notification "Bicara".
- * - PUSH_TO_TALK: Zero background mic usage; activates for one clean command on tap (`triggerOneShotCommand`).
+ *   and stays ready via Long-Press Floating Bubble / Notification "Bicara".
  * - ALWAYS_HANDS_FREE: Uses Direct STT when quiet, and calibrated serialized `AudioRecord` VAD
  *   with clean mic-handoff when media is playing (no unstable EXTRA_AUDIO_SOURCE pipe).
  */
@@ -196,7 +195,7 @@ class SyrionVoiceAssistant(private val appContext: Context) {
 
     /**
      * Triggers an immediate single-shot command listener (works in ALL modes, including
-     * PUSH_TO_TALK and SMART_MEDIA_SAFE during YouTube/music playback).
+     * SMART_MEDIA_SAFE during YouTube/music playback via long-pressing the floating bubble).
      */
     fun triggerOneShotCommand(dictationMode: Boolean = false) {
         if (!hasRecordPermission()) {
@@ -290,12 +289,10 @@ class SyrionVoiceAssistant(private val appContext: Context) {
 
     private fun defaultStatusBadge(): String = when {
         !shouldRun -> ""
-        currentVoiceMode == VoiceWakeMode.PUSH_TO_TALK ->
-            "Mode Tombol Mengambang · Ketuk Bubble/Notif untuk bicara"
         currentVoiceMode == VoiceWakeMode.ALWAYS_HANDS_FREE ->
             "Hands-Free \"Hello Syrion\" aktif"
         else ->
-            "Auto-detect \"Hello Syrion\" aktif (Anti-Pause)"
+            "Auto-detect \"Hello Syrion\" aktif (Tahan Bubble untuk bicara)"
     }
 
     private fun runOnMainSyncOrPost(block: () -> Unit) {
@@ -442,25 +439,9 @@ class SyrionVoiceAssistant(private val appContext: Context) {
             return
         }
 
-        // Mode 1: Push-to-Talk (No always-on mic at all)
-        if (currentVoiceMode == VoiceWakeMode.PUSH_TO_TALK) {
-            if (currentMode != ListenMode.STOPPED || vadRunning.get() || recognitionInFlight) {
-                stopPassiveVadLoop()
-                stopRecognizerInternal()
-                recognitionInFlight = false
-                currentMode = ListenMode.STOPPED
-            }
-            _state.value = _state.value.copy(
-                isListeningWake = false,
-                isMediaStandby = false,
-                statusBadge = defaultStatusBadge()
-            )
-            return
-        }
-
         val mediaBusy = isMediaBusyWithHysteresis()
         if (mediaBusy) {
-            // Mode 2: Smart Media-Safe (default) -> Clean standby when video/music plays so video NEVER pauses or crashes
+            // Mode 1: Smart Media-Safe (default) -> Clean standby when video/music plays so video NEVER pauses or crashes
             if (currentVoiceMode == VoiceWakeMode.SMART_MEDIA_SAFE) {
                 if (!isUserActivelySpeakingOrAwaiting()) {
                     pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -475,7 +456,7 @@ class SyrionVoiceAssistant(private val appContext: Context) {
                         isListeningWake = false,
                         isAwaitingCommand = false,
                         isMediaStandby = true,
-                        statusBadge = "Mode Video Aman · Ketuk Bubble/Notif untuk bicara"
+                        statusBadge = "Mode Video Aman · Tahan Bubble untuk bicara"
                     )
                 }
                 return
@@ -526,7 +507,6 @@ class SyrionVoiceAssistant(private val appContext: Context) {
             pendingRestartRunnable = null
             if (!shouldRun || isPausedForExternalMic.get() || !hasRecordPermission()) return@Runnable
             if (isAudioCallOrRecordingBusy()) return@Runnable
-            if (currentVoiceMode == VoiceWakeMode.PUSH_TO_TALK && !oneShotActive) return@Runnable
             if (isMediaBusyWithHysteresis() && !isUserActivelySpeakingOrAwaiting()) {
                 evaluateListenMode()
                 return@Runnable
@@ -1080,21 +1060,15 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         }
 
         val mediaBusy = isMediaBusyWithHysteresis()
-        if (currentVoiceMode == VoiceWakeMode.PUSH_TO_TALK ||
-            (currentVoiceMode == VoiceWakeMode.SMART_MEDIA_SAFE && mediaBusy)
-        ) {
+        if (currentVoiceMode == VoiceWakeMode.SMART_MEDIA_SAFE && mediaBusy) {
             currentMode = ListenMode.STOPPED
             _state.value = _state.value.copy(
                 isListeningWake = false,
                 isAwaitingCommand = awaiting,
                 isOneShotActive = false,
                 isAwaitingDictation = false,
-                isMediaStandby = currentVoiceMode == VoiceWakeMode.SMART_MEDIA_SAFE && mediaBusy,
-                statusBadge = if (currentVoiceMode == VoiceWakeMode.SMART_MEDIA_SAFE && mediaBusy) {
-                    "Mode Video Aman · Ketuk Bubble/Notif untuk bicara"
-                } else {
-                    defaultStatusBadge()
-                }
+                isMediaStandby = true,
+                statusBadge = "Mode Video Aman · Tahan Bubble untuk bicara"
             )
             return
         }
@@ -1146,7 +1120,7 @@ class SyrionVoiceAssistant(private val appContext: Context) {
                 awaitingCommandUntilMs = 0L
                 val finalCommand = if (wasDictating) {
                     val alreadyHasVerb = Regex(
-                        """^(?:ketik(?:kan)?|tulis(?:kan)?|type)\s+""",
+                        """^(?:ketik(?:k?an|in)?|tulis(?:kan)?|type)\s+""",
                         RegexOption.IGNORE_CASE
                     ).containsMatchIn(primary)
                     if (alreadyHasVerb) primary else "ketikkan $primary"

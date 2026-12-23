@@ -108,7 +108,7 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
                     set.toSet()
                 }
 
-                val altResolved = withTimeoutOrNull(11_500L) {
+                val altResolved = withTimeoutOrNull(8_500L) {
                     musicRepo.resolvePlayableTrack(
                         track = failedTrack,
                         forceRefresh = true,
@@ -118,7 +118,7 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
                     musicRepo.hasValidDirectStream(it) && it.streamUrl !in excludedSnapshot
                 }
 
-                val recovered = altResolved ?: withTimeoutOrNull(18_000L) {
+                val recovered = altResolved ?: withTimeoutOrNull(9_000L) {
                     musicRepo.cacheStreamLocallyOrFallback(failedTrack, forceRefresh = true)
                 }
 
@@ -189,13 +189,13 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
         withContext(Dispatchers.Main) {
             audioPlayer.setQueueAndPlay(target, activeQueue, awaitExternalResolve = true)
         }
-        var resolved = withTimeoutOrNull(16_000L) {
+        var resolved = withTimeoutOrNull(9_500L) {
             musicRepo.resolvePlayableTrack(target)
         } ?: target
         if (audioPlayer.state.value.currentTrack?.id != target.id) return
 
         if (!musicRepo.hasValidDirectStream(resolved)) {
-            resolved = withTimeoutOrNull(18_000L) {
+            resolved = withTimeoutOrNull(8_500L) {
                 musicRepo.cacheStreamLocallyOrFallback(resolved, forceRefresh = false)
             } ?: resolved
         }
