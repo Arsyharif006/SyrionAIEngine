@@ -12,6 +12,15 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import com.example.assistant.VoiceAssistantUiState
+import com.example.data.MusicStreamProviders
+import com.example.ui.components.SyrionDynamicIsland
+import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -19,6 +28,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
 
   @Test
   fun `read string from context`() {
@@ -1158,5 +1170,97 @@ class ExampleRobolectricTest {
     repo.reorderDraftPage(-1, 2)
     repo.reorderDraftPage(0, 99)
     assertEquals(listOf(p3.id, p1.id, p2.id), repo.draft.value.pages.map { it.id })
+  }
+
+  @Test
+  fun `expanded music platform parsers handle tidal hosts kuwo mobi vip filter archive audio and ranking`() {
+    // 1. Tidal dynamic instances JSON parser
+    val instancesJson = """
+      {
+        "api": ["https://triton.squid.wtf/", "https://wolf.qqdl.site", "http://insecure.example.com"],
+        "streaming": ["https://wolf.qqdl.site/", "https://eu-central.monochrome.tf/"]
+      }
+    """.trimIndent()
+    val tidalHosts = MusicStreamProviders.parseTidalInstancesJson(instancesJson)
+    assertEquals(
+      listOf("https://triton.squid.wtf", "https://wolf.qqdl.site", "https://eu-central.monochrome.tf"),
+      tidalHosts
+    )
+
+    // 2. Kuwo mobi play parser accepts full songs and rejects <= 44s VIP snippets
+    val kuwoFullJson = """{"code":200,"data":{"duration":205,"url":"https://sycdn.kuwo.cn/full_track.mp3"}}"""
+    val kuwoVipSnippetJson = """{"code":200,"data":{"duration":11,"url":"https://sycdn.kuwo.cn/vip_preview.mp3"}}"""
+    assertEquals("https://sycdn.kuwo.cn/full_track.mp3", MusicStreamProviders.parseKuwoMobiPlayUrl(kuwoFullJson))
+    assertNull(MusicStreamProviders.parseKuwoMobiPlayUrl(kuwoVipSnippetJson))
+
+    // 3. Internet Archive search & files parser filters non-originals, short previews, and encodes URLs
+    val archiveSearchJson = """
+      {"response":{"docs":[
+        {"identifier":"blinding-lights-session","title":"Blinding Lights","creator":["The Weeknd"]},
+        {"identifier":"blinding-lights-karaoke","title":"Blinding Lights (Karaoke Version)","creator":"Cover Band"}
+      ]}}
+    """.trimIndent()
+    val archiveTracks = MusicStreamProviders.parseArchiveOrgSearchResponse(archiveSearchJson, allowVariants = false)
+    assertEquals(1, archiveTracks.size)
+    assertEquals("ia_blinding-lights-session", archiveTracks.first().id)
+    assertEquals("The Weeknd", archiveTracks.first().artist)
+
+    val archiveFilesJson = """
+      {"result":[
+        {"name":"preview_clip.mp3","size":"200000","length":"28.0"},
+        {"name":"mix_hour.mp3","size":"40000000","length":"3600.0"},
+        {"name":"Blinding Lights Official.m4a","size":"5400000","length":"200.5"}
+      ]}
+    """.trimIndent()
+    val resolvedArchive = MusicStreamProviders.parseArchiveOrgFilesResponse(
+      jsonBody = archiveFilesJson,
+      identifier = "blinding-lights-session",
+      targetTitle = "Blinding Lights",
+      expectedDurationMs = 200_000L
+    )
+    assertEquals(
+      "https://archive.org/download/blinding-lights-session/Blinding%20Lights%20Official.m4a",
+      resolvedArchive?.first
+    )
+    assertEquals(200_500L, resolvedArchive?.second)
+
+    // 4. Multi-platform ranking surfaces archiveTracks and deduplicates same-song hits in favor of Kuwo
+    val archiveOnlyRanked = OnlineMusicRepository.rankOnlineSearchResults(
+      query = "Blinding Lights",
+      archiveTracks = archiveTracks
+    )
+    assertTrue(archiveOnlyRanked.any { it.id == "ia_blinding-lights-session" })
+
+    val kuwoTrack = com.example.model.MusicTrack(
+      id = "kw_9988",
+      title = "Blinding Lights",
+      artist = "The Weeknd",
+      durationMs = 200_000L
+    )
+    val rankedMerged = OnlineMusicRepository.rankOnlineSearchResults(
+      query = "Blinding Lights",
+      kuwoTracks = listOf(kuwoTrack),
+      archiveTracks = archiveTracks
+    )
+    assertEquals(1, rankedMerged.size)
+    assertEquals("kw_9988", rankedMerged.first().id)
+  }
+
+  @Test
+  fun `syrion dynamic island renders top capsule with wake badge and transcript`() {
+    composeTestRule.mainClock.autoAdvance = false
+    composeTestRule.setContent {
+      SyrionDynamicIsland(
+        voiceState = VoiceAssistantUiState(
+          isAwaitingCommand = true,
+          statusBadge = "Syrion siap · Mendengarkan...",
+          lastHeardText = "putar lagu satu bulan"
+        )
+      )
+    }
+    composeTestRule.mainClock.advanceTimeBy(120L)
+    composeTestRule.onNodeWithTag("syrion_dynamic_island").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Syrion siap · Mendengarkan...").assertIsDisplayed()
+    composeTestRule.onNodeWithText("putar lagu satu bulan").assertIsDisplayed()
   }
 }

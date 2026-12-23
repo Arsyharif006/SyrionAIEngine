@@ -791,7 +791,7 @@ class BunnyAssistantOverlayService : Service() {
         // Center Hub: clean Vinyl Disc when track active, or Syrion Logo when idle (no extra music bar)
         val playback = graph.audioPlayer.state.value
         val isTrackActive = playback.currentTrack != null
-        val hubSizePx = dp(((if (isTrackActive) 70f else 84f) * currentBubbleScale).roundToInt()).coerceAtLeast(dp(56))
+        val hubSizePx = dp(((if (isTrackActive) 56f else 58f) * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
         val centerHub = UnifiedBubbleCanvasView(this).apply {
             hasTrack = isTrackActive
             showDottedHandle = false
@@ -1034,7 +1034,7 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val s = bubbleScale.coerceIn(0.70f, 1.35f)
-        val discBaseDp = if (isMenuCenterHub) 68f else 54f
+        val discBaseDp = if (isMenuCenterHub) 55.5f else 54f
         val discSize = discBaseDp * density * s
         val r = discSize * 0.48f
         val cx = when {
@@ -1130,7 +1130,7 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, r, borderPaint)
             canvas.restore()
         } else {
-            val logoBaseDp = if (isMenuCenterHub) 84f else 56f
+            val logoBaseDp = if (isMenuCenterHub) 57.5f else 56f
             val logoSize = logoBaseDp * density * s
             val scale = minOf(
                 logoSize / bunnyFallbackBitmap.width.coerceAtLeast(1),

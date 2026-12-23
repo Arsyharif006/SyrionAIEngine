@@ -34,15 +34,16 @@ private const val JIOSAAVN_WEB_UA =
 object MusicStreamProviders {
 
     private val defaultTidalHosts = listOf(
-        "https://api.monochrome.tf",
         "https://eu-central.monochrome.tf",
         "https://us-west.monochrome.tf",
         "https://arran.monochrome.tf",
+        "https://api.monochrome.tf",
         "https://triton.squid.wtf",
         "https://wolf.qqdl.site",
         "https://maus.qqdl.site",
         "https://vogel.qqdl.site",
-        "https://hund.qqdl.site"
+        "https://hund.qqdl.site",
+        "https://tidal.kinoplus.online"
     )
 
     private const val MONOCHROME_INSTANCES_URL =
@@ -59,6 +60,48 @@ object MusicStreamProviders {
 
     @Volatile
     private var preferredTidalCheckedAtMs: Long = 0L
+
+    fun ensureDynamicTidalHosts(http: OkHttpClient, forceRefresh: Boolean = false): List<String> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && dynamicTidalHosts.isNotEmpty() && (now - tidalHostsFetchedAtMs) < 20 * 60_000L) {
+            return dynamicTidalHosts
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url(MONOCHROME_INSTANCES_URL)
+                .header("User-Agent", JIOSAAVN_WEB_UA)
+                .header("Accept", "application/json")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val parsed = parseTidalInstancesJson(resp.body?.string().orEmpty())
+                    if (parsed.isNotEmpty()) {
+                        dynamicTidalHosts = parsed
+                        tidalHostsFetchedAtMs = now
+                    }
+                }
+            }
+        }
+        return dynamicTidalHosts
+    }
+
+    fun parseTidalInstancesJson(jsonBody: String): List<String> {
+        if (jsonBody.isBlank()) return emptyList()
+        val hosts = linkedSetOf<String>()
+        runCatching {
+            val root = JSONObject(jsonBody)
+            for (key in listOf("api", "streaming")) {
+                val arr = root.optJSONArray(key) ?: continue
+                for (i in 0 until arr.length()) {
+                    val h = arr.optString(i, "").trim().trimEnd('/')
+                    if (h.startsWith("https://", ignoreCase = true)) {
+                        hosts += h
+                    }
+                }
+            }
+        }
+        return hosts.toList()
+    }
 
     fun decryptJioSaavnMediaUrl(encryptedUrl: String?): String? =
         decryptJioSaavnMediaUrl(encryptedUrl, prefer320 = true)
@@ -258,9 +301,10 @@ object MusicStreamProviders {
         limit: Int,
         allowVariants: Boolean
     ): List<MusicTrack> {
+        ensureDynamicTidalHosts(http)
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val orderedHosts = buildOrderedTidalHosts().take(2)
-        val winner = withTimeoutOrNull(2_400L) {
+        val orderedHosts = buildOrderedTidalHosts().take(4)
+        val winner = withTimeoutOrNull(2_800L) {
             val channel = Channel<List<MusicTrack>>(orderedHosts.size)
             val raceJob = SupervisorJob(coroutineContext[Job])
             val raceScope = CoroutineScope(coroutineContext + raceJob)
@@ -312,35 +356,53 @@ object MusicStreamProviders {
         artist: String,
         expectedDurationMs: Long
     ): MusicTrack? {
-        val firstArtist = artist.split(",").firstOrNull()?.trim().orEmpty()
+        val firstArtist = stripToAscii(artist.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty())
+        val cleanTitle = stripToAscii(stripParenMeta(title).ifBlank { title })
         val allowVariants = OnlineMusicRepository.isLikelyNonOriginalVariant("$title $firstArtist")
-        val candidates = searchTidalHiFi(http, "$title $firstArtist".trim(), limit = 6, allowVariants = allowVariants)
+        val candidates = searchTidalHiFi(http, "$cleanTitle $firstArtist".trim(), limit = 8, allowVariants = allowVariants)
+            .ifEmpty {
+                if (firstArtist.isNotBlank()) searchTidalHiFi(http, cleanTitle, limit = 8, allowVariants = allowVariants)
+                else emptyList()
+            }
         if (candidates.isEmpty()) return null
 
         val normTitle = normalizeLoose(title)
         val artistTokens = splitArtistTokens(artist)
-        val best = candidates
-            .firstOrNull { cand ->
-                val ct = normalizeLoose(cand.title)
-                val ca = normalizeLoose(cand.artist)
-                val titleOk = normTitle.isBlank() || ct.contains(normTitle) || normTitle.contains(ct)
-                val artistOk = artistTokens.isEmpty() || artistTokens.any { tok -> ca.contains(tok) || tok.contains(ca) }
-                val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 25_000L
-                titleOk && artistOk && durOk
-            } ?: return null
+        val ranked = candidates.mapNotNull { cand ->
+            val ct = normalizeLoose(cand.title)
+            val ca = normalizeLoose(cand.artist)
+            val titleExact = normTitle.isNotBlank() && ct == normTitle
+            val titleOk = normTitle.isBlank() || titleExact || ct.contains(normTitle) || normTitle.contains(ct)
+            val artistOk = artistTokens.isEmpty() || artistTokens.any { tok -> ca.contains(tok) || tok.contains(ca) || ct.contains(tok) }
+            val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 25_000L
+            if (!titleOk || !artistOk || !durOk) return@mapNotNull null
+            var score = if (titleExact) 30 else 15
+            if (artistTokens.any { tok -> ca.contains(tok) || tok.contains(ca) }) score += 20
+            if (expectedDurationMs > 30_000L) {
+                val diffSec = abs(cand.durationMs - expectedDurationMs) / 1000L
+                score += if (diffSec <= 6L) 20 else 8
+            }
+            score to cand
+        }.sortedByDescending { it.first }
 
-        val tidalId = best.id.removePrefix("td_")
-        val streamUrl = resolveTidalStreamUrl(http, tidalId) ?: return null
-        if (!verifyPlayableStreamUrl(http, streamUrl)) return null
-        return best.copy(streamUrl = streamUrl)
+        for ((_, cand) in ranked.take(3)) {
+            val tidalId = cand.id.removePrefix("td_")
+            val streamUrl = resolveTidalStreamUrl(http, tidalId) ?: continue
+            if (verifyPlayableStreamUrl(http, streamUrl)) {
+                return cand.copy(streamUrl = streamUrl)
+            }
+        }
+        return null
     }
 
     suspend fun resolveTidalStreamUrl(http: OkHttpClient, tidalTrackId: String): String? {
         if (tidalTrackId.isBlank()) return null
+        ensureDynamicTidalHosts(http)
         val orderedHosts = buildOrderedTidalHosts()
-        return raceNonNullString(2_600L, orderedHosts.take(3).map { host ->
+        return raceNonNullString(3_200L, orderedHosts.take(5).map { host ->
             suspend {
                 val url = fetchTidalTrackFromHost(http, host, tidalTrackId, "HIGH")
+                    ?: fetchTidalTrackFromHost(http, host, tidalTrackId, "LOSSLESS")
                 url?.takeIf { verifyPlayableStreamUrl(http, it) }
             }
         })
@@ -477,20 +539,40 @@ object MusicStreamProviders {
         artist: String,
         expectedDurationMs: Long
     ): MusicTrack? {
-        val firstArtist = artist.split(",").firstOrNull()?.trim().orEmpty()
+        val firstArtist = artist.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty()
+        val cleanTitle = stripParenMeta(title).ifBlank { title }
         val allowVariants = OnlineMusicRepository.isLikelyNonOriginalVariant("$title $firstArtist")
-        val hits = searchAudiusTracks(http, "$title $firstArtist".trim(), limit = 8, allowVariants = allowVariants)
+        val hits = searchAudiusTracks(http, "$cleanTitle $firstArtist".trim(), limit = 10, allowVariants = allowVariants)
+            .ifEmpty {
+                if (firstArtist.isNotBlank()) searchAudiusTracks(http, cleanTitle, limit = 8, allowVariants = allowVariants)
+                else emptyList()
+            }
         val normTitle = normalizeLoose(title)
-        val normArtist = normalizeLoose(firstArtist)
-        val match = hits.firstOrNull { cand ->
+        val artistTokens = splitArtistTokens(artist)
+        val ranked = hits.mapNotNull { cand ->
             val ct = normalizeLoose(cand.title)
             val ca = normalizeLoose(cand.artist)
-            val titleOk = normTitle.isBlank() || ct.contains(normTitle) || normTitle.contains(ct)
-            val artistOk = normArtist.isBlank() || ca.contains(normArtist) || normArtist.contains(ca)
-            val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 22_000L
-            titleOk && artistOk && durOk
-        } ?: return null
-        return match.takeIf { verifyPlayableStreamUrl(http, it.streamUrl) }
+            val titleExact = normTitle.isNotBlank() && ct == normTitle
+            val titleOk = normTitle.isBlank() || titleExact || ct.contains(normTitle) || normTitle.contains(ct)
+            // Community uploads on Audius often include artist name in track title while user.name is the uploader
+            val artistInProfile = artistTokens.any { tok -> ca.contains(tok) || tok.contains(ca) }
+            val artistInTitle = artistTokens.any { tok -> ct.contains(tok) }
+            val artistOk = artistTokens.isEmpty() || artistInProfile || artistInTitle
+            val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 28_000L
+            if (!titleOk || !artistOk || !durOk) return@mapNotNull null
+
+            var score = if (titleExact) 30 else 16
+            if (artistInProfile) score += 24 else if (artistInTitle) score += 16
+            if (expectedDurationMs > 30_000L) {
+                val diffSec = abs(cand.durationMs - expectedDurationMs) / 1000L
+                score += if (diffSec <= 6L) 20 else 8
+            }
+            score to cand
+        }.sortedByDescending { it.first }
+
+        return ranked.firstOrNull { (_, cand) ->
+            verifyPlayableStreamUrl(http, cand.streamUrl, minTotalBytes = 520_000L)
+        }?.second
     }
 
     fun parseAudiusTracks(jsonBody: String, allowVariants: Boolean = false): List<MusicTrack> {
@@ -578,7 +660,7 @@ object MusicStreamProviders {
         artist: String,
         expectedDurationMs: Long
     ): MusicTrack? {
-        val candidates = findKuwoCandidates(http, title, artist, expectedDurationMs, limit = 3)
+        val candidates = findKuwoCandidates(http, title, artist, expectedDurationMs, limit = 5)
         for (cand in candidates) {
             val rid = cand.id.removePrefix("kw_")
             val urls = resolveKuwoStreamUrls(http, rid)
@@ -785,21 +867,239 @@ object MusicStreamProviders {
     fun resolveKuwoStreamUrls(http: OkHttpClient, kuwoRid: String): List<String> {
         if (kuwoRid.isBlank()) return emptyList()
         val rid = kuwoRid.removePrefix("kw_").removePrefix("MUSIC_")
-        return runCatching {
+        val urls = linkedSetOf<String>()
+        runCatching {
             val req = Request.Builder()
                 .url("https://antiserver.kuwo.cn/anti.s?type=convert_url&rid=MUSIC_$rid&format=mp3&response=url")
                 .header("User-Agent", JIOSAAVN_WEB_UA)
                 .build()
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
+                if (!resp.isSuccessful) return@use
                 val rawUrl = resp.body?.string().orEmpty().trim()
-                if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
-                    return@use emptyList()
+                if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+                    urls += rawUrl.replaceFirst("http://", "https://", ignoreCase = true)
+                    urls += rawUrl
                 }
-                val httpsUrl = rawUrl.replaceFirst("http://", "https://", ignoreCase = true)
-                listOf(httpsUrl, rawUrl).distinct()
             }
+        }
+        if (urls.isEmpty()) {
+            runCatching {
+                val mobiReq = Request.Builder()
+                    .url("https://mobi.kuwo.cn/mobi.s?f=web&source=kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk&type=convert_url_with_sign&rid=$rid&br=320kmp3")
+                    .header("User-Agent", JIOSAAVN_WEB_UA)
+                    .build()
+                http.newCall(mobiReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    parseKuwoMobiPlayUrl(resp.body?.string().orEmpty())?.let { mobiUrl ->
+                        urls += mobiUrl.replaceFirst("http://", "https://", ignoreCase = true)
+                        urls += mobiUrl
+                    }
+                }
+            }
+        }
+        return urls.toList()
+    }
+
+    fun parseKuwoMobiPlayUrl(jsonBody: String): String? {
+        if (jsonBody.isBlank()) return null
+        return runCatching {
+            val root = JSONObject(jsonBody)
+            if (root.optInt("code", 0) != 200) return@runCatching null
+            val data = root.optJSONObject("data") ?: return@runCatching null
+            val durSec = data.optLong("duration", 0L)
+            if (durSec in 1L..44L) return@runCatching null // reject 11s/30s VIP preview clips
+            data.optString("url", "").trim().takeIf { it.startsWith("http", ignoreCase = true) }
+        }.getOrNull()
+    }
+
+    // --- 4. Internet Archive Open Audio Platform (Full MP3 / M4A / OGG / FLAC) ---
+
+    fun searchArchiveOrgAudio(
+        http: OkHttpClient,
+        query: String,
+        limit: Int = 8,
+        allowVariants: Boolean = false
+    ): List<MusicTrack> {
+        val clean = stripToAscii(query).replace("\"", " ").trim()
+        if (clean.isBlank()) return emptyList()
+        val lucene = "mediatype:audio AND ($clean)"
+        val encoded = URLEncoder.encode(lucene, "UTF-8")
+        val url = "https://archive.org/advancedsearch.php?q=$encoded&fl[]=identifier,title,creator&output=json&rows=$limit"
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", JIOSAAVN_WEB_UA)
+                .header("Accept", "application/json")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList()
+                else parseArchiveOrgSearchResponse(resp.body?.string().orEmpty(), allowVariants).take(limit)
+            }
+        }.onFailure { e ->
+            Log.w(PROVIDERS_TAG, "Archive.org search failed for $query", e)
         }.getOrDefault(emptyList())
+    }
+
+    fun parseArchiveOrgSearchResponse(jsonBody: String, allowVariants: Boolean = false): List<MusicTrack> {
+        if (jsonBody.isBlank()) return emptyList()
+        val out = mutableListOf<MusicTrack>()
+        runCatching {
+            val docs = JSONObject(jsonBody)
+                .optJSONObject("response")
+                ?.optJSONArray("docs")
+                ?: return emptyList()
+            for (i in 0 until docs.length()) {
+                val item = docs.optJSONObject(i) ?: continue
+                val identifier = item.optString("identifier", "").trim()
+                val title = item.optString("title", "").trim()
+                if (identifier.isBlank() || title.isBlank()) continue
+                val rawCreator = item.opt("creator")
+                val creator = when (rawCreator) {
+                    is JSONArray -> (0 until rawCreator.length()).mapNotNull { rawCreator.optString(it).takeIf(String::isNotBlank) }.joinToString(", ")
+                    else -> item.optString("creator", "")
+                }.trim().ifBlank { "Internet Archive" }
+
+                if (!allowVariants && OnlineMusicRepository.isLikelyNonOriginalVariant("$title $creator")) {
+                    continue
+                }
+                out.add(
+                    MusicTrack(
+                        id = "ia_$identifier",
+                        title = title,
+                        artist = creator,
+                        album = "Internet Archive",
+                        durationMs = 0L,
+                        artworkUrl = "https://archive.org/services/img/$identifier",
+                        streamUrl = "",
+                        genre = "Archive",
+                        audioSpec = "Archive · Full Audio",
+                        isHiRes = false
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun resolveArchiveOrgStreamInfo(
+        http: OkHttpClient,
+        identifier: String,
+        targetTitle: String = "",
+        expectedDurationMs: Long = 0L
+    ): Pair<String, Long>? {
+        val cleanId = identifier.removePrefix("ia_").trim()
+        if (cleanId.isBlank()) return null
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://archive.org/metadata/$cleanId/files")
+                .header("User-Agent", JIOSAAVN_WEB_UA)
+                .header("Accept", "application/json")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                parseArchiveOrgFilesResponse(
+                    jsonBody = resp.body?.string().orEmpty(),
+                    identifier = cleanId,
+                    targetTitle = targetTitle,
+                    expectedDurationMs = expectedDurationMs
+                )
+            }
+        }.getOrNull()
+    }
+
+    fun parseArchiveOrgFilesResponse(
+        jsonBody: String,
+        identifier: String,
+        targetTitle: String = "",
+        expectedDurationMs: Long = 0L
+    ): Pair<String, Long>? {
+        if (jsonBody.isBlank() || identifier.isBlank()) return null
+        val normTarget = normalizeLoose(targetTitle)
+        var bestScore = Int.MIN_VALUE
+        var bestPair: Pair<String, Long>? = null
+        runCatching {
+            val files = JSONObject(jsonBody).optJSONArray("result") ?: return null
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val name = f.optString("name", "").trim()
+                val lower = name.lowercase()
+                val extScore = when {
+                    lower.endsWith(".m4a") -> 20
+                    lower.endsWith(".mp3") -> 18
+                    lower.endsWith(".ogg") -> 12
+                    lower.endsWith(".flac") -> 14
+                    else -> continue
+                }
+                if (lower.contains("_sample") || lower.contains("preview") || lower.endsWith("_64kb.mp3")) continue
+                val sizeBytes = f.optString("size", "0").toLongOrNull() ?: f.optLong("size", 0L)
+                if (sizeBytes in 1L..519_999L) continue
+                val lengthSec = f.optString("length", "0").toDoubleOrNull() ?: f.optDouble("length", 0.0)
+                if (lengthSec > 0.0 && lengthSec < 60.0) continue
+                if (lengthSec > 720.0) continue // avoid 1-hour mixes / podcasts
+
+                val durMs = if (lengthSec > 0.0) (lengthSec * 1000.0).toLong() else 0L
+                if (expectedDurationMs > 30_000L && durMs > 0L && abs(durMs - expectedDurationMs) > 45_000L) {
+                    continue
+                }
+                var score = extScore
+                val normFile = normalizeLoose(name.substringBeforeLast('.'))
+                if (normTarget.isNotBlank() && normFile.contains(normTarget)) score += 30
+                if (expectedDurationMs > 30_000L && durMs > 0L) {
+                    val diffSec = abs(durMs - expectedDurationMs) / 1000L
+                    score += (20 - diffSec.toInt()).coerceAtLeast(0)
+                }
+                if (score > bestScore) {
+                    val encodedPath = name.split("/").joinToString("/") { seg ->
+                        URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+                    }
+                    bestScore = score
+                    bestPair = "https://archive.org/download/$identifier/$encodedPath" to durMs
+                }
+            }
+        }
+        return bestPair
+    }
+
+    fun findArchiveOrgBestMatch(
+        http: OkHttpClient,
+        title: String,
+        artist: String,
+        expectedDurationMs: Long
+    ): MusicTrack? {
+        val cleanTitle = stripToAscii(stripParenMeta(title).ifBlank { title })
+        val firstArtist = stripToAscii(artist.split(",", "&", "feat.", "ft.").firstOrNull()?.trim().orEmpty())
+        val allowVariants = OnlineMusicRepository.isLikelyNonOriginalVariant("$title $firstArtist")
+        val hits = searchArchiveOrgAudio(http, "$cleanTitle $firstArtist".trim(), limit = 8, allowVariants = allowVariants)
+            .ifEmpty {
+                if (firstArtist.isNotBlank()) searchArchiveOrgAudio(http, cleanTitle, limit = 8, allowVariants = allowVariants)
+                else emptyList()
+            }
+        val normTitle = normalizeLoose(title)
+        val artistTokens = splitArtistTokens(artist)
+        val matched = hits.filter { cand ->
+            val ct = normalizeLoose(cand.title)
+            val ca = normalizeLoose(cand.artist)
+            val titleOk = normTitle.isBlank() || ct.contains(normTitle) || normTitle.contains(ct)
+            val artistOk = artistTokens.isEmpty() || artistTokens.any { tok -> ca.contains(tok) || ct.contains(tok) }
+            titleOk && artistOk
+        }.take(3)
+
+        for (cand in matched) {
+            val resolved = resolveArchiveOrgStreamInfo(
+                http = http,
+                identifier = cand.id,
+                targetTitle = title,
+                expectedDurationMs = expectedDurationMs
+            ) ?: continue
+            val (streamUrl, durMs) = resolved
+            if (verifyPlayableStreamUrl(http, streamUrl, minTotalBytes = 520_000L)) {
+                return cand.copy(
+                    streamUrl = streamUrl,
+                    durationMs = if (durMs > 0L) durMs else cand.durationMs
+                )
+            }
+        }
+        return null
     }
 
     private fun decodeKuwoText(raw: String): String = decodeHtmlEntities(

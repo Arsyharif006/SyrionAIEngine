@@ -13,29 +13,26 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
@@ -57,6 +55,7 @@ import com.example.overlay.BunnyAssistantOverlayService
 import com.example.ui.components.BunnyOverlayHost
 import com.example.ui.components.CookieSwitcherPopover
 import com.example.ui.components.DownloadLinkSheet
+import com.example.ui.components.SyrionDynamicIsland
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.ChatAiScreen
 import com.example.ui.screens.DocumentStudioScreen
@@ -562,43 +561,31 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             }
         )
 
-        // Sleek Foreground Voice Wake Status Pill (fallback only when floating Syrion bubble is turned off)
+        // In-App Dynamic Island Voice Status Pill at top center
         AnimatedVisibility(
-            visible = voiceAssistantState.isAwaitingCommand && !prefs.overlayEnabled,
-            enter = fadeIn(tween(180)) + slideInVertically(
-                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
-            ) { -it / 2 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 },
+            visible = voiceAssistantState.isAwaitingCommand,
+            enter = fadeIn(tween(190)) +
+                expandHorizontally(
+                    expandFrom = Alignment.CenterHorizontally,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                ) +
+                scaleIn(
+                    initialScale = 0.84f,
+                    transformOrigin = TransformOrigin(0.5f, 0f),
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                ),
+            exit = fadeOut(tween(150)) +
+                shrinkHorizontally(
+                    shrinkTowards = Alignment.CenterHorizontally,
+                    animationSpec = tween(150)
+                ) +
+                slideOutVertically(tween(150)) { -it / 2 },
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 12.dp)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(top = 6.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = Color(0xF204060B),
-                border = BorderStroke(1.dp, SyrionBlueGlow),
-                shadowElevation = 12.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.GraphicEq,
-                        contentDescription = "Syrion Voice Aktif",
-                        tint = SyrionBlueGlow,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = voiceAssistantState.statusBadge.ifBlank { "Syrion aktif · Katakan perintah..." },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BunnyWhite
-                    )
-                }
-            }
+            SyrionDynamicIsland(voiceState = voiceAssistantState)
         }
 
         // Sleek Floating Toast Pill

@@ -3,8 +3,13 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -45,6 +50,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -187,8 +193,8 @@ fun BunnyOverlayHost(
     val scaleFactor = bubbleScale.coerceIn(0.70f, 1.35f)
     val scaledDiscDp = (54f * scaleFactor).dp
     val scaledLogoDp = (58f * scaleFactor).dp
-    val scaledHubDiscDp = (68f * scaleFactor).dp
-    val scaledHubLogoDp = (84f * scaleFactor).dp
+    val scaledHubDiscDp = scaledDiscDp + 1.5.dp
+    val scaledHubLogoDp = scaledLogoDp + 1.5.dp
 
     var anchoredLeft by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
@@ -272,25 +278,7 @@ fun BunnyOverlayHost(
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (voiceState.isAwaitingCommand && !isDragging) {
-                    val voiceGapPx = with(density) {
-                        if (hasActiveTrack) 2.dp.toPx() else (-8f * scaleFactor).dp.toPx()
-                    }
-                    val voiceOffsetPx = if (isBubbleOnLeft) {
-                        (currentXFromLeft + bubblePx + voiceGapPx).roundToInt()
-                    } else {
-                        -((maxWidthPx - currentXFromLeft) + voiceGapPx).roundToInt()
-                    }
-                    SyrionVoiceBubblePill(
-                        voiceState = voiceState,
-                        isBubbleOnLeft = isBubbleOnLeft,
-                        maxWidthDp = safeLyricMaxWidthDp,
-                        modifier = Modifier
-                            .align(if (isBubbleOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
-                            .offset { IntOffset(voiceOffsetPx, dragY.roundToInt()) }
-                            .zIndex(1.5f)
-                    )
-                } else if (hasActiveTrack && !hideLyricPill && !isDragging) {
+                if (hasActiveTrack && !hideLyricPill && !isDragging && !voiceState.isAwaitingCommand) {
                     val gapPx = with(density) { 2.dp.toPx() }
                     val lyricOffsetPx = if (isBubbleOnLeft) {
                         (currentXFromLeft + bubblePx + gapPx).roundToInt()
@@ -878,38 +866,63 @@ fun BunnyOverlayHost(
 }
 
 @Composable
-private fun SyrionVoiceBubblePill(
+fun SyrionDynamicIsland(
     voiceState: VoiceAssistantUiState,
-    isBubbleOnLeft: Boolean,
-    maxWidthDp: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
-    val chatShape = if (isBubbleOnLeft) {
-        RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
-    } else {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
-    }
+    val pulseTransition = rememberInfiniteTransition(label = "dynamic_island_pulse")
+    val borderAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "island_border_alpha"
+    )
+    val wavePhase by pulseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "island_wave_phase"
+    )
+
     Surface(
-        shape = chatShape,
-        color = Color(0xF5050814),
-        border = BorderStroke(1.2.dp, SyrionBlueGlow),
-        shadowElevation = 10.dp,
+        shape = RoundedCornerShape(28.dp),
+        color = Color(0xFA03050A),
+        border = BorderStroke(1.2.dp, SyrionBlueGlow.copy(alpha = borderAlpha)),
+        shadowElevation = 14.dp,
         modifier = modifier
-            .width(maxWidthDp.coerceAtMost(210.dp))
-            .testTag("syrion_voice_chat_bubble")
+            .widthIn(min = 216.dp, max = 336.dp)
+            .testTag("syrion_dynamic_island")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.GraphicEq,
-                contentDescription = "Syrion Voice Aktif",
-                tint = SyrionBlueGlow,
-                modifier = Modifier.size(16.dp)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF0C1A3D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.GraphicEq,
+                    contentDescription = "Syrion Voice Aktif",
+                    tint = SyrionBlueGlow,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
                 Text(
                     text = voiceState.statusBadge.ifBlank { "Syrion aktif · Katakan perintah..." },
                     style = MaterialTheme.typography.labelLarge.copy(
@@ -917,7 +930,7 @@ private fun SyrionVoiceBubblePill(
                         fontSize = 12.sp
                     ),
                     color = BunnyWhite,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (voiceState.lastHeardText.isNotBlank()) {
@@ -927,6 +940,23 @@ private fun SyrionVoiceBubblePill(
                         color = BunnyTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                modifier = Modifier.padding(end = 2.dp)
+            ) {
+                for (i in 0 until 3) {
+                    val hFrac = 0.42f + 0.58f * abs(sin((wavePhase + i * 1.15f).toDouble()).toFloat())
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height((14f * hFrac).dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (i == 1) Color(0xFF7CB2FF) else SyrionBlueGlow)
                     )
                 }
             }
