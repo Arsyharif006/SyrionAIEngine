@@ -1,22 +1,30 @@
 package com.example.data
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Html
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.browser.WebViewRuntimeGuard
 import com.example.model.WatchItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -122,15 +130,31 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
         )
     )
 
-    suspend fun fetchCatalog(plugin: WatchPlugin, category: String, query: String): List<WatchItem> =
+    private val webViewFetchMutex = Mutex()
+
+    suspend fun fetchCatalog(
+        plugin: WatchPlugin,
+        category: String,
+        query: String,
+        allowWebViewFallback: Boolean = true
+    ): List<WatchItem> =
         withContext(Dispatchers.IO) {
             when (plugin.id) {
-                "samehadaku" -> fetchSamehadaku(plugin, category, query)
-                "komiku" -> fetchKomiku(plugin, category, query)
-                "lk21", "nontondrama" -> fetchLk21StyleSite(plugin, category, query)
+                "samehadaku" -> fetchSamehadaku(plugin, category, query, allowWebViewFallback)
+                "komiku" -> fetchKomiku(plugin, category, query, allowWebViewFallback)
+                "lk21", "nontondrama" -> fetchLk21StyleSite(plugin, category, query, allowWebViewFallback)
                 else -> emptyList()
             }
         }
+
+    private fun hasWebViewCookieStore(): Boolean {
+        val ctx = context ?: return false
+        return runCatching {
+            val dataDir = ctx.applicationInfo?.dataDir ?: return@runCatching false
+            File(dataDir, "app_webview/Default/Cookies").exists() ||
+                File(dataDir, "app_webview/Cookies").exists()
+        }.getOrDefault(false)
+    }
 
     private fun fetchHtml(url: String, referer: String): Pair<String?, String> {
         var resolvedFinalUrl = url
@@ -143,9 +167,11 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
                 .header("Upgrade-Insecure-Requests", "1")
                 .header("Referer", referer)
 
-            val savedCookie = runCatching { CookieManager.getInstance()?.getCookie(url) }.getOrNull()
-            if (!savedCookie.isNullOrBlank()) {
-                builder.header("Cookie", savedCookie)
+            if (hasWebViewCookieStore()) {
+                val savedCookie = runCatching { CookieManager.getInstance()?.getCookie(url) }.getOrNull()
+                if (!savedCookie.isNullOrBlank()) {
+                    builder.header("Cookie", savedCookie)
+                }
             }
 
             client.newCall(builder.build()).execute().use { resp ->
@@ -161,13 +187,19 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
         return body to resolvedFinalUrl
     }
 
-    private suspend fun fetchSamehadaku(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
+    private suspend fun fetchSamehadaku(
+        plugin: WatchPlugin,
+        category: String,
+        query: String,
+        allowWebViewFallback: Boolean
+    ): List<WatchItem> {
         val url = plugin.browseUrl(category, query)
         val (html, _) = fetchHtml(url, plugin.baseUrl)
         if (!html.isNullOrBlank()) {
             val parsed = parseSamehadakuHtml(html, plugin.id, category)
             if (parsed.isNotEmpty()) return parsed
         }
+        if (!allowWebViewFallback) return emptyList()
         val webResult = fetchViaHiddenWebView(url)
         if (webResult != null) {
             val fromHtml = parseSamehadakuHtml(webResult.html, plugin.id, category)
@@ -178,7 +210,12 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
         return emptyList()
     }
 
-    private suspend fun fetchKomiku(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
+    private suspend fun fetchKomiku(
+        plugin: WatchPlugin,
+        category: String,
+        query: String,
+        allowWebViewFallback: Boolean
+    ): List<WatchItem> {
         val trimmed = query.trim()
         val candidateUrls = buildList {
             if (trimmed.isNotBlank()) {
@@ -206,6 +243,7 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
             }
         }
 
+        if (!allowWebViewFallback) return emptyList()
         val webTarget = candidateUrls.first()
         val webResult = fetchViaHiddenWebView(webTarget)
         if (webResult != null) {
@@ -217,7 +255,12 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
         return emptyList()
     }
 
-    private suspend fun fetchLk21StyleSite(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
+    private suspend fun fetchLk21StyleSite(
+        plugin: WatchPlugin,
+        category: String,
+        query: String,
+        allowWebViewFallback: Boolean
+    ): List<WatchItem> {
         val url = plugin.browseUrl(category, query)
         val (html, finalUrl) = fetchHtml(url, plugin.baseUrl)
         if (!html.isNullOrBlank()) {
@@ -225,6 +268,7 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
             if (directItems.isNotEmpty()) return directItems
         }
 
+        if (!allowWebViewFallback) return emptyList()
         // Cloudflare / JS challenge bypass via real Android Chromium WebView
         val webResult = fetchViaHiddenWebView(url)
         if (webResult != null) {
@@ -245,103 +289,133 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
 
     private suspend fun fetchViaHiddenWebView(targetUrl: String): WebViewFetchPayload? {
         val ctx = context ?: return null
-        return withTimeoutOrNull(11_000L) {
-            withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine { cont ->
-                    val mainHandler = Handler(Looper.getMainLooper())
-                    var finished = false
-                    var webView: WebView? = null
-                    var pageFinishedAt = 0L
+        return webViewFetchMutex.withLock {
+            withTimeoutOrNull(11_000L) {
+                withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine { cont ->
+                        val mainHandler = Handler(Looper.getMainLooper())
+                        var finished = false
+                        var webView: WebView? = null
+                        var pageFinishedAt = 0L
 
-                    fun cleanup() {
-                        mainHandler.removeCallbacksAndMessages(null)
-                        runCatching {
-                            webView?.stopLoading()
-                            webView?.destroy()
-                        }
-                        webView = null
-                    }
-
-                    fun complete(result: WebViewFetchPayload?) {
-                        if (finished) return
-                        finished = true
-                        cleanup()
-                        if (cont.isActive) cont.resume(result)
-                    }
-
-                    cont.invokeOnCancellation {
-                        mainHandler.post { cleanup() }
-                    }
-
-                    val wv = runCatching { WebView(ctx.applicationContext) }.getOrNull()
-                    if (wv == null) {
-                        complete(null)
-                        return@suspendCancellableCoroutine
-                    }
-                    webView = wv
-
-                    runCatching {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(wv, true)
-                    }
-
-                    wv.settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        loadsImagesAutomatically = false
-                        blockNetworkImage = true
-                        userAgentString = DESKTOP_UA
-                        cacheMode = WebSettings.LOAD_DEFAULT
-                    }
-                    wv.layout(0, 0, 1080, 1920)
-
-                    wv.webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            return false
+                        fun cleanup() {
+                            mainHandler.removeCallbacksAndMessages(null)
+                            val active = webView
+                            webView = null
+                            WebViewRuntimeGuard.destroyWebViewSafely(active)
                         }
 
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            if (pageFinishedAt == 0L) {
-                                pageFinishedAt = System.currentTimeMillis()
-                            }
-                        }
-                    }
-
-                    val startedAt = System.currentTimeMillis()
-                    val pollRunnable = object : Runnable {
-                        override fun run() {
+                        fun complete(result: WebViewFetchPayload?) {
                             if (finished) return
-                            val activeWv = webView ?: return complete(null)
-                            val elapsed = System.currentTimeMillis() - startedAt
-                            if (elapsed >= 9_800L) {
-                                activeWv.evaluateJavascript(DOM_SNAPSHOT_SCRIPT) { raw ->
-                                    val decoded = decodeEvaluateJsJson(raw)
-                                    complete(decoded)
-                                }
-                                return
+                            finished = true
+                            cleanup()
+                            if (cont.isActive) cont.resume(result)
+                        }
+
+                        cont.invokeOnCancellation {
+                            mainHandler.post { cleanup() }
+                        }
+
+                        val wv = runCatching { WebView(ctx.applicationContext) }.getOrNull()
+                        if (wv == null) {
+                            complete(null)
+                            return@suspendCancellableCoroutine
+                        }
+                        webView = wv
+                        WebViewRuntimeGuard.configureSafeRendering(wv, forceSoftware = true)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true) }
+                        }
+
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(wv, true)
+                        }
+
+                        wv.settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            loadsImagesAutomatically = false
+                            blockNetworkImage = true
+                            mediaPlaybackRequiresUserGesture = true
+                            userAgentString = DESKTOP_UA
+                            cacheMode = WebSettings.LOAD_DEFAULT
+                        }
+                        wv.layout(0, 0, 1080, 1920)
+
+                        wv.webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                return false
                             }
 
-                            activeWv.evaluateJavascript(DOM_CHECK_SCRIPT) { raw ->
-                                if (finished) return@evaluateJavascript
-                                val status = decodeEvaluateJsString(raw)
-                                val hasCards = status.startsWith("READY:")
-                                val count = status.removePrefix("READY:").toIntOrNull() ?: 0
-                                val settledAfterFinish = pageFinishedAt > 0L && (System.currentTimeMillis() - pageFinishedAt) >= 1_100L
-                                if (hasCards && count >= 3 && (settledAfterFinish || elapsed >= 2_500L)) {
-                                    activeWv.evaluateJavascript(DOM_SNAPSHOT_SCRIPT) { snapRaw ->
-                                        runCatching { CookieManager.getInstance()?.flush() }
-                                        complete(decodeEvaluateJsJson(snapRaw))
-                                    }
-                                } else {
-                                    mainHandler.postDelayed(this, 450L)
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val reqUrl = request?.url?.toString()?.lowercase().orEmpty()
+                                if (SCRAPER_BLOCKED_PATTERNS.any { reqUrl.contains(it) }) {
+                                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                 }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (pageFinishedAt == 0L) {
+                                    pageFinishedAt = System.currentTimeMillis()
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                WebViewRuntimeGuard.markRendererCrashed()
+                                complete(null)
+                                return true
                             }
                         }
-                    }
 
-                    wv.loadUrl(targetUrl)
-                    mainHandler.postDelayed(pollRunnable, 900L)
+                        val startedAt = System.currentTimeMillis()
+                        val pollRunnable = object : Runnable {
+                            override fun run() {
+                                if (finished) return
+                                val activeWv = webView ?: return complete(null)
+                                val elapsed = System.currentTimeMillis() - startedAt
+                                if (elapsed >= 9_800L) {
+                                    runCatching {
+                                        activeWv.evaluateJavascript(DOM_SNAPSHOT_SCRIPT) { raw ->
+                                            complete(decodeEvaluateJsJson(raw))
+                                        }
+                                    }.onFailure { complete(null) }
+                                    return
+                                }
+
+                                runCatching {
+                                    activeWv.evaluateJavascript(DOM_CHECK_SCRIPT) { raw ->
+                                        if (finished) return@evaluateJavascript
+                                        val status = decodeEvaluateJsString(raw)
+                                        val hasCards = status.startsWith("READY:")
+                                        val count = status.removePrefix("READY:").toIntOrNull() ?: 0
+                                        val settledAfterFinish = pageFinishedAt > 0L && (System.currentTimeMillis() - pageFinishedAt) >= 1_100L
+                                        if (hasCards && count >= 3 && (settledAfterFinish || elapsed >= 2_500L)) {
+                                            runCatching {
+                                                activeWv.evaluateJavascript(DOM_SNAPSHOT_SCRIPT) { snapRaw ->
+                                                    runCatching { CookieManager.getInstance()?.flush() }
+                                                    complete(decodeEvaluateJsJson(snapRaw))
+                                                }
+                                            }.onFailure { complete(null) }
+                                        } else {
+                                            mainHandler.postDelayed(this, 450L)
+                                        }
+                                    }
+                                }.onFailure { complete(null) }
+                            }
+                        }
+
+                        wv.loadUrl(targetUrl)
+                        mainHandler.postDelayed(pollRunnable, 900L)
+                    }
                 }
             }
         }
@@ -368,6 +442,17 @@ class WatchDiscoveryRepository(private val context: Context? = null) {
     }
 
     companion object {
+        private val SCRAPER_BLOCKED_PATTERNS = listOf(
+            "doubleclick.net",
+            "googlesyndication.com",
+            "googleadservices.com",
+            "adservice.google",
+            ".mp4",
+            ".m3u8",
+            ".mpd",
+            ".webm",
+            ".woff2"
+        )
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 

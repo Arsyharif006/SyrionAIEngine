@@ -354,7 +354,12 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         loadOnlineMusic()
-        loadWatchCatalog(watchRepo.plugins.first(), watchRepo.plugins.first().defaultCategory, "")
+        loadWatchCatalog(
+            plugin = watchRepo.plugins.first(),
+            category = watchRepo.plugins.first().defaultCategory,
+            query = "",
+            allowWebViewFallback = false
+        )
     }
 
     fun navigateTo(tab: AppTab) {
@@ -363,6 +368,10 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         val cur = _tabStack.value
         if (cur.lastOrNull() != tab) {
             _tabStack.value = cur + tab
+        }
+        if (tab == AppTab.TONTON && _watchItems.value.isEmpty() && !_isWatchLoading.value) {
+            val plugin = _selectedWatchPlugin.value
+            loadWatchCatalog(plugin, plugin.defaultCategory, "", allowWebViewFallback = true)
         }
     }
 
@@ -978,12 +987,17 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         _onlineSearchResults.value = _onlineSearchResults.value.map { if (it.id == updated.id) updated else it }
     }
 
-    fun loadWatchCatalog(plugin: WatchPlugin, category: String, query: String) {
+    fun loadWatchCatalog(
+        plugin: WatchPlugin,
+        category: String,
+        query: String,
+        allowWebViewFallback: Boolean = true
+    ) {
         _selectedWatchPlugin.value = plugin
         watchLoadJob?.cancel()
         watchLoadJob = viewModelScope.launch {
             _isWatchLoading.value = true
-            _watchItems.value = watchRepo.fetchCatalog(plugin, category, query)
+            _watchItems.value = watchRepo.fetchCatalog(plugin, category, query, allowWebViewFallback)
             _isWatchLoading.value = false
         }
     }

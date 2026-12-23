@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -56,13 +57,18 @@ import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Summarize
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -88,12 +94,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.browser.WebViewRuntimeGuard
 import com.example.model.BrowserTab
 import com.example.model.SiteShortcut
 import com.example.ui.theme.BunnyBlack
@@ -199,7 +207,9 @@ fun BrowserScreen(
     var loadProgress by remember { mutableIntStateOf(0) }
     var urlInput by remember(url, activeTabId) { mutableStateOf(url) }
     var renderResetKey by remember { mutableIntStateOf(0) }
-    var useSoftwareLayer by remember { mutableStateOf(false) }
+    var useSoftwareLayer by remember { mutableStateOf(WebViewRuntimeGuard.shouldUseSoftwareLayer()) }
+    val tabCrashTimestamps = remember { mutableMapOf<String, MutableList<Long>>() }
+    var crashedTabIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var lastLoadedNavSeq by remember { mutableIntStateOf(navigationSeq) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
 
@@ -216,28 +226,17 @@ fun BrowserScreen(
     var extractedPageSnippet by remember { mutableStateOf("") }
 
     val closePopupWebView: () -> Unit = {
-        CookieManager.getInstance().flush()
-        popupWebView?.let { p ->
-            runCatching {
-                p.stopLoading()
-                (p.parent as? ViewGroup)?.removeView(p)
-                p.destroy()
-            }
-        }
+        runCatching { CookieManager.getInstance().flush() }
+        val activePopup = popupWebView
         popupWebView = null
+        WebViewRuntimeGuard.destroyWebViewSafely(activePopup)
     }
 
     DisposableEffect(Unit) {
         onDispose {
             closePopupWebView()
             tabWebViews.values.forEach { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.onPause()
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    wv.removeAllViews()
-                    wv.destroy()
-                }
+                WebViewRuntimeGuard.destroyWebViewSafely(wv)
             }
             tabWebViews.clear()
             webViewRef = null
@@ -280,6 +279,11 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(navigationSeq, activeTabId) {
+        if (navigationSeq != lastLoadedNavSeq && activeTabId in crashedTabIds) {
+            crashedTabIds = crashedTabIds - activeTabId
+            tabCrashTimestamps.remove(activeTabId)
+            renderResetKey++
+        }
         val wv = tabWebViews[activeTabId] ?: return@LaunchedEffect
         if (navigationSeq != lastLoadedNavSeq) {
             lastLoadedNavSeq = navigationSeq
@@ -528,17 +532,16 @@ fun BrowserScreen(
             }
 
             fun createWebViewForTab(tabId: String, initialUrl: String): WebView {
+                val forceSoftware = useSoftwareLayer || WebViewRuntimeGuard.shouldUseSoftwareLayer()
                 return WebView(context).apply {
                     layoutParams = android.widget.FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     setBackgroundColor(android.graphics.Color.WHITE)
-                    if (useSoftwareLayer) {
-                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                    }
+                    WebViewRuntimeGuard.configureSafeRendering(this, forceSoftware = forceSoftware)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                     }
                     configureAuthWebView(
                         webView = this,
@@ -635,6 +638,13 @@ fun BrowserScreen(
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
                                     setBackgroundColor(android.graphics.Color.WHITE)
+                                    WebViewRuntimeGuard.configureSafeRendering(
+                                        this,
+                                        forceSoftware = useSoftwareLayer || WebViewRuntimeGuard.shouldUseSoftwareLayer()
+                                    )
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                                    }
                                     configureAuthWebView(this, latestDesktopMode)
                                 }
                                 closePopupWebView()
@@ -715,6 +725,16 @@ fun BrowserScreen(
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                WebViewRuntimeGuard.markRendererCrashed()
+                                useSoftwareLayer = true
+                                closePopupWebView()
+                                return true
+                            }
                         }
                     }
 
@@ -737,6 +757,13 @@ fun BrowserScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                                 setBackgroundColor(android.graphics.Color.WHITE)
+                                WebViewRuntimeGuard.configureSafeRendering(
+                                    this,
+                                    forceSoftware = useSoftwareLayer || WebViewRuntimeGuard.shouldUseSoftwareLayer()
+                                )
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                                }
                                 configureAuthWebView(this, latestDesktopMode)
                             }
                             closePopupWebView()
@@ -861,96 +888,213 @@ fun BrowserScreen(
                             } else {
                                 null
                             }
-                            Log.w("BunnyBrowser", "WebView renderer gone didCrash=$crashed")
-                            view?.post {
-                                runCatching {
-                                    (view.parent as? ViewGroup)?.removeView(view)
-                                    view.destroy()
-                                }
-                                if (tabWebViews[tabId] === view) {
-                                    tabWebViews.remove(tabId)
-                                }
-                                if (webViewRef === view) {
-                                    webViewRef = null
-                                }
-                                useSoftwareLayer = true
+                            Log.w("BunnyBrowser", "WebView renderer gone tab=$tabId didCrash=$crashed")
+                            WebViewRuntimeGuard.markRendererCrashed()
+                            useSoftwareLayer = true
+
+                            if (tabWebViews[tabId] === view) {
+                                tabWebViews.remove(tabId)
+                            }
+                            if (webViewRef === view) {
+                                webViewRef = null
+                            }
+                            WebViewRuntimeGuard.destroyWebViewSafely(view)
+
+                            val now = System.currentTimeMillis()
+                            val history = tabCrashTimestamps.getOrPut(tabId) { mutableListOf() }
+                            history.removeAll { now - it > 15_000L }
+                            history.add(now)
+                            if (history.size >= 2) {
+                                crashedTabIds = crashedTabIds + tabId
+                            } else {
                                 renderResetKey++
                             }
                             return true
                         }
                     }
 
-                    CookieManager.getInstance().flush()
+                    runCatching { CookieManager.getInstance().flush() }
                     loadUrl(initialUrl)
                 }
             }
 
             // Persistent multi-tab WebView container: keeps each tab's Chromium surface alive so tab switches never go black
-            AndroidView(
-                factory = { ctx ->
-                    android.widget.FrameLayout(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        hostFrameRef = this
-                    }
-                },
-                update = { container ->
-                    hostFrameRef = container
-                    val validIds = tabs.map { it.id }.toSet()
-                    val removedIds = tabWebViews.keys.filterNot { it in validIds }
-                    removedIds.forEach { oldId ->
-                        tabWebViews.remove(oldId)?.let { oldWv ->
-                            runCatching {
-                                oldWv.stopLoading()
-                                (oldWv.parent as? ViewGroup)?.removeView(oldWv)
-                                oldWv.removeAllViews()
-                                oldWv.destroy()
-                            }
-                        }
-                    }
-
-                    val activeTab = tabs.firstOrNull { it.id == activeTabId }
-                    val targetUrl = activeTab?.url ?: url
-                    var activeWv = tabWebViews[activeTabId]
-                    if (activeWv == null) {
-                        lastLoadedNavSeq = navigationSeq
-                        activeWv = createWebViewForTab(activeTabId, targetUrl)
-                        tabWebViews[activeTabId] = activeWv
-                        container.addView(activeWv)
-                    } else if (activeWv.parent !== container) {
-                        (activeWv.parent as? ViewGroup)?.removeView(activeWv)
-                        container.addView(activeWv)
-                    }
-
-                    tabWebViews.forEach { (id, wv) ->
-                        if (id == activeTabId) {
-                            if (wv.visibility != View.VISIBLE) {
-                                wv.visibility = View.VISIBLE
-                            }
-                        } else {
-                            if (wv.visibility != View.INVISIBLE) {
-                                wv.visibility = View.INVISIBLE
-                            }
-                        }
-                    }
-
-                    activeWv.bringToFront()
-                    activeWv.onResume()
-                    activeWv.resumeTimers()
-                    activeWv.requestLayout()
-                    activeWv.invalidate()
-                    webViewRef = activeWv
-                    loadProgress = activeWv.progress.takeIf { it in 1..99 } ?: 100
-                },
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-            )
-            val unusedResetRead = renderResetKey
-            if (unusedResetRead < 0) Unit
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        android.widget.FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            hostFrameRef = this
+                        }
+                    },
+                    update = { container ->
+                        hostFrameRef = container
+                        @Suppress("UNUSED_VARIABLE")
+                        val resetSeq = renderResetKey
+                        val activeCrashed = activeTabId in crashedTabIds
+
+                        val validIds = tabs.map { it.id }.toSet()
+                        val removedIds = tabWebViews.keys.filterNot { it in validIds }
+                        removedIds.forEach { oldId ->
+                            tabCrashTimestamps.remove(oldId)
+                            tabWebViews.remove(oldId)?.let { oldWv ->
+                                WebViewRuntimeGuard.destroyWebViewSafely(oldWv)
+                            }
+                        }
+
+                        if (activeCrashed) {
+                            tabWebViews.values.forEach { wv ->
+                                if (wv.visibility != View.INVISIBLE) {
+                                    wv.visibility = View.INVISIBLE
+                                }
+                                runCatching { wv.onPause() }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true) }
+                                }
+                            }
+                            webViewRef = null
+                            loadProgress = 100
+                            return@AndroidView
+                        }
+
+                        val activeTab = tabs.firstOrNull { it.id == activeTabId }
+                        val targetUrl = activeTab?.url ?: url
+                        var activeWv = tabWebViews[activeTabId]
+                        if (activeWv == null) {
+                            lastLoadedNavSeq = navigationSeq
+                            activeWv = createWebViewForTab(activeTabId, targetUrl)
+                            tabWebViews[activeTabId] = activeWv
+                            container.addView(activeWv)
+                        } else if (activeWv.parent !== container) {
+                            (activeWv.parent as? ViewGroup)?.removeView(activeWv)
+                            container.addView(activeWv)
+                        }
+
+                        tabWebViews.forEach { (id, wv) ->
+                            if (id == activeTabId) {
+                                if (wv.visibility != View.VISIBLE) {
+                                    wv.visibility = View.VISIBLE
+                                }
+                            } else {
+                                if (wv.visibility != View.INVISIBLE) {
+                                    wv.visibility = View.INVISIBLE
+                                }
+                                runCatching { wv.onPause() }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true) }
+                                }
+                            }
+                        }
+
+                        activeWv.bringToFront()
+                        activeWv.onResume()
+                        activeWv.resumeTimers()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            runCatching { activeWv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true) }
+                        }
+                        activeWv.requestLayout()
+                        activeWv.invalidate()
+                        webViewRef = activeWv
+                        loadProgress = activeWv.progress.takeIf { it in 1..99 } ?: 100
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (activeTabId in crashedTabIds) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(BunnyBlack)
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = BunnySurface,
+                            border = BorderStroke(1.dp, BunnyBorderBright),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WarningAmber,
+                                    contentDescription = null,
+                                    tint = SyrionElectricBlue,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = "Renderer WebView berhenti",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = BunnyWhite,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "Halaman ini mengalami gangguan grafis di perangkat/emulator. Muat ulang dalam mode kompatibilitas atau buka di Chrome.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = BunnyTextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            useSoftwareLayer = true
+                                            WebViewRuntimeGuard.markRendererCrashed()
+                                            tabCrashTimestamps.remove(activeTabId)
+                                            crashedTabIds = crashedTabIds - activeTabId
+                                            renderResetKey++
+                                        },
+                                        border = BorderStroke(1.dp, BunnyBorderBright),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("browser_renderer_reload_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = null,
+                                            tint = BunnyWhite,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Muat Ulang", color = BunnyWhite)
+                                    }
+                                    Button(
+                                        onClick = { onOpenInChromeTab(url) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = SyrionElectricBlue,
+                                            contentColor = BunnyWhite
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("browser_renderer_chrome_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.OpenInBrowser,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Buka Chrome")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Top Floating Pill: "Video terdeteksi. Tekan Unduh"
