@@ -177,6 +177,51 @@ internal object AssistantParsers {
         return null
     }
 
+    fun parseHandsFreeNavigationCommand(normalized: String): DeviceCommandPlan? {
+        val clean = normalized
+            .replace(Regex("""\s+(?:dong|ya|yah|deh|sih|tolong|please)$""", RegexOption.IGNORE_CASE), "")
+            .trim(' ', '.', '!', '?', '"', '\'')
+        if (clean.isBlank()) return null
+
+        // 1. Kunci layar / matikan layar / lock screen
+        val lockScreenRegex = Regex(
+            """^(?:(?:kunci|lock|matikan)\s+(?:layar|screen)(?:\s+(?:hp|ponsel|perangkat|ini|sekarang))?|lock\s+screen)$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (lockScreenRegex.matches(clean)) {
+            return DeviceCommandPlan(
+                appQuery = "",
+                actionType = DeviceActionType.LOCK_SCREEN
+            )
+        }
+
+        // 2. Ke beranda / home / layar utama (checked before NAVIGATE_BACK so "kembali ke beranda" routes to Home)
+        val homeRegex = Regex(
+            """^(?:(?:kembali|balik|pulang|keluar|pindah|buka(?:kan|in)?|ke|tekan|pencet|klik|go(?:\s+to)?)\s+(?:ke\s+)?(?:tombol\s+)?)?(?:beranda(?:\s+hp)?|home(?:\s*screen)?|layar\s+utama|halaman\s+utama)$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (homeRegex.matches(clean)) {
+            return DeviceCommandPlan(
+                appQuery = "",
+                actionType = DeviceActionType.NAVIGATE_HOME
+            )
+        }
+
+        // 3. Kembali / halaman sebelumnya
+        val backRegex = Regex(
+            """^(?:(?:tekan|pencet|klik|go)\s+(?:tombol\s+)?)?(?:kembali|back|balik|mundur)(?:\s+(?:ke\s+)?(?:halaman|layar|menu)?\s*sebelumnya)?$|^(?:(?:ke|buka)\s+)?(?:halaman|layar|menu)\s+sebelumnya$""",
+            RegexOption.IGNORE_CASE
+        )
+        if (backRegex.matches(clean)) {
+            return DeviceCommandPlan(
+                appQuery = "",
+                actionType = DeviceActionType.NAVIGATE_BACK
+            )
+        }
+
+        return null
+    }
+
     fun parseScreenAndScreenshotCommand(normalized: String, rawInput: String): DeviceCommandPlan? {
         // 1. Screenshot: "Ambil screenshot layar ini", "Screenshot layar", "Tangkap layar"
         val screenshotRegex = Regex(

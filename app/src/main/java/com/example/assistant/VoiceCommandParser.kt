@@ -24,7 +24,10 @@ enum class DeviceActionType {
     TAKE_SCREENSHOT,
     OPEN_APP_CONTROL,
     LOCK_APP,
-    UNLOCK_APP
+    UNLOCK_APP,
+    NAVIGATE_BACK,
+    NAVIGATE_HOME,
+    LOCK_SCREEN
 }
 
 data class DeviceCommandPlan(
@@ -113,6 +116,9 @@ object VoiceCommandParser {
                     "open_app_control", "app_control" -> DeviceActionType.OPEN_APP_CONTROL
                     "lock_app", "lock" -> DeviceActionType.LOCK_APP
                     "unlock_app", "unlock" -> DeviceActionType.UNLOCK_APP
+                    "navigate_back", "back" -> DeviceActionType.NAVIGATE_BACK
+                    "navigate_home", "home" -> DeviceActionType.NAVIGATE_HOME
+                    "lock_screen", "lockscreen" -> DeviceActionType.LOCK_SCREEN
                     else -> when {
                         typeText.isNotBlank() && app.isBlank() && chat.isBlank() -> DeviceActionType.TYPE_IN_CHAT
                         else -> DeviceActionType.LAUNCH_OR_NAVIGATE
@@ -228,9 +234,10 @@ object VoiceCommandParser {
         val normalized = stripLeadingPoliteFillers(rawInput)
         if (normalized.isBlank()) return null
 
-        // 0. Specialized daily commands: Alarm/Timer, Google Maps, Screenshot, Screen Context & App Control
+        // 0. Specialized daily commands: Alarm/Timer, Google Maps, Hands-free Navigation, App Control, Screenshot & Screen Context
         AssistantParsers.parseAlarmAndTimerCommand(normalized)?.let { return it }
         AssistantParsers.parseMapsCommand(normalized)?.let { return it }
+        AssistantParsers.parseHandsFreeNavigationCommand(normalized)?.let { return it }
         AssistantParsers.parseAppControlCommand(normalized)?.let { return it }
         AssistantParsers.parseScreenAndScreenshotCommand(normalized, rawInput)?.let { return it }
 
@@ -317,7 +324,7 @@ object VoiceCommandParser {
             )
         }
 
-        // 4. Scroll Instagram Reels / YouTube Shorts (and explicitly reject YouTube Home/Beranda)
+        // 4. Scroll screen (articles, recipes, web pages, Instagram Reels, YouTube Shorts)
         val scrollDirectionUp = Regex(
             """\b(?:atas|up|sebelumnya|prev|previous|balik|mundur)\b""",
             RegexOption.IGNORE_CASE
@@ -327,6 +334,7 @@ object VoiceCommandParser {
             RegexOption.IGNORE_CASE
         ).find(cleanedForTabs)
         val isBareScroll = cleanedForTabs.equals("scroll", ignoreCase = true) ||
+            cleanedForTabs.equals("gulir", ignoreCase = true) ||
             cleanedForTabs.equals("geser", ignoreCase = true) ||
             cleanedForTabs.equals("next reel", ignoreCase = true) ||
             cleanedForTabs.equals("next short", ignoreCase = true) ||
@@ -357,7 +365,10 @@ object VoiceCommandParser {
             val looksValidScroll = isBareScroll ||
                 bodyLower.contains("reel") ||
                 bodyLower.contains("short") ||
-                bodyLower in setOf("ini", "bawah", "ke bawah", "atas", "ke atas", "down", "up", "video", "video ini", "berikutnya", "sebelumnya")
+                Regex(
+                    """\b(?:atas|bawah|up|down|halaman|artikel|resep|layar|page|berita|teks|lagi|berikutnya|sebelumnya|ini|video)\b""",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(bodyLower)
             if (looksValidScroll) {
                 val targetHint = when {
                     bodyLower.contains("reel") -> "reels"

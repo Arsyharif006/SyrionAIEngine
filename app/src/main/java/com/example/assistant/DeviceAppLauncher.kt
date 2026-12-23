@@ -257,16 +257,19 @@ object DeviceAppLauncher {
                         directionDown = plan.scrollDirection >= 0,
                         requestedTarget = plan.tabTarget
                     ) { _, msg -> onAsyncFeedback?.invoke(msg) }
-                    val dirLabel = if (plan.scrollDirection >= 0) "berikutnya" else "sebelumnya"
-                    val surfaceLabel = plan.tabTarget.ifBlank { "Reels / Shorts" }
+                    val message = when (plan.tabTarget) {
+                        "reels" -> "Menggulir Reels ke ${if (plan.scrollDirection >= 0) "berikutnya" else "sebelumnya"}..."
+                        "shorts" -> "Menggulir Shorts ke ${if (plan.scrollDirection >= 0) "berikutnya" else "sebelumnya"}..."
+                        else -> "Menggulir layar ${if (plan.scrollDirection >= 0) "ke bawah" else "ke atas"}..."
+                    }
                     return DeviceExecutionResult(
                         launched = true,
-                        message = "Menggulir $surfaceLabel ke $dirLabel..."
+                        message = message
                     )
                 }
                 return DeviceExecutionResult(
                     launched = false,
-                    message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa scroll Reels & Shorts.",
+                    message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa menggulir layar otomatis.",
                     needsAccessibilitySetup = true
                 )
             }
@@ -555,6 +558,62 @@ object DeviceAppLauncher {
                 return DeviceExecutionResult(
                     launched = true,
                     message = "Kunci ${resolvedApp.label} telah dibuka."
+                )
+            }
+
+            DeviceActionType.NAVIGATE_BACK -> {
+                if (a11y != null) {
+                    a11y.executeNavigateBack { _, msg -> onAsyncFeedback?.invoke(msg) }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Kembali ke layar sebelumnya..."
+                    )
+                }
+                return DeviceExecutionResult(
+                    launched = false,
+                    message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa menekan tombol Kembali otomatis.",
+                    needsAccessibilitySetup = true
+                )
+            }
+
+            DeviceActionType.NAVIGATE_HOME -> {
+                if (a11y != null) {
+                    a11y.executeNavigateHome { _, msg -> onAsyncFeedback?.invoke(msg) }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Kembali ke beranda HP..."
+                    )
+                }
+                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                return if (tryStartActivity(context, homeIntent)) {
+                    DeviceExecutionResult(
+                        launched = true,
+                        message = "Kembali ke beranda HP."
+                    )
+                } else {
+                    DeviceExecutionResult(
+                        launched = false,
+                        message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa kembali ke beranda.",
+                        needsAccessibilitySetup = true
+                    )
+                }
+            }
+
+            DeviceActionType.LOCK_SCREEN -> {
+                if (a11y != null) {
+                    a11y.executeLockScreen { _, msg -> onAsyncFeedback?.invoke(msg) }
+                    return DeviceExecutionResult(
+                        launched = true,
+                        message = "Mengunci layar perangkat..."
+                    )
+                }
+                return DeviceExecutionResult(
+                    launched = false,
+                    message = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa mengunci layar otomatis.",
+                    needsAccessibilitySetup = true
                 )
             }
 

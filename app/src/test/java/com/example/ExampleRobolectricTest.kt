@@ -1964,4 +1964,62 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("Katalog LK21 belum dimuat").assertIsDisplayed()
     composeTestRule.onNodeWithTag("tonton_reload_button").performScrollTo().assertIsDisplayed()
   }
+
+  @Test
+  fun `hands-free screen navigation and general article scroll commands parse accurately without conflicts`() {
+    // 1. Kembali / NAVIGATE_BACK
+    listOf("Kembali", "back", "kembali ke halaman sebelumnya", "tekan tombol kembali", "halaman sebelumnya").forEach { cmd ->
+      val plan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(cmd)
+      assertEquals("Failed on '$cmd'", com.example.assistant.DeviceActionType.NAVIGATE_BACK, plan?.actionType)
+    }
+
+    // 2. Ke beranda / NAVIGATE_HOME (must override NAVIGATE_BACK on "kembali ke beranda" and keep Maps "pulang ke rumah" intact)
+    listOf("Ke beranda", "kembali ke beranda", "ke home", "layar utama", "tekan tombol home", "buka beranda").forEach { cmd ->
+      val plan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(cmd)
+      assertEquals("Failed on '$cmd'", com.example.assistant.DeviceActionType.NAVIGATE_HOME, plan?.actionType)
+    }
+    val mapsHome = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("pulang ke rumah")
+    assertEquals(com.example.assistant.DeviceActionType.NAVIGATE_MAPS, mapsHome?.actionType)
+
+    // 3. Kunci layar / LOCK_SCREEN (must NOT conflict with LOCK_APP like "kunci WhatsApp")
+    listOf("Kunci layar", "kunci layar hp", "matikan layar", "lock screen").forEach { cmd ->
+      val plan = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(cmd)
+      assertEquals("Failed on '$cmd'", com.example.assistant.DeviceActionType.LOCK_SCREEN, plan?.actionType)
+    }
+    val lockWa = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("kunci WhatsApp")
+    assertEquals(com.example.assistant.DeviceActionType.LOCK_APP, lockWa?.actionType)
+
+    // 4. General article & recipe scroll (supports reading pages while preserving Reels/Shorts & youtube_home exclusion)
+    val scrollDown = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Scroll ke bawah")
+    assertEquals(com.example.assistant.DeviceActionType.SCROLL_SHORT_VIDEO, scrollDown?.actionType)
+    assertEquals(1, scrollDown?.scrollDirection)
+    assertEquals("", scrollDown?.tabTarget)
+
+    val scrollArticleDown = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("scroll artikel ke bawah")
+    assertEquals(com.example.assistant.DeviceActionType.SCROLL_SHORT_VIDEO, scrollArticleDown?.actionType)
+    assertEquals(1, scrollArticleDown?.scrollDirection)
+    assertEquals("", scrollArticleDown?.tabTarget)
+
+    val scrollRecipeUp = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("gulir resep ke atas")
+    assertEquals(com.example.assistant.DeviceActionType.SCROLL_SHORT_VIDEO, scrollRecipeUp?.actionType)
+    assertEquals(-1, scrollRecipeUp?.scrollDirection)
+    assertEquals("", scrollRecipeUp?.tabTarget)
+
+    // 5. AI [[ACTION:...]] tag extraction for navigation actions
+    val aiReply = """
+      Baik!
+      [[ACTION: {"action":"navigate_back"}]]
+      [[ACTION: {"action":"navigate_home"}]]
+      [[ACTION: {"action":"lock_screen"}]]
+    """.trimIndent()
+    val extracted = com.example.assistant.VoiceCommandParser.extractDeviceActionsFromAi(aiReply)
+    assertEquals(3, extracted.size)
+    assertEquals(com.example.assistant.DeviceActionType.NAVIGATE_BACK, extracted[0].actionType)
+    assertEquals(com.example.assistant.DeviceActionType.NAVIGATE_HOME, extracted[1].actionType)
+    assertEquals(com.example.assistant.DeviceActionType.LOCK_SCREEN, extracted[2].actionType)
+
+    // 6. Quick command catalog includes the new hands-free navigation commands
+    val ids = com.example.assistant.SyrionCommandCatalog.allCommands.map { it.id }.toSet()
+    assertTrue(ids.containsAll(listOf("ctrl_nav_back", "ctrl_nav_home", "ctrl_lock_screen", "ctrl_scroll_down", "ctrl_scroll_up")))
+  }
 }

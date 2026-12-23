@@ -86,13 +86,23 @@ class BunnyAssistantOverlayService : Service() {
     private var menuLayoutParams: WindowManager.LayoutParams? = null
     private lateinit var bubbleLayoutParams: WindowManager.LayoutParams
 
+    private var voiceIslandRoot: LinearLayout? = null
+    private var voiceIslandBg: GradientDrawable? = null
+    private var voiceIslandTitle: TextView? = null
+    private var voiceIslandSubtitle: TextView? = null
+    private var voiceIslandWaveView: DynamicIslandWaveView? = null
+    private var voiceIslandLayoutParams: WindowManager.LayoutParams? = null
+    private var voiceIslandBuilt = false
+    private var isVoiceIslandVisible = false
+
     private val handler = Handler(Looper.getMainLooper())
     private var spinAngleDeg = 0f
     private var animTimeMs = 0L
+    private var islandAnimTimeMs = 0L
     private val spinRunnable = object : Runnable {
         override fun run() {
             val playback = graph.audioPlayer.state.value
-            if (playback.currentTrack != null && overlayRoot.visibility == View.VISIBLE) {
+            if (overlayViewsBuilt && playback.currentTrack != null && overlayRoot.visibility == View.VISIBLE) {
                 animTimeMs += 40L
                 if (playback.isPlaying) {
                     spinAngleDeg = (spinAngleDeg + 2.8f) % 360f
@@ -101,6 +111,15 @@ class BunnyAssistantOverlayService : Service() {
                 bubbleView.arrowPhase = (animTimeMs % 1450L) / 1450f
                 bubbleView.rockPhase = (animTimeMs % 1960L) / 1960f
                 bubbleView.invalidate()
+            }
+            val island = voiceIslandRoot
+            if (voiceIslandBuilt && island != null && island.visibility == View.VISIBLE) {
+                islandAnimTimeMs += 40L
+                val pulseFrac = 0.5f - 0.5f * cos((islandAnimTimeMs % 1800L) / 1800.0 * 2.0 * PI).toFloat()
+                val borderAlpha = ((0.55f + 0.45f * pulseFrac) * 255f).roundToInt().coerceIn(140, 255)
+                voiceIslandBg?.setStroke(dpF(1.2f), Color.argb(borderAlpha, 0x4C, 0x8D, 0xFF))
+                voiceIslandWaveView?.wavePhase = ((islandAnimTimeMs % 1100L) / 1100f) * (2f * PI.toFloat())
+                voiceIslandWaveView?.invalidate()
             }
             handler.postDelayed(this, 40L)
         }
@@ -114,6 +133,7 @@ class BunnyAssistantOverlayService : Service() {
     private var isMenuVisible = false
     private var isBubbleOnLeft = false
     private var overlayViewsBuilt = false
+    private var animLoopStarted = false
     private var latestVoiceState = VoiceAssistantUiState()
 
     private val screenWidthPx: Int
@@ -130,9 +150,9 @@ class BunnyAssistantOverlayService : Service() {
         startForegroundSafe()
 
         if (Settings.canDrawOverlays(this)) {
-            buildOverlayViews()
-            overlayViewsBuilt = true
-            handler.post(spinRunnable)
+            buildVoiceIslandView()
+            voiceIslandBuilt = true
+            ensureAnimLoopStarted()
         }
         observeSharedState()
     }
@@ -546,6 +566,166 @@ class BunnyAssistantOverlayService : Service() {
         runCatching { windowManager.updateViewLayout(overlayRoot, bubbleLayoutParams) }
     }
 
+    private fun ensureAnimLoopStarted() {
+        if (!animLoopStarted) {
+            animLoopStarted = true
+            handler.post(spinRunnable)
+        }
+    }
+
+    private fun statusBarHeightPx(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else dp(28)
+    }
+
+    private fun buildVoiceIslandView() {
+        if (voiceIslandBuilt) return
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = statusBarHeightPx() + dp(6)
+        }
+
+        val bgDrawable = GradientDrawable().apply {
+            setColor(Color.parseColor("#FA03050A"))
+            cornerRadius = dp(28).toFloat()
+            setStroke(dpF(1.2f), Color.parseColor("#CC4C8DFF"))
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = bgDrawable
+            elevation = dp(14).toFloat()
+            minimumWidth = dp(216).coerceAtMost((screenWidthPx - dp(32)).coerceAtLeast(dp(180)))
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            visibility = View.GONE
+            setOnClickListener {
+                launchMainActivityTab(AppTab.CHAT_AI)
+            }
+        }
+
+        val iconView = DynamicIslandIconView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+        }
+
+        val textMaxW = (minOf(dp(336), screenWidthPx - dp(32)) - dp(86)).coerceAtLeast(dp(120))
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(10)
+                marginEnd = dp(10)
+            }
+        }
+
+        val titleView = TextView(this).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = textMaxW
+        }
+
+        val subtitleView = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#848C9E"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = textMaxW
+            visibility = View.GONE
+        }
+
+        textCol.addView(titleView)
+        textCol.addView(subtitleView)
+
+        val waveView = DynamicIslandWaveView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                marginEnd = dp(2)
+            }
+        }
+
+        root.addView(iconView)
+        root.addView(textCol)
+        root.addView(waveView)
+
+        voiceIslandRoot = root
+        voiceIslandBg = bgDrawable
+        voiceIslandTitle = titleView
+        voiceIslandSubtitle = subtitleView
+        voiceIslandWaveView = waveView
+        voiceIslandLayoutParams = params
+        runCatching { windowManager.addView(root, params) }
+    }
+
+    private fun updateVoiceIsland(voiceState: VoiceAssistantUiState, allowDisplay: Boolean) {
+        if (!voiceIslandBuilt) return
+        val root = voiceIslandRoot ?: return
+        val shouldShow = allowDisplay && voiceState.isAwaitingCommand
+
+        if (shouldShow) {
+            voiceIslandTitle?.text = voiceState.statusBadge.ifBlank { "Syrion aktif · Katakan perintah..." }
+            val heard = voiceState.lastHeardText.trim()
+            voiceIslandSubtitle?.apply {
+                if (heard.isNotBlank()) {
+                    text = heard
+                    visibility = View.VISIBLE
+                } else {
+                    visibility = View.GONE
+                }
+            }
+            if (!isVoiceIslandVisible) {
+                isVoiceIslandVisible = true
+                root.animate().cancel()
+                root.visibility = View.VISIBLE
+                root.alpha = 0f
+                root.scaleX = 0.84f
+                root.scaleY = 0.84f
+                root.translationY = -dp(12).toFloat()
+                root.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .translationY(0f)
+                    .setDuration(210L)
+                    .setInterpolator(OvershootInterpolator(0.8f))
+                    .start()
+            }
+        } else if (isVoiceIslandVisible) {
+            isVoiceIslandVisible = false
+            root.animate().cancel()
+            root.animate()
+                .alpha(0f)
+                .scaleX(0.86f)
+                .scaleY(0.86f)
+                .translationY(-dp(8).toFloat())
+                .setDuration(150L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    if (!isVoiceIslandVisible) {
+                        root.visibility = View.GONE
+                    }
+                }
+                .start()
+        }
+    }
+
     private fun observeSharedState() {
         scope.launch {
             var lastWakePref: Boolean? = null
@@ -586,11 +766,19 @@ class BunnyAssistantOverlayService : Service() {
                     return@collect
                 }
 
+                if (canOverlay && !voiceIslandBuilt) {
+                    buildVoiceIslandView()
+                    voiceIslandBuilt = true
+                    ensureAnimLoopStarted()
+                }
+
                 if (needOverlay && !overlayViewsBuilt) {
                     buildOverlayViews()
                     overlayViewsBuilt = true
-                    handler.post(spinRunnable)
+                    ensureAnimLoopStarted()
                 }
+
+                updateVoiceIsland(voiceState, allowDisplay = canOverlay && !isForeground)
 
                 if (!overlayViewsBuilt) return@collect
 
@@ -657,12 +845,7 @@ class BunnyAssistantOverlayService : Service() {
             }
         }
 
-        if (latestVoiceState.isAwaitingCommand && !isMenuVisible) {
-            lyricColumn.visibility = View.VISIBLE
-            mainLyricText.text = latestVoiceState.statusBadge.ifBlank { "Hai! Katakan perintahmu..." }
-            nextLyricText.text = latestVoiceState.lastHeardText.ifBlank { "Syrion Voice Assistant" }
-            nextLyricText.visibility = View.VISIBLE
-        } else if (track != null && isLyricEnabled && !isMenuVisible) {
+        if (track != null && isLyricEnabled && !isMenuVisible) {
             lyricColumn.visibility = View.VISIBLE
             val line = playback.currentLyric.ifBlank { track.title }
             val next = playback.nextLyric.ifBlank { track.artist }
@@ -959,12 +1142,16 @@ class BunnyAssistantOverlayService : Service() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         dismissQuickMenu(immediate = true)
+        runCatching { voiceIslandRoot?.let { windowManager.removeView(it) } }
+        voiceIslandRoot = null
+        voiceIslandBuilt = false
         runCatching { if (::overlayRoot.isInitialized) windowManager.removeView(overlayRoot) }
         scope.cancel()
         super.onDestroy()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+    private fun dpF(value: Float): Int = (value * resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
 
     companion object {
         private const val CHANNEL_ID = "bunnytl_assistant_overlay"
@@ -1408,6 +1595,71 @@ private class MonochromeSiteGlyphView(
                 val baseline = cy - (fm.ascent + fm.descent) / 2f
                 canvas.drawText(letter, cx, baseline, fillPaint)
             }
+        }
+    }
+}
+
+private class DynamicIslandIconView(context: Context) : View(context) {
+    private val density = context.resources.displayMetrics.density
+    private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#0C1A3D")
+        style = Paint.Style.FILL
+    }
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#4C8DFF")
+        style = Paint.Style.STROKE
+        strokeWidth = 1.7f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = minOf(cx, cy)
+        canvas.drawCircle(cx, cy, r, circlePaint)
+
+        val heights = floatArrayOf(4.2f, 8.8f, 12.2f, 7.6f, 4.4f)
+        val step = 2.8f * density
+        val startX = cx - step * 2f
+        for (i in heights.indices) {
+            val x = startX + i * step
+            val halfH = (heights[i] * density) / 2f
+            canvas.drawLine(x, cy - halfH, x, cy + halfH, barPaint)
+        }
+    }
+}
+
+private class DynamicIslandWaveView(context: Context) : View(context) {
+    var wavePhase: Float = 0f
+
+    private val density = context.resources.displayMetrics.density
+    private val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#4C8DFF")
+        style = Paint.Style.FILL
+    }
+    private val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#7CB2FF")
+        style = Paint.Style.FILL
+    }
+    private val barRect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val barW = 3f * density
+        val gap = 2.5f * density
+        val totalW = barW * 3f + gap * 2f
+        val startX = (width - totalW) / 2f
+        val cy = height / 2f
+        val maxH = 14f * density
+        val radius = 1.5f * density
+
+        for (i in 0 until 3) {
+            val hFrac = 0.42f + 0.58f * abs(sin((wavePhase + i * 1.15f).toDouble()).toFloat())
+            val h = (maxH * hFrac).coerceAtLeast(3f * density)
+            val left = startX + i * (barW + gap)
+            barRect.set(left, cy - h / 2f, left + barW, cy + h / 2f)
+            canvas.drawRoundRect(barRect, radius, radius, if (i == 1) centerPaint else outerPaint)
         }
     }
 }

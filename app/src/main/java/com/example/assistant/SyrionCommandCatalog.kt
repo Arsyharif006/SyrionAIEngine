@@ -144,6 +144,46 @@ object SyrionCommandCatalog {
             category = SyrionCommandCategory.CONTROL,
             badge = "Layar"
         ),
+        SyrionQuickCommand(
+            id = "ctrl_nav_back",
+            title = "Kembali (Navigasi)",
+            subtitle = "Tekan Kembali ke halaman atau layar sebelumnya",
+            command = "Kembali",
+            category = SyrionCommandCategory.CONTROL,
+            badge = "Layar"
+        ),
+        SyrionQuickCommand(
+            id = "ctrl_nav_home",
+            title = "Ke Beranda HP",
+            subtitle = "Kembali langsung ke layar utama ponsel",
+            command = "Ke beranda",
+            category = SyrionCommandCategory.CONTROL,
+            badge = "Layar"
+        ),
+        SyrionQuickCommand(
+            id = "ctrl_lock_screen",
+            title = "Kunci Layar",
+            subtitle = "Matikan dan kunci layar HP tanpa tombol fisik",
+            command = "Kunci layar",
+            category = SyrionCommandCategory.CONTROL,
+            badge = "Layar"
+        ),
+        SyrionQuickCommand(
+            id = "ctrl_scroll_down",
+            title = "Scroll ke Bawah",
+            subtitle = "Gulir artikel, resep, atau Reels ke bawah",
+            command = "Scroll ke bawah",
+            category = SyrionCommandCategory.CONTROL,
+            badge = "Layar"
+        ),
+        SyrionQuickCommand(
+            id = "ctrl_scroll_up",
+            title = "Scroll ke Atas",
+            subtitle = "Gulir halaman atau resep kembali ke atas",
+            command = "Scroll ke atas",
+            category = SyrionCommandCategory.CONTROL,
+            badge = "Layar"
+        ),
 
         // Musik
         SyrionQuickCommand(

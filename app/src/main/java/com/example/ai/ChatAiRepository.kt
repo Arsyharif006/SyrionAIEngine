@@ -73,10 +73,10 @@ class ChatAiRepository(
             "Kamu boleh memakai daftar atau tabel Markdown seperlunya agar mudah dibaca. " +
             "MUSIK: Jika pengguna minta rekomendasi/pilihan lagu, carikan lagu, atau playlist, sertakan setiap lagu di baris baru dengan format persis: " +
             "[[SONG: Judul Lagu | Nama Artis]] (3-5 lagu). " +
-            "AKSI HP: Jika pengguna minta membuka/menutup/mengunci aplikasi, membuka Kontrol Aplikasi/Analisis, pasang/cek/matikan alarm atau timer, navigasi Google Maps, klik tombol layar, ambil screenshot, cari channel YouTube, buka tab Reels, atau buka chat/grup tertentu, " +
+            "AKSI HP: Jika pengguna minta membuka/menutup/mengunci aplikasi, navigasi kembali/beranda, mengunci layar, scroll halaman ke atas/bawah, membuka Kontrol Aplikasi/Analisis, pasang/cek/matikan alarm atau timer, navigasi Google Maps, klik tombol layar, ambil screenshot, cari channel YouTube, buka tab Reels, atau buka chat/grup tertentu, " +
             "tulis konfirmasi singkat lalu sertakan di baris baru: " +
             "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"\",\"tab\":\"\",\"chat\":\"\",\"typeText\":\"\",\"direction\":\"down\",\"hour\":-1,\"minutes\":0,\"seconds\":0,\"label\":\"\",\"searchOnly\":false,\"target\":\"\"}]] " +
-            "(action: launch, close_all_tabs, close_app, type_in_chat, open_reels, scroll, set_alarm, set_timer, show_alarms, dismiss_alarm, maps_navigate, click_element, take_screenshot, open_app_control, lock_app, atau unlock_app)."
+            "(action: launch, close_all_tabs, close_app, type_in_chat, open_reels, scroll, set_alarm, set_timer, show_alarms, dismiss_alarm, maps_navigate, click_element, take_screenshot, open_app_control, lock_app, unlock_app, navigate_back, navigate_home, atau lock_screen)."
 
     fun buildContextualPrompt(
         userPrompt: String,

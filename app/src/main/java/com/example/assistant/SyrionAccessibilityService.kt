@@ -331,12 +331,11 @@ class SyrionAccessibilityService : AccessibilityService() {
             val nodes = collectActiveAndWindowNodes()
             val pkg = detectForegroundPackage(nodes)
 
-            when (pkg) {
-                "com.instagram.android" -> {
+            when {
+                pkg == "com.instagram.android" && (requestedTarget == "reels" || (requestedTarget.isBlank() && isInstagramReelsActive(nodes))) -> {
                     val inReels = isInstagramReelsActive(nodes)
                     if (!inReels) {
-                        if (requestedTarget == "reels" || executeTabSwitch("reels")) {
-                            executeTabSwitch("reels")
+                        if (executeTabSwitch("reels")) {
                             delay(750L)
                         } else {
                             onResult(false, "Pindah ke tab Reels Instagram dulu atau ucapkan \"buka Reels\".")
@@ -351,19 +350,14 @@ class SyrionAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                "com.google.android.youtube" -> {
+                pkg == "com.google.android.youtube" && (requestedTarget == "shorts" || (requestedTarget.isBlank() && isYouTubeShortsActive(nodes))) -> {
                     val inShorts = isYouTubeShortsActive(nodes)
                     if (!inShorts) {
-                        if (requestedTarget == "shorts") {
-                            val switched = executeTabSwitch("shorts")
-                            if (switched) {
-                                delay(800L)
-                            } else {
-                                onResult(false, "Tab YouTube Shorts belum terbuka.")
-                                return@launch
-                            }
+                        val switched = executeTabSwitch("shorts")
+                        if (switched) {
+                            delay(800L)
                         } else {
-                            onResult(false, "Scroll hanya aktif di YouTube Shorts dan Instagram Reels, bukan Beranda YouTube.")
+                            onResult(false, "Tab YouTube Shorts belum terbuka.")
                             return@launch
                         }
                     }
@@ -375,8 +369,21 @@ class SyrionAccessibilityService : AccessibilityService() {
                     }
                 }
 
+                requestedTarget == "reels" -> {
+                    onResult(false, "Buka Instagram Reels dulu untuk perintah scroll Reels.")
+                }
+
+                requestedTarget == "shorts" -> {
+                    onResult(false, "Buka YouTube Shorts dulu untuk perintah scroll Shorts.")
+                }
+
                 else -> {
-                    onResult(false, "Scroll hanya aktif saat membuka Instagram Reels atau YouTube Shorts.")
+                    val ok = dispatchReadingScroll(directionDown) || performNodeScrollFallback(nodes, directionDown)
+                    if (ok) {
+                        onResult(true, if (directionDown) "Menggulir layar ke bawah." else "Menggulir layar ke atas.")
+                    } else {
+                        onResult(false, "Gagal menggulir halaman di layar ini.")
+                    }
                 }
             }
         }
@@ -402,6 +409,44 @@ class SyrionAccessibilityService : AccessibilityService() {
                 durationMs = 260L
             )
         }
+    }
+
+    private suspend fun dispatchReadingScroll(directionDown: Boolean): Boolean {
+        return if (directionDown) {
+            // Scroll down an article/recipe smoothly (~46% screen height) without overshooting
+            performNormalizedSwipe(
+                startXRatio = 0.50f,
+                startYRatio = 0.72f,
+                endXRatio = 0.50f,
+                endYRatio = 0.26f,
+                durationMs = 380L
+            )
+        } else {
+            // Scroll back up smoothly
+            performNormalizedSwipe(
+                startXRatio = 0.50f,
+                startYRatio = 0.28f,
+                endXRatio = 0.50f,
+                endYRatio = 0.74f,
+                durationMs = 380L
+            )
+        }
+    }
+
+    private fun performNodeScrollFallback(nodes: List<AccessibilityNodeInfo>, directionDown: Boolean): Boolean {
+        val action = if (directionDown) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        } else {
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        }
+        val rect = Rect()
+        val scrollTarget = nodes
+            .filter { it.isScrollable }
+            .maxByOrNull { node ->
+                node.getBoundsInScreen(rect)
+                rect.width().coerceAtLeast(0).toLong() * rect.height().coerceAtLeast(0).toLong()
+            }
+        return scrollTarget?.performAction(action) == true
     }
 
     private suspend fun performNormalizedSwipe(
@@ -485,6 +530,55 @@ class SyrionAccessibilityService : AccessibilityService() {
                 onResult(true, "Screenshot layar berhasil diambil.")
             } else {
                 onResult(false, "Gagal memicu screenshot sistem.")
+            }
+        }
+    }
+
+    fun executeNavigateBack(onResult: (Boolean, String) -> Unit) {
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            delay(90L)
+            val ok = runCatching {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }.getOrDefault(false)
+            if (ok) {
+                onResult(true, "Kembali ke layar sebelumnya.")
+            } else {
+                onResult(false, "Gagal menjalankan perintah kembali.")
+            }
+        }
+    }
+
+    fun executeNavigateHome(onResult: (Boolean, String) -> Unit) {
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            delay(90L)
+            val ok = runCatching {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }.getOrDefault(false)
+            if (ok) {
+                onResult(true, "Kembali ke beranda HP.")
+            } else {
+                onResult(false, "Gagal kembali ke beranda HP.")
+            }
+        }
+    }
+
+    fun executeLockScreen(onResult: (Boolean, String) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            onResult(false, "Kunci layar otomatis lewat Aksesibilitas memerlukan Android 9 atau lebih baru.")
+            return
+        }
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            delay(140L)
+            val ok = runCatching {
+                performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            }.getOrDefault(false)
+            if (ok) {
+                onResult(true, "Layar perangkat dikunci.")
+            } else {
+                onResult(false, "Gagal mengunci layar perangkat.")
             }
         }
     }
