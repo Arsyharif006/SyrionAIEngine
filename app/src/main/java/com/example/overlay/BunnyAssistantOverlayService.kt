@@ -265,7 +265,7 @@ class BunnyAssistantOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.END
-            x = dp(2)
+            x = dp(8)
             y = dp(240)
         }
 
@@ -423,7 +423,7 @@ class BunnyAssistantOverlayService : Service() {
                         val minFallback = dp((68f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
                         val bWidth = bubbleView.width.coerceAtLeast(minFallback)
                         val maxLeft = (screenWidthPx - bWidth).coerceAtLeast(0)
-                        val edgePad = dp(2)
+                        val edgePad = dp(8)
                         val wantLeft = (currentDragLeft + bWidth / 2) < (screenWidthPx / 2)
                         val targetEdgeLeft = if (wantLeft) {
                             edgePad.coerceAtMost(maxLeft)
@@ -731,7 +731,7 @@ class BunnyAssistantOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or (if (isBubbleOnLeft) Gravity.START else Gravity.END)
-            x = bubbleLayoutParams.x.coerceAtLeast(dp(2))
+            x = bubbleLayoutParams.x.coerceAtLeast(dp(8))
             y = (bubbleLayoutParams.y - dp(110)).coerceAtLeast(dp(42))
         }
 
@@ -770,6 +770,7 @@ class BunnyAssistantOverlayService : Service() {
         val hubSizePx = dp((58f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
         val centerHub = UnifiedBubbleCanvasView(this).apply {
             hasTrack = isTrackActive
+            showDottedHandle = false
             isPlaying = playback.isPlaying
             bubbleScale = currentBubbleScale
             rotationAngle = spinAngleDeg
@@ -966,6 +967,7 @@ class BunnyAssistantOverlayService : Service() {
 
 private class UnifiedBubbleCanvasView(context: Context) : View(context) {
     var hasTrack: Boolean = false
+    var showDottedHandle: Boolean = true
     var isPlaying: Boolean = false
     var bubbleScale: Float = 1.00f
     var rotationAngle: Float = 0f
@@ -1008,17 +1010,22 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
         val s = bubbleScale.coerceIn(0.70f, 1.35f)
         val discSize = 54f * density * s
         val r = discSize * 0.48f
-        val cx = if (isBubbleOnLeft) discSize * 0.52f else width - discSize * 0.52f
-        val cy = height - discSize * 0.52f
+        val cx = when {
+            !hasTrack -> if (isBubbleOnLeft) discSize * 0.50f else width - discSize * 0.50f
+            !showDottedHandle -> width / 2f
+            isBubbleOnLeft -> width - discSize * 0.50f
+            else -> discSize * 0.50f
+        }
+        val cy = if (hasTrack && showDottedHandle) height - discSize * 0.50f else height / 2f
 
-        if (hasTrack) {
-            // Upward-rising graduated dots along upper inward curved handle + arrowhead + sparkles
+        if (hasTrack && showDottedHandle) {
+            // Upward-rising graduated dots curving from outer edge inward + arrowhead + sparkles
             val orbitR = discSize * 0.66f
             val count = 9
             val liftWave = sin(arrowPhase * PI).toFloat().coerceAtLeast(0f)
             val riseShiftY = -4.2f * density * s * liftWave
             val waveFront = (1f - arrowPhase) * (count + 1.5f)
-            val mirror = if (isBubbleOnLeft) 1f else -1f
+            val mirror = if (isBubbleOnLeft) -1f else 1f
 
             for (i in 0 until count) {
                 val t = i.toFloat() / (count - 1)

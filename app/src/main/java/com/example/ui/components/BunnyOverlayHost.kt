@@ -207,7 +207,7 @@ fun BunnyOverlayHost(
         val activeBubbleWidthDp = if (hasActiveTrack) (scaledDiscDp + 14.dp) else scaledLogoDp.coerceAtLeast(48.dp)
         val activeBubbleHeightDp = if (hasActiveTrack) (scaledDiscDp + 18.dp) else scaledLogoDp.coerceAtLeast(48.dp)
         val bubblePx = with(density) { activeBubbleWidthDp.toPx() }
-        val edgeMarginPx = with(density) { 2.dp.toPx() }
+        val edgeMarginPx = with(density) { 8.dp.toPx() }
         val minBubbleX = edgeMarginPx
         val maxBubbleX = (maxWidthPx - bubblePx - edgeMarginPx).coerceAtLeast(minBubbleX)
 

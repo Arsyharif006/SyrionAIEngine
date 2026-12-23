@@ -480,16 +480,23 @@ fun MusicLibraryScreen(
                             Spacer(modifier = Modifier.height(64.dp))
                         }
                     } else {
+                        val isActivelyScrolling = isScrubbing || listState.isScrollInProgress
+                        val curveBlend by animateFloatAsState(
+                            targetValue = if (isActivelyScrolling) 1f else 0f,
+                            animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+                            label = "music_list_curve_blend"
+                        )
+
                         LazyColumn(
                             state = listState,
-                            contentPadding = PaddingValues(start = 10.dp, end = 44.dp, top = 8.dp, bottom = 156.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 44.dp, top = 8.dp, bottom = 156.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             itemsIndexed(displayedTracks, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
                                 val isCurrent = playback.currentTrack?.id == track.id
 
-                                // Barrel-arc curve & brightness emphasis matching Gambar 1 & 2
+                                // Straight when idle; curves dynamically toward the scrolled alphabet / position while scrolling
                                 val curveFocus by remember(index, isScrubbing, scrubFraction, displayedTracks.size) {
                                     derivedStateOf {
                                         if (isScrubbing && displayedTracks.isNotEmpty()) {
@@ -518,9 +525,9 @@ fun MusicLibraryScreen(
                                     label = "barrel_focus"
                                 )
 
-                                val arcIndentDp = 10f + animatedFocus * 46f
-                                val rowScale = 0.94f + animatedFocus * 0.08f
-                                val rowAlpha = 0.48f + animatedFocus * 0.52f
+                                val arcIndentDp = curveBlend * (animatedFocus * 48f)
+                                val rowScale = 1f + curveBlend * (-0.06f + animatedFocus * 0.08f)
+                                val rowAlpha = 1f - curveBlend * (1f - (0.48f + animatedFocus * 0.52f))
                                 val rowInteraction = remember { MutableInteractionSource() }
                                 val rowPressed by rowInteraction.collectIsPressedAsState()
                                 val pressScale by animateFloatAsState(
@@ -642,7 +649,8 @@ fun MusicLibraryScreen(
                                             scrubFraction = (offset.y / scrubberHeightPx).coerceIn(0f, 1f)
                                             if (displayedTracks.isNotEmpty()) {
                                                 val idx = (scrubFraction * displayedTracks.lastIndex).roundToInt()
-                                                coroutineScope.launch { listState.scrollToItem(idx) }
+                                                val anchorOffset = (scrubFraction * 4f).roundToInt()
+                                                coroutineScope.launch { listState.scrollToItem((idx - anchorOffset).coerceAtLeast(0)) }
                                             }
                                         },
                                         onVerticalDrag = { change, _ ->
@@ -650,7 +658,8 @@ fun MusicLibraryScreen(
                                             scrubFraction = (change.position.y / scrubberHeightPx).coerceIn(0f, 1f)
                                             if (displayedTracks.isNotEmpty()) {
                                                 val idx = (scrubFraction * displayedTracks.lastIndex).roundToInt()
-                                                coroutineScope.launch { listState.scrollToItem(idx) }
+                                                val anchorOffset = (scrubFraction * 4f).roundToInt()
+                                                coroutineScope.launch { listState.scrollToItem((idx - anchorOffset).coerceAtLeast(0)) }
                                             }
                                         },
                                         onDragEnd = { isScrubbing = false },
@@ -669,7 +678,7 @@ fun MusicLibraryScreen(
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val trackX = size.width - 14.dp.toPx()
                                 val activeY = activeFraction * (size.height - 24.dp.toPx()) + 12.dp.toPx()
-                                val bulge = if (isScrubbing) 14.dp.toPx() else 8.dp.toPx()
+                                val bulge = 14.dp.toPx() * curveBlend
 
                                 val path = Path().apply {
                                     moveTo(trackX, 10.dp.toPx())

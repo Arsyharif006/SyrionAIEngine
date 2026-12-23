@@ -266,15 +266,15 @@ fun VinylDiscBubble(
 
     Box(
         modifier = modifier.size(width = outerBoxWidth, height = outerBoxHeight),
-        contentAlignment = if (isBubbleOnLeft) Alignment.BottomStart else Alignment.BottomEnd
+        contentAlignment = if (isBubbleOnLeft) Alignment.BottomEnd else Alignment.BottomStart
     ) {
         if (showDottedHandle) {
-            // Upward-rising curved dotted arc + arrowhead + twinkling sparkles tucked on the inward side
+            // Upward-rising curved dotted arc + arrowhead + twinkling sparkles curving from outer side inward
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val centerX = if (isBubbleOnLeft) discSize.toPx() * 0.52f else size.width - discSize.toPx() * 0.52f
-                val centerY = size.height - discSize.toPx() * 0.52f
+                val centerX = if (isBubbleOnLeft) size.width - discSize.toPx() * 0.50f else discSize.toPx() * 0.50f
+                val centerY = size.height - discSize.toPx() * 0.50f
                 val orbitR = discSize.toPx() * 0.66f
-                val mirror = if (isBubbleOnLeft) 1f else -1f
+                val mirror = if (isBubbleOnLeft) -1f else 1f
                 val liftWave = sin(arrowCycle * PI).toFloat().coerceAtLeast(0f)
                 val riseShiftY = -4.2.dp.toPx() * liftWave
 
@@ -299,7 +299,7 @@ fun VinylDiscBubble(
                     )
                 }
 
-                // Curved triangle arrowhead lifting upward at the top of the arc
+                // Curved triangle arrowhead lifting upward and pointing inward at the top of the arc
                 val tipPulse = (1f - kotlin.math.abs(waveFront + 0.4f) / 2.2f).coerceIn(0f, 1f)
                 val tipScale = 1f + 0.16f * tipPulse
                 val tipRad = -98f * (PI / 180.0)
