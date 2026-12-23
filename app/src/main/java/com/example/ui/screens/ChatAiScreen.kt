@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
@@ -121,6 +122,24 @@ import com.example.ui.theme.BunnyWhite
 import com.example.ui.theme.SyrionElectricBlue
 import com.example.ui.theme.SyrionMidnightAccent
 import java.io.File
+
+private val SUPPORTED_CHAT_DOCUMENT_MIME_TYPES = arrayOf(
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.oasis.opendocument.spreadsheet",
+    "application/rtf",
+    "text/rtf",
+    "text/plain",
+    "text/csv",
+    "text/markdown"
+)
 
 @Composable
 fun ChatAiScreen(
@@ -820,7 +839,7 @@ fun ChatAiScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.AttachFile,
-                                    contentDescription = "Lampirkan foto atau PDF",
+                                    contentDescription = "Lampirkan foto atau dokumen",
                                     tint = if (pendingAttachments.isNotEmpty()) SyrionElectricBlue else BunnyTextSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -843,13 +862,22 @@ fun ChatAiScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Pilih File PDF", color = BunnyWhite) },
+                                    text = {
+                                        Column {
+                                            Text("Pilih Dokumen", color = BunnyWhite)
+                                            Text(
+                                                "PDF, Word, PPTX, Excel, TXT",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = BunnyTextSecondary
+                                            )
+                                        }
+                                    },
                                     leadingIcon = {
-                                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, tint = BunnyWhite)
+                                        Icon(Icons.Outlined.Description, contentDescription = null, tint = BunnyWhite)
                                     },
                                     onClick = {
                                         showAttachMenu = false
-                                        pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                                        pdfPickerLauncher.launch(SUPPORTED_CHAT_DOCUMENT_MIME_TYPES)
                                     }
                                 )
                             }
@@ -981,7 +1009,11 @@ private fun PendingAttachmentChip(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Outlined.PictureAsPdf,
+                    imageVector = if (attachment.type == ChatAttachmentType.PDF) {
+                        Icons.Outlined.PictureAsPdf
+                    } else {
+                        Icons.Outlined.Description
+                    },
                     contentDescription = null,
                     tint = SyrionElectricBlue,
                     modifier = Modifier.size(20.dp)
@@ -1051,7 +1083,11 @@ private fun ChatSentAttachmentChip(attachment: ChatAttachment) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.PictureAsPdf,
+                    imageVector = if (attachment.type == ChatAttachmentType.PDF) {
+                        Icons.Outlined.PictureAsPdf
+                    } else {
+                        Icons.Outlined.Description
+                    },
                     contentDescription = null,
                     tint = SyrionElectricBlue,
                     modifier = Modifier.size(18.dp)

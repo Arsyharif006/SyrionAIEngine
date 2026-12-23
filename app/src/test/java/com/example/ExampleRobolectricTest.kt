@@ -1263,4 +1263,145 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("Syrion siap · Mendengarkan...").assertIsDisplayed()
     composeTestRule.onNodeWithText("putar lagu satu bulan").assertIsDisplayed()
   }
+
+  @Test
+  fun `watch repository exposes lk21 nontondrama samehadaku komiku plugins and parses catalogs`() {
+    val repo = com.example.data.WatchDiscoveryRepository()
+    assertEquals(listOf("lk21", "nontondrama", "samehadaku", "komiku"), repo.plugins.map { it.id })
+    assertEquals("https://tv14.lk21official.cc/", repo.plugins[0].baseUrl)
+    assertEquals("https://tv1.nontondrama.vip/", repo.plugins[1].baseUrl)
+    assertEquals("https://samehadaku.li/", repo.plugins[2].baseUrl)
+    assertEquals("https://komiku.org/", repo.plugins[3].baseUrl)
+    assertEquals(
+      "https://samehadaku.li/?s=naruto",
+      repo.plugins[2].browseUrl("Terbaru", "naruto")
+    )
+
+    val samehadakuHtml = """
+      <article class="bs">
+        <div class="bsx">
+          <a href="https://samehadaku.li/solo-leveling-ep-12/" title="Solo Leveling Episode 12 Sub Indo">
+            <div class="typez TV">TV</div>
+            <span class="epx">Ep 12</span>
+            <img src="https://i0.wp.com/samehadaku.li/poster.jpg" />
+          </a>
+        </div>
+      </article>
+    """.trimIndent()
+    val shItems = com.example.data.WatchDiscoveryRepository.parseSamehadakuHtml(samehadakuHtml)
+    assertEquals(1, shItems.size)
+    assertEquals("Solo Leveling Episode 12 Sub Indo", shItems[0].title)
+    assertEquals("TV · Ep 12", shItems[0].subtitle)
+    assertEquals("https://samehadaku.li/solo-leveling-ep-12/", shItems[0].detailUrl)
+
+    val komikuHtml = """
+      <article class="ls4">
+        <div class="ls4v">
+          <a href="/manga/ao-ashi/">
+            <img class="lazy" src="/asset/img/lazy.jpg" data-src="https://thumbnail.komiku.to/ao-ashi.jpg">
+          </a>
+        </div>
+        <div class="ls4j">
+          <h4><a href="/manga/ao-ashi/">Ao Ashi</a></h4>
+          <span class="ls4s">Drama · 41,237 views</span>
+        </div>
+      </article>
+    """.trimIndent()
+    val komikuItems = com.example.data.WatchDiscoveryRepository.parseKomikuHtml(komikuHtml)
+    assertEquals(1, komikuItems.size)
+    assertEquals("Ao Ashi", komikuItems[0].title)
+    assertEquals("https://komiku.org/manga/ao-ashi/", komikuItems[0].detailUrl)
+    assertEquals("https://thumbnail.komiku.to/ao-ashi.jpg", komikuItems[0].posterUrl)
+  }
+
+  @Test
+  fun `music repository and library screen support multi-select deletion and playlist cleanup`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val musicRepo = OnlineMusicRepository(context)
+    val t1 = com.example.model.MusicTrack(id = "del_1", title = "Satu", artist = "Artis A")
+    val t2 = com.example.model.MusicTrack(id = "del_2", title = "Dua", artist = "Artis B")
+    val t3 = com.example.model.MusicTrack(id = "keep_3", title = "Tiga", artist = "Artis C")
+    musicRepo.addOrUpdateTrack(t3)
+    musicRepo.addOrUpdateTrack(t2)
+    musicRepo.addOrUpdateTrack(t1)
+    musicRepo.createPlaylist("Mix")
+    val plId = musicRepo.playlists.value.first().id
+    musicRepo.toggleTrackInPlaylist(plId, "del_1")
+    musicRepo.toggleTrackInPlaylist(plId, "keep_3")
+
+    val removedCount = musicRepo.removeTracksFromLibrary(setOf("del_1", "del_2"))
+    assertEquals(2, removedCount)
+    assertEquals(listOf("keep_3"), musicRepo.libraryTracks.value.map { it.id })
+    assertEquals(listOf("keep_3"), musicRepo.playlists.value.first().trackIds)
+
+    val reloaded = OnlineMusicRepository(context)
+    assertEquals(listOf("keep_3"), reloaded.libraryTracks.value.map { it.id })
+  }
+
+  @Test
+  fun `chat repository extracts readable text from docx pptx and txt attachments`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. Create valid DOCX zip with word/document.xml
+    val docxFile = java.io.File(context.cacheDir, "materi_kuliah.docx")
+    java.util.zip.ZipOutputStream(java.io.FileOutputStream(docxFile)).use { zos ->
+      zos.putNextEntry(java.util.zip.ZipEntry("word/document.xml"))
+      val xml = """
+        <w:document><w:body>
+          <w:p><w:r><w:t>Ringkasan Algoritma</w:t></w:r></w:p>
+          <w:p><w:r><w:t>Kompleksitas O(n log n)</w:t></w:r></w:p>
+        </w:body></w:document>
+      """.trimIndent()
+      zos.write(xml.toByteArray(Charsets.UTF_8))
+      zos.closeEntry()
+    }
+    val docxText = com.example.ai.ChatAiRepository.extractDocumentText(
+      file = docxFile,
+      mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      displayName = "materi_kuliah.docx"
+    )
+    assertTrue(docxText.contains("Ringkasan Algoritma"))
+    assertTrue(docxText.contains("Kompleksitas O(n log n)"))
+
+    // 2. Create valid PPTX zip with slide1.xml & slide2.xml
+    val pptxFile = java.io.File(context.cacheDir, "presentasi.pptx")
+    java.util.zip.ZipOutputStream(java.io.FileOutputStream(pptxFile)).use { zos ->
+      zos.putNextEntry(java.util.zip.ZipEntry("ppt/slides/slide1.xml"))
+      zos.write("""<p:sld><a:p><a:t>Judul Presentasi Syrion</a:t></a:p></p:sld>""".toByteArray(Charsets.UTF_8))
+      zos.closeEntry()
+      zos.putNextEntry(java.util.zip.ZipEntry("ppt/slides/slide2.xml"))
+      zos.write("""<p:sld><a:p><a:t>Poin Kedua Analisis</a:t></a:p></p:sld>""".toByteArray(Charsets.UTF_8))
+      zos.closeEntry()
+    }
+    val pptxText = com.example.ai.ChatAiRepository.extractDocumentText(
+      file = pptxFile,
+      mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      displayName = "presentasi.pptx"
+    )
+    assertTrue(pptxText.contains("[Slide 1]"))
+    assertTrue(pptxText.contains("Judul Presentasi Syrion"))
+    assertTrue(pptxText.contains("[Slide 2]"))
+    assertTrue(pptxText.contains("Poin Kedua Analisis"))
+
+    // 3. Verify ChatAiRepository contextual prompt includes DOCUMENT attachments cleanly
+    val aiRepo = com.example.ai.ChatAiRepository()
+    val prompt = aiRepo.buildContextualPrompt(
+      userPrompt = "Ringkas dokumen ini",
+      libraryTracks = emptyList(),
+      playlists = emptyList(),
+      currentTrack = null,
+      pageContext = null,
+      attachments = listOf(
+        com.example.model.ChatAttachment(
+          id = "att_doc",
+          displayName = "materi_kuliah.docx",
+          mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          localPath = docxFile.absolutePath,
+          sizeBytes = docxFile.length(),
+          type = com.example.model.ChatAttachmentType.DOCUMENT
+        )
+      )
+    )
+    assertTrue(prompt.contains("Dokumen: materi_kuliah.docx"))
+  }
 }

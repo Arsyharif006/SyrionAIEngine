@@ -1131,6 +1131,37 @@ class OnlineMusicRepository(private val context: Context) {
         saveLibrarySync()
     }
 
+    fun removeTracksFromLibrary(trackIds: Set<String>): Int {
+        if (trackIds.isEmpty()) return 0
+        val current = _libraryTracks.value
+        val toRemove = current.filter { it.id in trackIds }
+        if (toRemove.isEmpty()) return 0
+
+        toRemove.forEach { track ->
+            val path = track.localPath
+            if (!path.isNullOrBlank() && !path.startsWith("content://")) {
+                runCatching {
+                    val file = File(path)
+                    if (file.exists() && file.parentFile?.absolutePath == streamCacheDir.absolutePath) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+
+        _libraryTracks.value = current.filterNot { it.id in trackIds }
+        _playlists.value = _playlists.value.map { pl ->
+            pl.copy(trackIds = pl.trackIds.filterNot { it in trackIds })
+        }
+        saveLibrarySync()
+        return toRemove.size
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        _playlists.value = _playlists.value.filterNot { it.id == playlistId }
+        saveLibrarySync()
+    }
+
     suspend fun importLocalAudioUris(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         var addedCount = 0
         for (uri in uris) {

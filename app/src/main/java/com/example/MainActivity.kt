@@ -287,6 +287,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onNext = { viewModel.audioPlayer.playNext() },
                 onCreatePlaylist = { viewModel.musicRepo.createPlaylist(it) },
                 onToggleTrackInPlaylist = { plId, trackId -> viewModel.toggleTrackInPlaylist(plId, trackId) },
+                onDeleteTracks = { ids -> viewModel.removeTracksFromLibrary(ids) },
+                onDeletePlaylist = { plId -> viewModel.musicRepo.deletePlaylist(plId) },
                 onImportLocalAudio = { uris -> viewModel.importLocalAudioUris(uris) },
                 onStopPlayback = { viewModel.stopMusicPlayback() }
             )

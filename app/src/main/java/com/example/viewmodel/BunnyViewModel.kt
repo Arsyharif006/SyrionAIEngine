@@ -324,7 +324,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         loadOnlineMusic()
-        loadWatchCatalog(watchRepo.plugins.first(), "Trending Now", "")
+        loadWatchCatalog(watchRepo.plugins.first(), watchRepo.plugins.first().defaultCategory, "")
     }
 
     fun navigateTo(tab: AppTab) {
@@ -845,6 +845,21 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         showToast("\"${track.title}\" ditambahkan ke Library")
     }
 
+    fun removeTracksFromLibrary(trackIds: Set<String>) {
+        if (trackIds.isEmpty()) return
+        val removed = musicRepo.removeTracksFromLibrary(trackIds)
+        if (removed > 0) {
+            val activeId = audioPlayer.state.value.currentTrack?.id
+            if (activeId != null && activeId in trackIds) {
+                stopMusicPlayback()
+            }
+            showToast(
+                if (removed == 1) "1 lagu dihapus dari Library"
+                else "$removed lagu dihapus dari Library"
+            )
+        }
+    }
+
     fun toggleLikeTrack(track: MusicTrack) {
         val updated = musicRepo.toggleLikeOrAddTrack(track)
         if (audioPlayer.state.value.currentTrack?.id == track.id) {
@@ -1011,7 +1026,11 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun attachChatPdf(uri: Uri) {
-        attachChatUri(uri, ChatAttachmentType.PDF)
+        attachChatUri(uri, ChatAttachmentType.DOCUMENT)
+    }
+
+    fun attachChatDocument(uri: Uri) {
+        attachChatUri(uri, ChatAttachmentType.DOCUMENT)
     }
 
     fun removePendingChatAttachment(attachmentId: String) {
@@ -1028,13 +1047,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching {
                     val resolver = getApplication<Application>().contentResolver
                     val detectedMime = resolver.getType(uri).orEmpty()
-                    val isPdf = type == ChatAttachmentType.PDF || detectedMime.contains("pdf", ignoreCase = true)
-                    val resolvedType = if (isPdf) ChatAttachmentType.PDF else ChatAttachmentType.IMAGE
-                    val mimeType = if (isPdf) "application/pdf" else {
-                        detectedMime.takeIf { it.startsWith("image/") } ?: "image/jpeg"
-                    }
 
-                    var displayName = if (isPdf) "dokumen.pdf" else "foto.jpg"
+                    var displayName = ""
                     var reportedSize = -1L
                     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
                         if (c.moveToFirst()) {
@@ -1049,14 +1063,45 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
+                    val extFromName = displayName.substringAfterLast('.', "").lowercase()
+                    val isImage = type == ChatAttachmentType.IMAGE || detectedMime.startsWith("image/", ignoreCase = true)
+                    val isPdf = !isImage && (detectedMime.contains("pdf", ignoreCase = true) || extFromName == "pdf")
+
+                    val resolvedType = when {
+                        isImage -> ChatAttachmentType.IMAGE
+                        isPdf -> ChatAttachmentType.PDF
+                        else -> ChatAttachmentType.DOCUMENT
+                    }
+
+                    val resolvedExt = when {
+                        isImage -> extFromName.ifBlank { "jpg" }
+                        isPdf -> "pdf"
+                        extFromName.isNotBlank() -> extFromName
+                        else -> extensionForMime(detectedMime)
+                    }
+
+                    val mimeType = when {
+                        isImage -> detectedMime.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                        isPdf -> "application/pdf"
+                        detectedMime.isNotBlank() && detectedMime != "application/octet-stream" -> detectedMime
+                        else -> mimeForDocumentExtension(resolvedExt)
+                    }
+
+                    if (displayName.isBlank()) {
+                        displayName = when (resolvedType) {
+                            ChatAttachmentType.IMAGE -> "foto.$resolvedExt"
+                            ChatAttachmentType.PDF -> "dokumen.pdf"
+                            ChatAttachmentType.DOCUMENT -> "dokumen.$resolvedExt"
+                        }
+                    }
+
                     if (reportedSize > 18_000_000L) {
                         return@runCatching Result.failure<ChatAttachment>(IllegalArgumentException("Ukuran file maksimal 18 MB"))
                     }
 
                     val dir = File(getApplication<Application>().filesDir, "chat_attachments").apply { mkdirs() }
-                    val ext = if (isPdf) "pdf" else "jpg"
                     val id = "att_${UUID.randomUUID().toString().take(8)}"
-                    val destFile = File(dir, "$id.$ext")
+                    val destFile = File(dir, "$id.$resolvedExt")
                     resolver.openInputStream(uri)?.use { input ->
                         destFile.outputStream().use { output ->
                             val buf = ByteArray(8192)
@@ -1103,10 +1148,13 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         val pendingAttachments = _pendingChatAttachments.value
         if ((prompt.isBlank() && pendingAttachments.isEmpty()) || _isChatGenerating.value) return
         val cleanPrompt = prompt.trim().ifBlank {
-            if (pendingAttachments.any { it.type == ChatAttachmentType.PDF }) {
-                "Jelaskan dan ringkas isi file PDF ini."
-            } else {
-                "Jelaskan dan analisis foto ini."
+            when {
+                pendingAttachments.any { it.type == ChatAttachmentType.PDF } ->
+                    "Jelaskan dan ringkas isi file PDF ini."
+                pendingAttachments.any { it.type == ChatAttachmentType.DOCUMENT } ->
+                    "Jelaskan dan ringkas isi dokumen ini."
+                else ->
+                    "Jelaskan dan analisis foto ini."
             }
         }
         val attachedCtx = _activePageContext.value
@@ -1549,7 +1597,14 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                             ChatAttachment(
                                 id = a.optString("id", "att_$k"),
                                 displayName = a.optString("displayName", "Lampiran"),
-                                mimeType = a.optString("mimeType", if (attType == ChatAttachmentType.PDF) "application/pdf" else "image/jpeg"),
+                                mimeType = a.optString(
+                                    "mimeType",
+                                    when (attType) {
+                                        ChatAttachmentType.PDF -> "application/pdf"
+                                        ChatAttachmentType.DOCUMENT -> "text/plain"
+                                        ChatAttachmentType.IMAGE -> "image/jpeg"
+                                    }
+                                ),
                                 localPath = a.optString("localPath", ""),
                                 sizeBytes = a.optLong("sizeBytes", 0L),
                                 type = attType
@@ -1641,12 +1696,44 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
-                text = "Obrolan baru dimulai. Kirim pesan, foto, atau PDF untuk dibantu AI."
+                text = "Obrolan baru dimulai. Kirim pesan, foto, PDF, Word, atau PowerPoint untuk dibantu AI."
             )
         )
         _pendingChatAttachments.value = emptyList()
         _chatError.value = null
         saveChatHistoryAsync()
+    }
+
+    private fun extensionForMime(mime: String): String = when (mime.lowercase()) {
+        "application/pdf" -> "pdf"
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+        "application/msword" -> "doc"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+        "application/vnd.ms-powerpoint" -> "ppt"
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+        "application/vnd.ms-excel" -> "xls"
+        "application/vnd.oasis.opendocument.text" -> "odt"
+        "application/vnd.oasis.opendocument.presentation" -> "odp"
+        "application/rtf", "text/rtf" -> "rtf"
+        "text/csv" -> "csv"
+        "text/markdown" -> "md"
+        else -> "txt"
+    }
+
+    private fun mimeForDocumentExtension(ext: String): String = when (ext.lowercase()) {
+        "pdf" -> "application/pdf"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "doc" -> "application/msword"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "ppt" -> "application/vnd.ms-powerpoint"
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "xls" -> "application/vnd.ms-excel"
+        "odt" -> "application/vnd.oasis.opendocument.text"
+        "odp" -> "application/vnd.oasis.opendocument.presentation"
+        "rtf" -> "application/rtf"
+        "csv" -> "text/csv"
+        "md" -> "text/markdown"
+        else -> "text/plain"
     }
 
     fun setOverlayEnabled(enabled: Boolean) {

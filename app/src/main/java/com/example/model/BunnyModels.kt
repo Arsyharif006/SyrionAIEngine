@@ -177,7 +177,7 @@ data class BrowserPageContext(
     val textSnippet: String
 )
 
-enum class ChatAttachmentType { IMAGE, PDF }
+enum class ChatAttachmentType { IMAGE, PDF, DOCUMENT }
 
 @Immutable
 data class ChatAttachment(

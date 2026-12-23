@@ -32,6 +32,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.util.zip.ZipInputStream
 
 private const val TAG = "ChatAiRepository"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -95,7 +97,7 @@ class ChatAiRepository {
                 "tulis konfirmasi singkat lalu sertakan di baris baru dengan format persis: " +
                 "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"kata_cari\",\"tab\":\"nama_tab\",\"chat\":\"nama_chat_atau_grup\",\"typeText\":\"\",\"direction\":\"down\"}]] " +
                 "(nilai \"action\" bisa \"launch\", \"close_all_tabs\", \"close_app\", \"type_in_chat\", \"open_reels\", atau \"scroll\"; isi field yang relevan saja dan kosongkan \"\" sisanya). " +
-                "Jika pengguna menyertakan konteks halaman web dari Browser Syrion, foto, atau dokumen PDF, baca dan analisis isinya secara langsung untuk menjawab atau meringkas dengan akurat."
+                "Jika pengguna menyertakan konteks halaman web dari Browser Syrion, foto, PDF, atau dokumen (Word/DOCX/DOC, PowerPoint/PPTX/PPT, Excel, TXT), baca dan analisis isinya secara langsung untuk menjawab atau meringkas dengan akurat."
         )
     }
 
@@ -157,7 +159,11 @@ class ChatAiRepository {
         if (attachments.isNotEmpty()) {
             sb.appendLine("[LAMPIRAN PENGGUNA]")
             attachments.forEach { att ->
-                val kind = if (att.type == ChatAttachmentType.PDF) "PDF" else "Foto"
+                val kind = when (att.type) {
+                    ChatAttachmentType.PDF -> "PDF"
+                    ChatAttachmentType.DOCUMENT -> "Dokumen"
+                    ChatAttachmentType.IMAGE -> "Foto"
+                }
                 sb.appendLine("- $kind: ${att.displayName} (${att.mimeType})")
             }
             sb.appendLine()
@@ -310,6 +316,18 @@ class ChatAiRepository {
                                     inlineData(pdfBytes, "application/pdf")
                                 }
                             }
+                            ChatAttachmentType.DOCUMENT -> {
+                                val extracted = extractDocumentText(
+                                    file = file,
+                                    mimeType = att.mimeType,
+                                    displayName = att.displayName
+                                )
+                                if (extracted.isNotBlank()) {
+                                    text("[ISI DOKUMEN: ${att.displayName}]\n$extracted")
+                                } else {
+                                    text("[Dokumen ${att.displayName} terlampir, tetapi teks di dalamnya tidak terbaca atau kosong.]")
+                                }
+                            }
                             ChatAttachmentType.IMAGE -> {
                                 val bmp = decodeScaledBitmap(file, maxDimension = 1600)
                                 if (bmp != null) {
@@ -379,5 +397,139 @@ class ChatAiRepository {
         val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
         if (scaled !== decoded) decoded.recycle()
         return scaled
+    }
+
+    companion object {
+        private const val MAX_EXTRACTED_DOC_CHARS = 28_000
+        private val XML_PARAGRAPH_END_REGEX = Regex("""</(?:w:p|a:p|text:p|text:h|row|si)>""", RegexOption.IGNORE_CASE)
+        private val XML_TAB_REGEX = Regex("""<(?:w:tab|a:tab|text:tab)[^>]*/>""", RegexOption.IGNORE_CASE)
+        private val XML_TAG_REGEX = Regex("""<[^>]+>""")
+        private val SLIDE_NUM_REGEX = Regex("""slide(\d+)\.xml$""", RegexOption.IGNORE_CASE)
+        private val RTF_CTRL_REGEX = Regex("""\\[a-z]+\d* ?|\\[{}\\]|[{}]""")
+
+        fun extractDocumentText(file: File, mimeType: String, displayName: String): String {
+            if (!file.exists() || file.length() == 0L) return ""
+            val ext = displayName.substringAfterLast('.', "").lowercase()
+                .ifBlank { file.extension.lowercase() }
+            val lowerMime = mimeType.lowercase()
+
+            return when {
+                ext in setOf("docx", "pptx", "xlsx", "odt", "odp", "ods") ||
+                    lowerMime.contains("officedocument") ||
+                    lowerMime.contains("opendocument") -> extractOoxmlOrOdfText(file, ext)
+
+                ext in setOf("txt", "csv", "md", "json", "xml", "log") ||
+                    lowerMime.startsWith("text/plain") ||
+                    lowerMime.startsWith("text/csv") ||
+                    lowerMime.startsWith("text/markdown") -> {
+                    runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("").take(MAX_EXTRACTED_DOC_CHARS)
+                }
+
+                ext == "rtf" || lowerMime.contains("rtf") -> {
+                    val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+                    RTF_CTRL_REGEX.replace(raw, " ")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                        .take(MAX_EXTRACTED_DOC_CHARS)
+                }
+
+                else -> extractLegacyBinaryDocText(file)
+            }
+        }
+
+        private fun extractOoxmlOrOdfText(file: File, ext: String): String {
+            val parts = mutableListOf<Pair<Int, String>>()
+            runCatching {
+                ZipInputStream(FileInputStream(file)).use { zis ->
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        if (entry.isDirectory) {
+                            zis.closeEntry()
+                            continue
+                        }
+                        val name = entry.name.lowercase()
+                        val priority = when {
+                            name == "word/document.xml" -> 1
+                            name.startsWith("word/header") || name.startsWith("word/footer") || name == "word/footnotes.xml" -> 2
+                            name.startsWith("ppt/slides/slide") && name.endsWith(".xml") -> {
+                                val num = SLIDE_NUM_REGEX.find(name)?.groupValues?.get(1)?.toIntOrNull() ?: 999
+                                10 + num
+                            }
+                            name.startsWith("ppt/notesslides/notesslide") && name.endsWith(".xml") -> 1000
+                            name == "xl/sharedstrings.xml" -> 1
+                            name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml") -> 5
+                            name == "content.xml" -> 1
+                            else -> -1
+                        }
+                        if (priority >= 0) {
+                            val xml = zis.bufferedReader(Charsets.UTF_8).readText()
+                            val plain = stripXmlPreservingLines(xml)
+                            if (plain.isNotBlank()) {
+                                val prefix = if (name.startsWith("ppt/slides/slide")) {
+                                    val num = SLIDE_NUM_REGEX.find(name)?.groupValues?.get(1)
+                                    if (num != null) "[Slide $num]\n" else ""
+                                } else ""
+                                parts += priority to "$prefix$plain"
+                            }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+            }
+            if (parts.isEmpty() && (ext == "doc" || ext == "ppt")) {
+                return extractLegacyBinaryDocText(file)
+            }
+            return parts.sortedBy { it.first }
+                .joinToString("\n\n") { it.second }
+                .trim()
+                .take(MAX_EXTRACTED_DOC_CHARS)
+        }
+
+        private fun stripXmlPreservingLines(xml: String): String {
+            if (xml.isBlank()) return ""
+            val withNewlines = XML_TAB_REGEX.replace(xml, "\t")
+                .let { XML_PARAGRAPH_END_REGEX.replace(it, "\n") }
+            val stripped = XML_TAG_REGEX.replace(withNewlines, "")
+            return stripped
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&#39;", "'")
+                .lines()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+        }
+
+        private fun extractLegacyBinaryDocText(file: File): String {
+            val bytes = runCatching { file.readBytes() }.getOrNull() ?: return ""
+            val sb = StringBuilder()
+            val run = StringBuilder()
+            // Legacy .doc / .ppt files store readable ASCII/UTF-8 runs interleaved with OLE headers
+            for (b in bytes) {
+                val ch = b.toInt() and 0xFF
+                if (ch in 0x20..0x7E || ch == 0x0A || ch == 0x0D || ch == 0x09) {
+                    run.append(ch.toChar())
+                } else {
+                    if (run.length >= 16) {
+                        val candidate = run.toString().trim()
+                        if (candidate.count { it.isLetterOrDigit() || it == ' ' } >= candidate.length * 0.65) {
+                            sb.appendLine(candidate)
+                        }
+                    }
+                    run.clear()
+                }
+                if (sb.length >= MAX_EXTRACTED_DOC_CHARS) break
+            }
+            if (run.length >= 16 && sb.length < MAX_EXTRACTED_DOC_CHARS) {
+                val candidate = run.toString().trim()
+                if (candidate.count { it.isLetterOrDigit() || it == ' ' } >= candidate.length * 0.65) {
+                    sb.appendLine(candidate)
+                }
+            }
+            return sb.toString().trim().take(MAX_EXTRACTED_DOC_CHARS)
+        }
     }
 }

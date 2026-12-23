@@ -1,8 +1,17 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.LaunchedEffect
+import com.example.ui.theme.BunnyDanger
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -143,6 +152,8 @@ fun MusicLibraryScreen(
     onNext: () -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onToggleTrackInPlaylist: (String, String) -> Unit,
+    onDeleteTracks: (Set<String>) -> Unit = {},
+    onDeletePlaylist: (String) -> Unit = {},
     onImportLocalAudio: (List<Uri>) -> Unit,
     onStopPlayback: () -> Unit = {}
 ) {
@@ -152,6 +163,26 @@ fun MusicLibraryScreen(
     var sortAlpha by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var playlistPickerTrack by remember { mutableStateOf<MusicTrack?>(null) }
+    var trackActionTarget by remember { mutableStateOf<MusicTrack?>(null) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    BackHandler(enabled = isSelectionMode) {
+        isSelectionMode = false
+        selectedTrackIds = emptySet()
+    }
+
+    LaunchedEffect(tracks) {
+        val validIds = tracks.mapTo(hashSetOf()) { it.id }
+        val filtered = selectedTrackIds.intersect(validIds)
+        if (filtered != selectedTrackIds) {
+            selectedTrackIds = filtered
+        }
+        if (tracks.isEmpty() && isSelectionMode) {
+            isSelectionMode = false
+        }
+    }
 
     val audioImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -165,7 +196,8 @@ fun MusicLibraryScreen(
         else tracks.filter {
             it.title.contains(searchQuery, true) || it.artist.contains(searchQuery, true)
         }
-        if (sortAlpha) base.sortedBy { it.title.lowercase() } else base
+        val unique = base.distinctBy { it.id }
+        if (sortAlpha) unique.sortedBy { it.title.lowercase() } else unique
     }
 
     val listState = rememberLazyListState()
@@ -256,39 +288,130 @@ fun MusicLibraryScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            // Top-Right 4 Action Circles matching Gambar 1 & 2 cleanly
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassCircleAction(
-                        icon = Icons.Outlined.CloudDownload,
-                        contentDescription = "Musik Online",
-                        testTag = "music_online_button",
-                        onClick = onOpenOnlineMusic
+            // Top Action Bar (normal or selection mode)
+            if (isSelectionMode && selectedTab == 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            isSelectionMode = false
+                            selectedTrackIds = emptySet()
+                        },
+                        modifier = Modifier.testTag("music_selection_cancel")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Batal pilih",
+                            tint = BunnyWhite
+                        )
+                    }
+                    Text(
+                        text = "${selectedTrackIds.size} dipilih",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = BunnyWhite,
+                        modifier = Modifier.weight(1f)
                     )
-                    GlassCircleAction(
-                        icon = Icons.Outlined.Search,
-                        contentDescription = "Cari lagu",
-                        testTag = "music_search_button",
-                        onClick = { showSearch = !showSearch }
-                    )
-                    GlassCircleAction(
-                        icon = Icons.Outlined.FilterList,
-                        contentDescription = "Urutkan A-Z",
-                        testTag = "music_sort_button",
-                        onClick = { sortAlpha = !sortAlpha }
-                    )
-                    GlassCircleAction(
-                        icon = Icons.Outlined.Settings,
-                        contentDescription = "Pengaturan",
-                        testTag = "music_settings_button",
-                        onClick = onOpenSettings
-                    )
+                    val allDisplayedSelected = displayedTracks.isNotEmpty() &&
+                        displayedTracks.all { it.id in selectedTrackIds }
+                    TextButton(
+                        onClick = {
+                            selectedTrackIds = if (allDisplayedSelected) {
+                                emptySet()
+                            } else {
+                                displayedTracks.mapTo(linkedSetOf()) { it.id }
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("music_select_all_button")
+                    ) {
+                        Text(
+                            text = if (allDisplayedSelected) "Batal Semua" else "Pilih Semua",
+                            color = SyrionElectricBlue
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            if (selectedTrackIds.isNotEmpty()) {
+                                pendingDeleteIds = selectedTrackIds
+                            }
+                        },
+                        enabled = selectedTrackIds.isNotEmpty(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (selectedTrackIds.isNotEmpty()) BunnyDanger else BunnySurface,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("music_delete_selected_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Hapus lagu terpilih",
+                                tint = if (selectedTrackIds.isNotEmpty()) BunnyWhite else BunnyTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Hapus",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selectedTrackIds.isNotEmpty()) BunnyWhite else BunnyTextSecondary
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (selectedTab == 0 && tracks.isNotEmpty()) {
+                            GlassCircleAction(
+                                icon = Icons.Outlined.Checklist,
+                                contentDescription = "Pilih lagu untuk dihapus",
+                                testTag = "music_select_mode_button",
+                                onClick = {
+                                    isSelectionMode = true
+                                    selectedTrackIds = emptySet()
+                                }
+                            )
+                        }
+                        GlassCircleAction(
+                            icon = Icons.Outlined.CloudDownload,
+                            contentDescription = "Musik Online",
+                            testTag = "music_online_button",
+                            onClick = onOpenOnlineMusic
+                        )
+                        GlassCircleAction(
+                            icon = Icons.Outlined.Search,
+                            contentDescription = "Cari lagu",
+                            testTag = "music_search_button",
+                            onClick = { showSearch = !showSearch }
+                        )
+                        GlassCircleAction(
+                            icon = Icons.Outlined.FilterList,
+                            contentDescription = "Urutkan A-Z",
+                            testTag = "music_sort_button",
+                            onClick = { sortAlpha = !sortAlpha }
+                        )
+                        GlassCircleAction(
+                            icon = Icons.Outlined.Settings,
+                            contentDescription = "Pengaturan",
+                            testTag = "music_settings_button",
+                            onClick = onOpenSettings
+                        )
+                    }
                 }
             }
 
@@ -326,7 +449,11 @@ fun MusicLibraryScreen(
                     }
                     Column(
                         modifier = Modifier
-                            .clickable { selectedTab = 1 }
+                            .clickable {
+                                isSelectionMode = false
+                                selectedTrackIds = emptySet()
+                                selectedTab = 1
+                            }
                             .testTag("music_tab_playlist")
                     ) {
                         Text(
@@ -493,8 +620,9 @@ fun MusicLibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            itemsIndexed(displayedTracks, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
+                            itemsIndexed(displayedTracks, key = { _, t -> t.id }) { index, track ->
                                 val isCurrent = playback.currentTrack?.id == track.id
+                                val isSelected = track.id in selectedTrackIds
 
                                 // Straight when idle; curves dynamically toward the scrolled alphabet / position while scrolling
                                 val curveFocus by remember(index, isScrubbing, scrubFraction, displayedTracks.size) {
@@ -550,19 +678,60 @@ fun MusicLibraryScreen(
                                             translationX = with(density) { arcIndentDp.dp.toPx() }
                                         }
                                         .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (isSelectionMode && isSelected) SyrionMidnightBlue.copy(alpha = 0.45f)
+                                            else Color.Transparent
+                                        )
                                         .combinedClickable(
                                             interactionSource = rowInteraction,
                                             indication = null,
-                                            onClick = { onPlayTrack(track, displayedTracks) },
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    selectedTrackIds = if (isSelected) {
+                                                        selectedTrackIds - track.id
+                                                    } else {
+                                                        selectedTrackIds + track.id
+                                                    }
+                                                } else {
+                                                    onPlayTrack(track, displayedTracks)
+                                                }
+                                            },
                                             onLongClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                playlistPickerTrack = track
+                                                if (isSelectionMode) {
+                                                    selectedTrackIds = if (isSelected) {
+                                                        selectedTrackIds - track.id
+                                                    } else {
+                                                        selectedTrackIds + track.id
+                                                    }
+                                                } else {
+                                                    trackActionTarget = track
+                                                }
                                             }
                                         )
                                         .padding(horizontal = 6.dp, vertical = 6.dp)
                                         .testTag("music_track_${track.id}"),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    if (isSelectionMode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(end = 10.dp)
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isSelected) SyrionElectricBlue else BunnySurface),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Check,
+                                                    contentDescription = "Terpilih",
+                                                    tint = BunnyWhite,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .size(46.dp)
@@ -606,7 +775,7 @@ fun MusicLibraryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    if (isCurrent) {
+                                    if (isCurrent && !isSelectionMode) {
                                         val eqPulseTransition = rememberInfiniteTransition(label = "eq_pulse")
                                         val eqScale by eqPulseTransition.animateFloat(
                                             initialValue = 0.88f,
@@ -872,6 +1041,16 @@ fun MusicLibraryScreen(
                                             Text(pl.name, style = MaterialTheme.typography.titleMedium, color = BunnyWhite)
                                             Text("${plTracks.size} lagu", style = MaterialTheme.typography.bodySmall, color = BunnyTextSecondary)
                                         }
+                                        IconButton(
+                                            onClick = { onDeletePlaylist(pl.id) },
+                                            modifier = Modifier.testTag("playlist_delete_${pl.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = "Hapus playlist ${pl.name}",
+                                                tint = BunnyTextSecondary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -977,28 +1156,38 @@ fun MusicLibraryScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    playlists.forEach { pl ->
-                        val inList = targetTrack.id in pl.trackIds
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onToggleTrackInPlaylist(pl.id, targetTrack.id) }
-                                .padding(vertical = 4.dp)
-                        ) {
-                            Checkbox(
-                                checked = inList,
-                                onCheckedChange = { onToggleTrackInPlaylist(pl.id, targetTrack.id) }
-                            )
-                            Text(
-                                text = pl.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = BunnyWhite,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (inList) {
-                                Icon(Icons.Outlined.Check, contentDescription = null, tint = BunnyWhite, modifier = Modifier.size(16.dp))
+                    if (playlists.isEmpty()) {
+                        Text(
+                            text = "Belum ada playlist. Buat di tab Playlist terlebih dahulu.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BunnyTextSecondary,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    } else {
+                        playlists.forEach { pl ->
+                            val inList = targetTrack.id in pl.trackIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onToggleTrackInPlaylist(pl.id, targetTrack.id) }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Checkbox(
+                                    checked = inList,
+                                    onCheckedChange = { onToggleTrackInPlaylist(pl.id, targetTrack.id) }
+                                )
+                                Text(
+                                    text = pl.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = BunnyWhite,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (inList) {
+                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = BunnyWhite, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
@@ -1007,6 +1196,147 @@ fun MusicLibraryScreen(
             confirmButton = {
                 TextButton(onClick = { playlistPickerTrack = null }) {
                     Text("Selesai", color = BunnyWhite)
+                }
+            }
+        )
+    }
+
+    trackActionTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { trackActionTarget = null },
+            containerColor = BunnySurface,
+            title = {
+                Text(
+                    text = target.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BunnyWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = target.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BunnyTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        onClick = {
+                            trackActionTarget = null
+                            isSelectionMode = true
+                            selectedTrackIds = setOf(target.id)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = BunnySurfaceElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("music_track_select_action")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Checklist, contentDescription = null, tint = SyrionElectricBlue, modifier = Modifier.size(18.dp))
+                            Text("Pilih Beberapa Lagu", style = MaterialTheme.typography.bodyMedium, color = BunnyWhite)
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            trackActionTarget = null
+                            playlistPickerTrack = target
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = BunnySurfaceElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("music_track_playlist_action")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null, tint = BunnyWhite, modifier = Modifier.size(18.dp))
+                            Text("Masukkan ke Playlist", style = MaterialTheme.typography.bodyMedium, color = BunnyWhite)
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            val id = target.id
+                            trackActionTarget = null
+                            onDeleteTracks(setOf(id))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = BunnyDanger.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, BunnyDanger.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("music_track_delete_action")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = BunnyDanger, modifier = Modifier.size(18.dp))
+                            Text("Hapus dari Library", style = MaterialTheme.typography.bodyMedium, color = BunnyDanger)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { trackActionTarget = null }) {
+                    Text("Tutup", color = BunnyTextSecondary)
+                }
+            }
+        )
+    }
+
+    if (pendingDeleteIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { pendingDeleteIds = emptySet() },
+            containerColor = BunnySurface,
+            title = {
+                Text(
+                    text = "Hapus ${pendingDeleteIds.size} Lagu?",
+                    color = BunnyWhite
+                )
+            },
+            text = {
+                Text(
+                    text = "Lagu yang dipilih akan dihapus dari Music Library dan daftar playlist.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BunnyTextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ids = pendingDeleteIds
+                        pendingDeleteIds = emptySet()
+                        isSelectionMode = false
+                        selectedTrackIds = emptySet()
+                        onDeleteTracks(ids)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BunnyDanger,
+                        contentColor = BunnyWhite
+                    ),
+                    modifier = Modifier.testTag("music_confirm_delete_button")
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteIds = emptySet() }) {
+                    Text("Batal", color = BunnyTextSecondary)
                 }
             }
         )

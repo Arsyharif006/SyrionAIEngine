@@ -621,7 +621,7 @@ fun HomeScreen(
                         color = BunnyWhite
                     )
                     Text(
-                        text = "Anime, film & serial · ekstensi dan plugin",
+                        text = "LK21, NontonDrama, Samehadaku & Komiku",
                         style = MaterialTheme.typography.bodySmall,
                         color = BunnyTextSecondary
                     )

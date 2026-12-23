@@ -1,109 +1,136 @@
-# Panduan Konfigurasi Chat AI & Firebase Syrion untuk Production
+# Panduan Konfigurasi Syrion, Chat AI & Firebase (`com.ruangsintaks.syrion`)
 
-Dokumen ini menjelaskan arsitektur Chat AI di Syrion, penyebab error `"Default FirebaseApp is not initialized in the process ..."`, serta langkah lengkap menyiapkan konfigurasi **Firebase AI Logic** dan **App Check** sebelum merilis aplikasi ke **Production** (APK/AAB Release / Google Play).
-
----
-
-## 1. Mengapa Muncul Error `"Default FirebaseApp is not initialized in the process ..."`?
-
-Error seperti:
-> `Default FirebaseApp is not initialized in the process com.studio.ai. Make sure to call FirebaseApp.initializeApp(Context) first.`
-
-terjadi ketika kode mencoba mengakses `Firebase.ai` / `FirebaseApp.getInstance()`, tetapi plugin `com.google.gms.google-services` **tidak berhasil menyuntikkan resource konfigurasi Firebase** ke dalam APK.
-
-### Penyebab Utama & Solusinya
-
-1. **`package_name` di `app/google-services.json` tidak sama dengan `applicationId`**
-   - Pada `app/build.gradle.kts`, nilai `applicationId` proyek ini adalah **`com.aistudio.bunnytl.kzmpxq`** (sedangkan `namespace` adalah `com.example`).
-   - Jika kamu mengubah `applicationId` menjadi `com.studio.ai` (atau nama paket lain) tanpa memperbarui `app/google-services.json`, plugin Google Services hanya mengeluarkan peringatan (`MissingGoogleServicesStrategy.WARN`), lalu gagal menghasilkan resource `google_app_id` saat build.
-   - **Solusi:** Pastikan `client[].client_info.android_client_info.package_name` di `app/google-services.json` **persis sama** dengan `defaultConfig.applicationId` di `app/build.gradle.kts`.
-
-2. **File `app/google-services.json` hilang atau masih berisi placeholder**
-   - Unduh file `google-services.json` asli dari **Firebase Console** dan letakkan persis di folder **`app/google-services.json`** (bukan di root proyek).
-
-3. **Proses terpisah atau inisialisasi App Check belum berjalan**
-   - Pastikan `configureAppCheck(this, intent)` di `MainActivity.onCreate()` tetap dipanggil sebelum UI Chat AI di-render.
-   - Jangan menambahkan `android:process=":remote"` pada service yang memanggil Firebase kecuali `FirebaseApp.initializeApp(context)` juga dipanggil di proses tersebut.
+Dokumen ini diringkas supaya mudah dipahami: menjelaskan cara kerja konfigurasi Firebase & Chat AI di Syrion saat ini, arti tiap file penting, dan langkah lengkap saat ingin memakai **package Firebase kamu sendiri (`com.ruangsintaks.syrion`)** untuk build pribadi atau rilis Production.
 
 ---
 
-## 2. Arsitektur Chat AI di Syrion
+## 1. Kondisi Saat Ini vs Package Firebase Kamu
 
-Chat AI tidak menyimpan API key Gemini secara hardcode di APK, melainkan menggunakan **Firebase AI Logic SDK** (`com.google.firebase:firebase-ai`) yang dilindungi **Firebase App Check**:
+Agar aplikasi tetap bisa langsung dijalankan di preview/emulator tanpa error, ada dua mode identitas paket yang perlu dibedakan:
 
-| Komponen | Lokasi File | Peran |
+| Mode | `applicationId` di `app/build.gradle.kts` | `app/google-services.json` | Keterangan |
+|---|---|---|---|
+| **Preview AI Studio (Aktif Sekarang)** | `com.aistudio.bunnytl.kzmpxq` | Terhubung ke project `gen-lang-client-0636232538` | Dipakai otomatis untuk build & emulator preview di AI Studio. |
+| **Firebase Pribadi / Production Kamu** | **`com.ruangsintaks.syrion`** | File `google-services.json` dari Firebase Console milikmu | Dipakai saat membangun APK/AAB dengan akun Firebase kamu sendiri. |
+
+> **Aturan Emas Firebase:** Nilai **`applicationId`** di `app/build.gradle.kts` **HARUS SAMA PERSIS** dengan nilai **`package_name`** di dalam `app/google-services.json`. Jika berbeda satu huruf pun, plugin Google Services gagal menyuntikkan konfigurasi dan aplikasi akan error:
+> `Default FirebaseApp is not initialized in the process ...`
+
+Catatan penting lainnya: **`namespace = "com.example"` di `app/build.gradle.kts` tidak perlu diubah** saat mengganti `applicationId`, karena `namespace` hanya menentukan lokasi package kode Kotlin/resource internal (`R`).
+
+---
+
+## 2. Fungsi Setiap File Konfigurasi Penting
+
+| File | Fungsi Utamanya | Kapan Perlu Diubah? |
 |---|---|---|
-| Inisialisasi Firebase & App Check | `app/src/main/java/com/example/ai/AppCheckHelper.kt` | Memanggil `FirebaseApp.initializeApp(context)` dan memilih provider Debug vs Release App Check |
-| Entry Point | `app/src/main/java/com/example/MainActivity.kt` | Memanggil `configureAppCheck(this, intent)` di `onCreate()` sebelum Compose UI dimuat |
-| Repository & Model Gemini | `app/src/main/java/com/example/ai/ChatAiRepository.kt` | Mengonfigurasi `Firebase.ai.generativeModel(...)`, `ThinkingLevel`, prompt sistem (`[[SONG:...]]`, `[[ACTION:...]]`), dan fallback model |
-| Kunci reCAPTCHA Release | `app/src/main/res/values/firebase_applet_config.xml` | Menyimpan `recaptcha_site_key` untuk verifikasi App Check pada build Release |
-| Konfigurasi Project Firebase | `app/google-services.json` | Menghubungkan `applicationId` ke proyek Firebase (`project_id`, `mobilesdk_app_id`, `current_key`) |
+| `app/build.gradle.kts` | Mengatur `applicationId`, versi SDK, dependensi Firebase (`firebase-ai`, `firebase-appcheck`), dan `signingConfigs` untuk APK/AAB release. | Ubah `applicationId` ke **`com.ruangsintaks.syrion`** saat beralih ke Firebase pribadi. |
+| `app/google-services.json` | Menyimpan identitas project Firebase (`project_id`, `mobilesdk_app_id`, `api_key`, dan `package_name`). | Timpa dengan `google-services.json` dari Firebase Console kamu yang terdaftar untuk `com.ruangsintaks.syrion`. |
+| `app/src/main/res/values/firebase_applet_config.xml` | Menyimpan `recaptcha_site_key` untuk verifikasi **Firebase App Check** pada build **Release**. | Ganti `recaptcha_site_key` dengan Site Key dari Google Cloud / Firebase project milik `com.ruangsintaks.syrion`. |
+| `app/src/main/java/com/example/ai/AppCheckHelper.kt` | Menginisialisasi `FirebaseApp` sebelum UI berjalan, lalu memilih Debug App Check (mode Debug) atau reCAPTCHA Enterprise (mode Release). | Umumnya tidak perlu diubah, kecuali ingin mengganti reCAPTCHA ke Play Integrity (`PlayIntegrityAppCheckProviderFactory`). |
+| `app/src/main/java/com/example/ai/ChatAiRepository.kt` | Menghubungkan Chat AI ke **Firebase AI Logic** (`Firebase.ai`), daftar model Gemini (`SUPPORTED_AI_MODELS`), ekstraksi lampiran dokumen (PDF/DOCX/PPTX/Word), serta tag `[[SONG:...]]` & `[[ACTION:...]]`. | Ubah jika ingin menambah/mengganti ID model Gemini default atau instruksi sistem. |
+| `.env.example` / Secrets AI Studio | Menyimpan token opsional seperti `FIREBASE_APPCHECK_DEBUG_TOKEN` tanpa hardcode di kode sumber. | Isi di panel Secrets / `.env` lokal saat menguji Debug build dengan App Check Enforcement aktif. |
 
 ---
 
-## 3. Langkah Konfigurasi Production Step-by-Step
+## 3. Langkah Mengaktifkan Package Firebase `com.ruangsintaks.syrion`
 
-### Langkah 1 — Siapkan Proyek Firebase & Daftarkan App Android
-1. Buka [Firebase Console](https://console.firebase.google.com/) dan pilih proyek Firebase kamu (atau gunakan proyek yang terhubung).
-2. Masuk ke **Project Settings → Your apps → Add app (Android)**.
-3. Isi **Android package name** sama persis dengan `applicationId` di `app/build.gradle.kts` (`com.aistudio.bunnytl.kzmpxq`, atau package ID produksimu jika sudah diganti secara konsisten).
-4. Tambahkan sidik jari sertifikat **SHA-1** dan **SHA-256** dari keystore release:
+Ikuti urutan ini saat kamu ingin membangun aplikasi menggunakan project Firebase milik **`com.ruangsintaks.syrion`**:
+
+### Langkah 1 — Daftarkan Aplikasi di Firebase Console
+1. Buka [Firebase Console](https://console.firebase.google.com/) dan pilih project Firebase kamu.
+2. Buka **Project Settings → Your apps → Add app → Android**.
+3. Isi **Android package name** persis seperti ini:
+   ```text
+   com.ruangsintaks.syrion
+   ```
+4. Ambil sidik jari **SHA-1** dan **SHA-256** dari keystore kamu lewat terminal:
    ```bash
    keytool -list -v -keystore my-upload-key.jks -alias upload
    ```
-   *(Jika rilis lewat Google Play dengan Play App Signing, salin juga SHA-1 & SHA-256 dari **Play Console → Setup → App integrity → App signing key certificate** ke Firebase Console.)*
-5. Unduh `google-services.json` terbaru dan simpan di `app/google-services.json`.
+   *(Jika rilis ke Google Play memakai Play App Signing, salin juga SHA-1 & SHA-256 dari **Play Console → App integrity → App signing**.)*
+5. Unduh **`google-services.json`** lalu simpan menggantikan file **`app/google-services.json`**.
+6. Buka file `app/google-services.json` dan pastikan bagian ini sudah tertulis benar:
+   ```json
+   "android_client_info": {
+     "package_name": "com.ruangsintaks.syrion"
+   }
+   ```
 
-### Langkah 2 — Aktifkan Firebase AI Logic (Gemini API)
-1. Di Firebase Console, buka menu **AI Logic** (atau **Build → AI Logic**).
+### Langkah 2 — Sinkronkan `applicationId` di `app/build.gradle.kts`
+Buka `app/build.gradle.kts` lalu ubah `applicationId` menjadi `com.ruangsintaks.syrion`:
+```kotlin
+android {
+  namespace = "com.example" // biarkan tetap com.example
+
+  defaultConfig {
+    applicationId = "com.ruangsintaks.syrion"
+    ...
+  }
+}
+```
+> **Catatan:** Jangan ubah `signingConfigs` (`release` / `debugConfig`) jika masih memakai pipeline keystore standar AI Studio.
+
+### Langkah 3 — Aktifkan Firebase AI Logic (Gemini API)
+Chat AI Syrion tidak membutuhkan API Key Gemini hardcoded di kode APK karena memakai **Firebase AI Logic SDK**:
+1. Di Firebase Console project milik `com.ruangsintaks.syrion`, buka menu **Build → AI Logic** (atau **AI Logic**).
 2. Klik **Get started** dan aktifkan **Gemini Developer API**.
-3. Pastikan kuota & billing (Blaze/Pay-as-you-go sesuai kebutuhan produksi) sudah aktif di Google Cloud project terkait agar request `ChatAiRepository` tidak terkena batas kuota harian development.
+3. Pastikan kuota / billing Google Cloud project sudah aktif agar model tidak terkena limit kuota harian.
 
-### Langkah 3 — Konfigurasi Firebase App Check untuk Release (Wajib untuk Production)
-Saat ini `AppCheckHelper.kt` membedakan dua mode build:
-- **Build Debug (`BuildConfig.DEBUG == true`)**: memakai `DebugAppCheckProviderFactory`.
-  - Untuk pengujian lokal di Android Studio dengan build Debug, jalankan aplikasi, salin **App Check debug token** dari Logcat (`DebugAppCheckProvider`), lalu daftarkan di **Firebase Console → App Check → Apps → Manage debug tokens**.
-- **Build Release (`BuildConfig.DEBUG == false`)**: memakai `RecaptchaAppCheckProviderFactory` dengan resource `recaptcha_site_key` dari `app/src/main/res/values/firebase_applet_config.xml`.
-  1. Buka **Firebase Console → App Check → Apps**.
-  2. Daftarkan aplikasi Android kamu dengan provider **reCAPTCHA Enterprise** (atau **Play Integrity** jika ingin memakai `PlayIntegrityAppCheckProviderFactory` untuk distribusi Play Store).
-  3. Salin **Site Key** ke `app/src/main/res/values/firebase_applet_config.xml`:
+### Langkah 4 — Atur Firebase App Check (Debug & Release)
+`AppCheckHelper.kt` otomatis membedakan mode build:
+- **Mode Debug (`BuildConfig.DEBUG == true`)**: memakai `DebugAppCheckProviderFactory`.
+  1. Jalankan build Debug di HP/emulator, lalu cari log `DebugAppCheckProvider` di Logcat untuk menyalin UUID Debug Token.
+  2. Daftarkan token tersebut di **Firebase Console → App Check → Apps → Manage debug tokens**.
+- **Mode Release (`BuildConfig.DEBUG == false`)**: memakai `RecaptchaAppCheckProviderFactory`.
+  1. Buka **Firebase Console → App Check → Apps** untuk `com.ruangsintaks.syrion` dan daftarkan provider **reCAPTCHA Enterprise**.
+  2. Salin **Site Key** ke `app/src/main/res/values/firebase_applet_config.xml`:
      ```xml
+     <?xml version="1.0" encoding="utf-8" standalone="no"?>
      <resources>
-         <string name="recaptcha_site_key" translatable="false">ISI_SITE_KEY_PRODUCTION_KAMU</string>
+         <string name="recaptcha_site_key" translatable="false">ISI_SITE_KEY_PROJECT_KAMU</string>
      </resources>
      ```
-  4. **Penting:** Jika mengganti package name / proyek Firebase, `recaptcha_site_key` lama tidak akan cocok dan Chat AI akan mengembalikan error HTTP `401`/`403` atau error App Check. Pastikan Site Key berasal dari Google Cloud / Firebase project yang sama dengan `google-services.json`.
 
-### Langkah 4 — Menyesuaikan Model Gemini & Prompt (`ChatAiRepository.kt`)
-Daftar model aktif yang digunakan oleh UI pemilih model tersedia di `SUPPORTED_AI_MODELS`:
-- `gemini-4-hydrogen` *(Default — `ThinkingLevel.LOW`)*
-- `gemini-3.5-flash-lite` *(Cepat / Fallback otomatis saat model utama timeout/overloaded — `ThinkingLevel.MINIMAL`)*
-- `gemini-3.8-flash` *(`ThinkingLevel.LOW`)*
-
-Jika ingin mengganti model default atau fallback di `ChatAiRepository.kt`:
-1. Sesuaikan `modelId` pada `SUPPORTED_AI_MODELS` dan `default` di `AppPreferencesRepository.kt` (`selectedAiModelId`).
-2. Pastikan nama model yang dipakai didukung oleh SDK `firebase-ai` yang terpasang di `gradle/libs.versions.toml`.
-
-### Langkah 5 — Konfigurasi Keystore & Build Release APK / AAB
-Pada `app/build.gradle.kts`, `signingConfigs.release` membaca environment variable berikut:
-- `KEYSTORE_PATH` *(default: `my-upload-key.jks` di root proyek)*
-- `STORE_PASSWORD`
-- `KEY_PASSWORD`
-- `keyAlias = "upload"`
-
-Contoh membangun bundle release dari terminal:
+### Langkah 5 — Build APK / AAB Release
+Set environment variable keystore sebelum menjalankan Gradle:
 ```bash
 export KEYSTORE_PATH=/path/ke/my-upload-key.jks
-export STORE_PASSWORD=password_keystore
-export KEY_PASSWORD=password_key
+export STORE_PASSWORD=password_keystore_kamu
+export KEY_PASSWORD=password_key_kamu
 ./gradlew :app:bundleRelease
 ```
 
 ---
 
-## 4. Checklist Cepat Sebelum Publish
-- [ ] `app/google-services.json` ada dan `package_name` cocok persis dengan `applicationId` (`com.aistudio.bunnytl.kzmpxq`).
-- [ ] SHA-1 & SHA-256 (Upload key + Play App Signing key) sudah terdaftar di Firebase Console.
-- [ ] Firebase **AI Logic (Gemini Developer API)** berstatus aktif di project yang sama.
-- [ ] **Firebase App Check** sudah terdaftar dan `recaptcha_site_key` di `firebase_applet_config.xml` sesuai dengan project Firebase production.
-- [ ] Uji Chat AI menggunakan build **Release** di perangkat nyata dan pastikan tidak ada error `FirebaseApp` maupun `App Check 403`.
+## 4. Ringkasan Konfigurasi Fitur Utama Syrion
+
+- **Model Gemini (`ChatAiRepository.kt`):**
+  - `gemini-4-hydrogen` *(Default — `ThinkingLevel.LOW`)*
+  - `gemini-3.5-flash-lite` *(Fallback otomatis jika model utama timeout/sibuk)*
+  - `gemini-3.8-flash`
+- **Lampiran File Chat AI (`ChatAiRepository.kt` & `BunnyViewModel.kt`):**
+  - Mendukung foto (`image/*`), **PDF**, **Word** (`.docx`, `.doc`), **PowerPoint** (`.pptx`, `.ppt`), **Excel** (`.xlsx`, `.xls`), **OpenDocument** (`.odt`, `.odp`), **RTF**, serta file teks (`.txt`, `.csv`, `.md`).
+  - File Office berbasis XML (`.docx`, `.pptx`, `.xlsx`, `.odt`, `.odp`) diekstrak langsung secara lokal sebelum dikirim ke Gemini agar pembacaan isi dokumen akurat dan hemat kuota.
+- **Plugin Tonton (`WatchDiscoveryRepository.kt`):**
+  - Film: `https://tv14.lk21official.cc/` (LK21)
+  - Drama: `https://tv1.nontondrama.vip/` (NontonDrama)
+  - Anime: `https://samehadaku.li/` (Samehadaku)
+  - Baca Manga: `https://komiku.org/` (Komiku)
+
+---
+
+## 5. Troubleshooting Cepat & Checklist
+
+| Masalah | Penyebab | Cara Mengatasi |
+|---|---|---|
+| `Default FirebaseApp is not initialized` | `package_name` di `app/google-services.json` tidak sama dengan `applicationId` di `app/build.gradle.kts`, atau file `google-services.json` hilang. | Samakan keduanya menjadi `com.ruangsintaks.syrion` lalu rebuild APK. |
+| Chat AI error `401` / `403` App Check | `recaptcha_site_key` masih memakai key dari project lain, atau Debug Token belum didaftarkan di Firebase Console. | Perbarui `firebase_applet_config.xml` dengan Site Key dari project Google Cloud milik `com.ruangsintaks.syrion`. |
+| Gemini gagal / quota error | **Gemini Developer API** di menu **AI Logic** Firebase Console belum diaktifkan atau limit gratis tercapai. | Aktifkan AI Logic di Firebase Console dan cek status kuota/billing project. |
+
+### Checklist Sebelum Rilis
+- [ ] `applicationId` di `app/build.gradle.kts` = `com.ruangsintaks.syrion`.
+- [ ] `app/google-services.json` berasal dari project Firebase `com.ruangsintaks.syrion` dengan `"package_name": "com.ruangsintaks.syrion"`.
+- [ ] SHA-1 & SHA-256 keystore release sudah terdaftar di Firebase Console.
+- [ ] **AI Logic (Gemini Developer API)** dan **App Check** aktif untuk `com.ruangsintaks.syrion`.
+- [ ] `recaptcha_site_key` di `app/src/main/res/values/firebase_applet_config.xml` sesuai project milikmu.
