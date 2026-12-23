@@ -64,7 +64,7 @@ import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
 import com.example.ui.theme.BunnyDanger
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
@@ -170,7 +170,7 @@ fun ShareDocumentSheet(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = BunnySurfaceElevated,
-                    border = BorderStroke(1.dp, BunnyGreenReady.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, SyrionBlueGlow.copy(alpha = 0.55f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -184,7 +184,7 @@ fun ShareDocumentSheet(
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
                                 contentDescription = null,
-                                tint = BunnyGreenReady,
+                                tint = SyrionBlueGlow,
                                 modifier = Modifier.size(24.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {

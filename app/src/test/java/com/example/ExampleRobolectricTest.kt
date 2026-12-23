@@ -96,20 +96,14 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `default library starts with curated popular tracks in popularity order and supports additions`() {
+  fun `default library starts empty and supports user additions`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = OnlineMusicRepository(context)
-    val initialTracks = repo.libraryTracks.value
-    assertEquals(OnlineMusicRepository.curatedPopularStarterTracks().size, initialTracks.size)
-    assertEquals("Die With A Smile", initialTracks.first().title)
-    assertEquals("APT.", initialTracks[1].title)
-    assertEquals("BIRDS OF A FEATHER", initialTracks[2].title)
-    assertTrue(initialTracks.any { it.title == "Satu Bulan" && it.artist == "Bernadya" })
-    assertTrue(initialTracks.all { it.durationMs >= 60_000L && it.id.startsWith("sp_") })
+    assertTrue(repo.libraryTracks.value.isEmpty())
     assertTrue(repo.playlists.value.isEmpty())
 
     val customTrack = com.example.model.MusicTrack(
-      id = "sp_0YZEYxd1oiqZRFhnnmTKKi",
+      id = "sv_custom_1",
       title = "Another Life",
       artist = "Motionless In White",
       album = "Disguise",
@@ -117,7 +111,7 @@ class ExampleRobolectricTest {
       artworkUrl = "https://i.scdn.co/image/test"
     )
     repo.addOrUpdateTrack(customTrack)
-    assertEquals(initialTracks.size + 1, repo.libraryTracks.value.size)
+    assertEquals(1, repo.libraryTracks.value.size)
     assertEquals("Another Life", repo.libraryTracks.value.first { it.id == customTrack.id }.title)
 
     repo.toggleLikeOrAddTrack(customTrack)
@@ -1008,5 +1002,75 @@ class ExampleRobolectricTest {
     assertEquals("Die With A Smile", parsedSongs[0].title)
     assertEquals("Lady Gaga & Bruno Mars", parsedSongs[0].artist)
     assertEquals(251_000L, parsedSongs[0].durationMs)
+  }
+
+  @Test
+  fun `kuwo apostrophe parser and bilibili nfkc unicode parenthetical matcher work accurately`() {
+    val kuwoApostropheSingle = """
+      {'abslist':[
+        {'MUSICRID':'MUSIC_405112','SONGNAME':'That\'s So True','ARTIST':'Gracie Abrams','ALBUM':'The Secret of Us','DURATION':'166'}
+      ]}
+    """.trimIndent()
+    val kuwoSingleTracks = com.example.data.MusicStreamProviders.parseKuwoSearchResults(kuwoApostropheSingle)
+    assertEquals(1, kuwoSingleTracks.size)
+    assertEquals("kw_405112", kuwoSingleTracks[0].id)
+    assertEquals("That's So True", kuwoSingleTracks[0].title)
+
+    val kuwoApostropheDouble = """
+      {"abslist":[
+        {"MUSICRID":"MUSIC_799001","SONGNAME":"As It Was","ARTIST":"Harry Styles","ALBUM":"Harry's House","DURATION":"167"}
+      ]}
+    """.trimIndent()
+    val kuwoDoubleTracks = com.example.data.MusicStreamProviders.parseKuwoSearchResults(kuwoApostropheDouble)
+    assertEquals(1, kuwoDoubleTracks.size)
+    assertEquals("Harry's House", kuwoDoubleTracks[0].album)
+
+    val biliBoldLutherJson = """
+      {"data":{"result":[
+        {"bvid":"BV1MAoaYnENF","title":"【𝐇𝐢-𝐑𝐞𝐬】Kendrick Lamar & SZA 《luther》","author":"MusicStudio","duration":"02:59","pic":"//i0.hdslb.com/luther.jpg"}
+      ]}}
+    """.trimIndent()
+    val lutherHits = OnlineMusicRepository.parseAndScoreBilibiliSearch(
+      jsonBody = biliBoldLutherJson,
+      targetTitle = "luther (with sza)",
+      targetArtist = "Kendrick Lamar, SZA",
+      expectedDurationMs = 177_598L
+    )
+    assertEquals(1, lutherHits.size)
+    assertEquals("bili_BV1MAoaYnENF", lutherHits.first().id)
+  }
+
+  @Test
+  fun `bilibili stream request injects range header and deprioritizes akamai mirror`() {
+    val biliReq = okhttp3.Request.Builder()
+      .url("https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/demo.m4s?deadline=9999999999")
+      .build()
+    val enhancedBili = com.example.audio.enhanceStreamRequest(biliReq)
+    assertEquals("bytes=0-", enhancedBili.header("Range"))
+    assertEquals("https://www.bilibili.com/", enhancedBili.header("Referer"))
+    assertEquals("https://www.bilibili.com", enhancedBili.header("Origin"))
+
+    val seekReq = okhttp3.Request.Builder()
+      .url("https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/demo.m4s")
+      .header("Range", "bytes=65536-")
+      .build()
+    val enhancedSeek = com.example.audio.enhanceStreamRequest(seekReq)
+    assertEquals("bytes=65536-", enhancedSeek.header("Range"))
+
+    val audiusReq = okhttp3.Request.Builder()
+      .url("https://api.audius.co/v1/tracks/7ePby/stream?app_name=Syrion")
+      .build()
+    val enhancedAudius = com.example.audio.enhanceStreamRequest(audiusReq)
+    assertEquals(null, enhancedAudius.header("Range"))
+
+    val ordered = OnlineMusicRepository.prioritizeBilibiliMirrorUrls(
+      listOf(
+        "https://upos-hz-mirrorakam.akamaized.net/upgcxcode/a.m4s",
+        "https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/a.m4s",
+        "https://upos-sz-mirrorhw.bilivideo.com/upgcxcode/a.m4s"
+      )
+    )
+    assertEquals("https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/a.m4s", ordered.first())
+    assertEquals("https://upos-hz-mirrorakam.akamaized.net/upgcxcode/a.m4s", ordered.last())
   }
 }

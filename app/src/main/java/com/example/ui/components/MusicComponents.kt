@@ -192,7 +192,7 @@ fun MiniPlayerBar(
                         Icon(
                             imageVector = Icons.Filled.Stop,
                             contentDescription = "Matikan musik",
-                            tint = Color(0xFFFF8896)
+                            tint = Color(0xFF7CB2FF)
                         )
                     }
                 }

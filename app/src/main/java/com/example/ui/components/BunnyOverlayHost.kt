@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.OpenInBrowser
@@ -116,6 +117,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.assistant.VoiceAssistantUiState
 import com.example.audio.AudioPlaybackState
 import com.example.model.CookieSession
 import com.example.model.OverlayMode
@@ -123,7 +125,7 @@ import com.example.model.SiteShortcut
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
@@ -151,6 +153,7 @@ fun BunnyOverlayHost(
     adBlockEnabled: Boolean,
     isOnBrowser: Boolean,
     hideLyricPill: Boolean,
+    voiceState: VoiceAssistantUiState = VoiceAssistantUiState(),
     onBubbleSingleTap: () -> Unit,
     onBubbleDoubleTap: () -> Unit,
     onBubbleTripleTap: () -> Unit = {},
@@ -269,8 +272,26 @@ fun BunnyOverlayHost(
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (hasActiveTrack && !hideLyricPill && !isDragging) {
-                    val gapPx = with(density) { 6.dp.toPx() }
+                if (voiceState.isAwaitingCommand && !isDragging) {
+                    val voiceGapPx = with(density) {
+                        if (hasActiveTrack) 2.dp.toPx() else (-8f * scaleFactor).dp.toPx()
+                    }
+                    val voiceOffsetPx = if (isBubbleOnLeft) {
+                        (currentXFromLeft + bubblePx + voiceGapPx).roundToInt()
+                    } else {
+                        -((maxWidthPx - currentXFromLeft) + voiceGapPx).roundToInt()
+                    }
+                    SyrionVoiceBubblePill(
+                        voiceState = voiceState,
+                        isBubbleOnLeft = isBubbleOnLeft,
+                        maxWidthDp = safeLyricMaxWidthDp,
+                        modifier = Modifier
+                            .align(if (isBubbleOnLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                            .offset { IntOffset(voiceOffsetPx, dragY.roundToInt()) }
+                            .zIndex(1.5f)
+                    )
+                } else if (hasActiveTrack && !hideLyricPill && !isDragging) {
+                    val gapPx = with(density) { 2.dp.toPx() }
                     val lyricOffsetPx = if (isBubbleOnLeft) {
                         (currentXFromLeft + bubblePx + gapPx).roundToInt()
                     } else {
@@ -618,8 +639,8 @@ fun BunnyOverlayHost(
                                 Surface(
                                     onClick = onStopPlayback,
                                     shape = CircleShape,
-                                    color = Color(0xEE180B10),
-                                    border = BorderStroke(1.dp, Color(0xFF8A3A4A)),
+                                    color = Color(0xEE080D1C),
+                                    border = BorderStroke(1.dp, Color(0xFF3B6FD9)),
                                     modifier = Modifier
                                         .size(48.dp)
                                         .testTag("overlay2_stop_music_btn")
@@ -628,7 +649,7 @@ fun BunnyOverlayHost(
                                         Icon(
                                             Icons.Filled.Stop,
                                             contentDescription = "Matikan lagu",
-                                            tint = BunnyWhite,
+                                            tint = Color(0xFF7CB2FF),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -641,7 +662,7 @@ fun BunnyOverlayHost(
                                 onClick = onDesktopToggle,
                                 shape = RoundedCornerShape(16.dp),
                                 color = Color(0xEE08080B),
-                                border = BorderStroke(1.5.dp, if (desktopMode) BunnyGreenReady else BunnyWhite),
+                                border = BorderStroke(1.5.dp, if (desktopMode) SyrionBlueGlow else BunnyWhite),
                                 modifier = Modifier
                                     .width(96.dp)
                                     .height(64.dp)
@@ -654,7 +675,7 @@ fun BunnyOverlayHost(
                                             .padding(8.dp)
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(if (desktopMode) BunnyGreenReady else BunnyTextSecondary.copy(alpha = 0.45f))
+                                            .background(if (desktopMode) SyrionBlueGlow else BunnyTextSecondary.copy(alpha = 0.45f))
                                     )
                                     Column(
                                         modifier = Modifier.align(Alignment.Center),
@@ -851,6 +872,63 @@ fun BunnyOverlayHost(
                             }
                         }
                     }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyrionVoiceBubblePill(
+    voiceState: VoiceAssistantUiState,
+    isBubbleOnLeft: Boolean,
+    maxWidthDp: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    val chatShape = if (isBubbleOnLeft) {
+        RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+    } else {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+    }
+    Surface(
+        shape = chatShape,
+        color = Color(0xF5050814),
+        border = BorderStroke(1.2.dp, SyrionBlueGlow),
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .width(maxWidthDp.coerceAtMost(210.dp))
+            .testTag("syrion_voice_chat_bubble")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.GraphicEq,
+                contentDescription = "Syrion Voice Aktif",
+                tint = SyrionBlueGlow,
+                modifier = Modifier.size(16.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = voiceState.statusBadge.ifBlank { "Syrion aktif · Katakan perintah..." },
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    ),
+                    color = BunnyWhite,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (voiceState.lastHeardText.isNotBlank()) {
+                    Text(
+                        text = voiceState.lastHeardText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                        color = BunnyTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -1430,7 +1508,7 @@ fun CookieSwitcherPopover(
                                                     }
                                                 } else {
                                                     if (isActive) {
-                                                        Icon(Icons.Outlined.Check, contentDescription = "Aktif", tint = BunnyGreenReady, modifier = Modifier.size(16.dp))
+                                                        Icon(Icons.Outlined.Check, contentDescription = "Aktif", tint = SyrionBlueGlow, modifier = Modifier.size(16.dp))
                                                     }
                                                     IconButton(
                                                         onClick = { editingSession = session },

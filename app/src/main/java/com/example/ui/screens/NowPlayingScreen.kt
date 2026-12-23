@@ -151,9 +151,9 @@ fun NowPlayingScreen(
     val playerAccent = remember(track.id) {
         val accents = listOf(
             Color(0xFF4C8DFF),
-            Color(0xFFE0566A),
+            Color(0xFF3B7BFF),
             Color(0xFF5D9CFF),
-            Color(0xFFD96578)
+            Color(0xFF244394)
         )
         accents[(track.id.hashCode() and 0x7FFFFFFF) % accents.size]
     }

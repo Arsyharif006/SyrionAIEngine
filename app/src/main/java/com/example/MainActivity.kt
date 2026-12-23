@@ -70,7 +70,7 @@ import com.example.ui.screens.VideosScreen
 import com.example.ui.screens.WatchScreen
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorderBright
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnyTLTheme
 import com.example.ui.theme.BunnyWhite
 import com.example.viewmodel.BunnyViewModel
@@ -475,6 +475,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             adBlockEnabled = prefs.adBlockEnabled,
             isOnBrowser = currentTab == AppTab.BROWSER,
             hideLyricPill = currentTab == AppTab.NOW_PLAYING,
+            voiceState = voiceAssistantState,
             onBubbleSingleTap = { viewModel.onBubbleTapped() },
             onBubbleDoubleTap = { viewModel.onBubbleDoubleTap() },
             onBubbleTripleTap = { viewModel.onBubbleTripleTap() },
@@ -550,9 +551,9 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             }
         )
 
-        // Sleek Foreground Voice Wake Status Pill
+        // Sleek Foreground Voice Wake Status Pill (fallback only when floating Syrion bubble is turned off)
         AnimatedVisibility(
-            visible = voiceAssistantState.isAwaitingCommand,
+            visible = voiceAssistantState.isAwaitingCommand && !prefs.overlayEnabled,
             enter = fadeIn(tween(180)) + slideInVertically(
                 animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
             ) { -it / 2 },
@@ -565,7 +566,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = Color(0xF204060B),
-                border = BorderStroke(1.dp, BunnyGreenReady),
+                border = BorderStroke(1.dp, SyrionBlueGlow),
                 shadowElevation = 12.dp
             ) {
                 Row(
@@ -576,7 +577,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                     Icon(
                         imageVector = Icons.Outlined.GraphicEq,
                         contentDescription = "Syrion Voice Aktif",
-                        tint = BunnyGreenReady,
+                        tint = SyrionBlueGlow,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))

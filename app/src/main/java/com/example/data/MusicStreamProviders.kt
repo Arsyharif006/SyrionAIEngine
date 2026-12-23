@@ -109,14 +109,24 @@ object MusicStreamProviders {
                 url.contains("manifest.googlevideo.com", ignoreCase = true) ||
                 url.contains("soundcloud.cloud", ignoreCase = true) ||
                 url.contains("sndcdn.com/playlist", ignoreCase = true)
+            val isBilibiliCdn = url.contains("bilivideo.", ignoreCase = true) ||
+                url.contains("akamaized.net", ignoreCase = true) ||
+                url.contains("acgvideo.", ignoreCase = true) ||
+                url.contains("hdslb.com", ignoreCase = true) ||
+                url.contains("szbdyd.com", ignoreCase = true) ||
+                referer?.contains("bilibili.com", ignoreCase = true) == true
             val reqBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
                 .header("Accept", "*/*")
             if (!isManifest) {
-                reqBuilder.header("Range", "bytes=0-1023")
+                // Bilibili Akamai mirrors return 206 for bytes=0-1023 but 403 for bytes=0-;
+                // probing bytes=0- matches ExoPlayer OkHttpDataSource and rejects broken mirrors.
+                reqBuilder.header("Range", if (isBilibiliCdn) "bytes=0-" else "bytes=0-1023")
             }
-            if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
+            val effectiveReferer = referer ?: if (isBilibiliCdn) "https://www.bilibili.com/" else null
+            if (!effectiveReferer.isNullOrBlank()) reqBuilder.header("Referer", effectiveReferer)
+            if (isBilibiliCdn) reqBuilder.header("Origin", "https://www.bilibili.com")
             if (!cookie.isNullOrBlank()) reqBuilder.header("Cookie", cookie)
 
             http.newCall(reqBuilder.build()).execute().use { resp ->
@@ -571,9 +581,11 @@ object MusicStreamProviders {
         val candidates = findKuwoCandidates(http, title, artist, expectedDurationMs, limit = 3)
         for (cand in candidates) {
             val rid = cand.id.removePrefix("kw_")
-            val mp3Url = resolveKuwoStreamUrl(http, rid) ?: continue
-            if (verifyPlayableStreamUrl(http, mp3Url, userAgent = JIOSAAVN_WEB_UA, minTotalBytes = 550_000L)) {
-                return cand.copy(streamUrl = mp3Url)
+            val urls = resolveKuwoStreamUrls(http, rid)
+            for (mp3Url in urls) {
+                if (verifyPlayableStreamUrl(http, mp3Url, userAgent = JIOSAAVN_WEB_UA, minTotalBytes = 550_000L)) {
+                    return cand.copy(streamUrl = mp3Url)
+                }
             }
         }
         return null
@@ -586,12 +598,19 @@ object MusicStreamProviders {
         expectedDurationMs: Long,
         limit: Int = 3
     ): List<MusicTrack> {
-        val firstArtist = artist.split(",", "&").firstOrNull()?.trim().orEmpty()
+        val cleanBaseTitle = stripParenMeta(title).trim().ifBlank { title.trim() }
+        val firstArtistRaw = artist.split(",", "&", "feat.", "ft.", " x ").firstOrNull()?.trim().orEmpty()
+        val firstArtist = stripToAscii(firstArtistRaw).trim()
+        val asciiBaseTitle = stripToAscii(cleanBaseTitle).trim()
+        val shortTitlePrefix = asciiBaseTitle.split(Regex("""[\s,]+""")).filter { it.isNotBlank() }
         val allowVariants = OnlineMusicRepository.isLikelyNonOriginalVariant("$title $artist")
-        val queries = listOfNotNull(
-            "$title $firstArtist".trim().takeIf { it.isNotBlank() },
-            title.trim().takeIf { it.isNotBlank() && firstArtist.isNotBlank() }
-        ).distinct()
+        val queries = buildList {
+            if (asciiBaseTitle.isNotBlank() && firstArtist.isNotBlank()) add("$asciiBaseTitle $firstArtist")
+            if (shortTitlePrefix.size > 4 && firstArtist.isNotBlank()) {
+                add("$firstArtist ${shortTitlePrefix.take(2).joinToString(" ")}")
+            }
+            if (asciiBaseTitle.isNotBlank()) add(asciiBaseTitle)
+        }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
         val normTitle = normalizeLoose(title)
         val artistTokens = splitArtistTokens(artist)
@@ -599,7 +618,7 @@ object MusicStreamProviders {
 
         for (q in queries) {
             if (scored.isNotEmpty()) break
-            val hits = searchKuwoTracks(http, q, limit = 8, allowVariants = allowVariants)
+            val hits = searchKuwoTracks(http, q, limit = 10, allowVariants = allowVariants)
             for (cand in hits) {
                 val ct = normalizeLoose(cand.title)
                 val ca = normalizeLoose(cand.artist)
@@ -653,8 +672,7 @@ object MusicStreamProviders {
         if (rawBody.isBlank()) return emptyList()
         val out = mutableListOf<MusicTrack>()
         runCatching {
-            // Kuwo returns JS-style single-quoted JSON occasionally
-            val normalizedJson = rawBody.trim().replace("'", "\"")
+            val normalizedJson = normalizeKuwoJson(rawBody)
             val root = JSONObject(normalizedJson)
             val absList = root.optJSONArray("abslist") ?: return emptyList()
             for (i in 0 until absList.length()) {
@@ -695,8 +713,77 @@ object MusicStreamProviders {
         return out
     }
 
-    fun resolveKuwoStreamUrl(http: OkHttpClient, kuwoRid: String): String? {
-        if (kuwoRid.isBlank()) return null
+    private fun normalizeKuwoJson(rawBody: String): String {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return "{}"
+        if (runCatching { JSONObject(trimmed) }.isSuccess) return trimmed
+
+        // Convert JS-style single-quoted object literals safely without breaking apostrophes inside strings.
+        val sb = StringBuilder(trimmed.length + 16)
+        var inSingle = false
+        var inDouble = false
+        var i = 0
+        while (i < trimmed.length) {
+            val c = trimmed[i]
+            if (c == '\\' && i + 1 < trimmed.length) {
+                val next = trimmed[i + 1]
+                when {
+                    inSingle && next == '\'' -> {
+                        sb.append('\'')
+                        i += 2
+                        continue
+                    }
+                    inSingle && next == '"' -> {
+                        sb.append("\\\"")
+                        i += 2
+                        continue
+                    }
+                    else -> {
+                        sb.append(c).append(next)
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            when {
+                inSingle -> {
+                    when (c) {
+                        '\'' -> {
+                            sb.append('"')
+                            inSingle = false
+                        }
+                        '"' -> sb.append("\\\"")
+                        else -> sb.append(c)
+                    }
+                }
+                inDouble -> {
+                    sb.append(c)
+                    if (c == '"') inDouble = false
+                }
+                else -> {
+                    when (c) {
+                        '\'' -> {
+                            sb.append('"')
+                            inSingle = true
+                        }
+                        '"' -> {
+                            sb.append('"')
+                            inDouble = true
+                        }
+                        else -> sb.append(c)
+                    }
+                }
+            }
+            i++
+        }
+        return sb.toString()
+    }
+
+    fun resolveKuwoStreamUrl(http: OkHttpClient, kuwoRid: String): String? =
+        resolveKuwoStreamUrls(http, kuwoRid).firstOrNull()
+
+    fun resolveKuwoStreamUrls(http: OkHttpClient, kuwoRid: String): List<String> {
+        if (kuwoRid.isBlank()) return emptyList()
         val rid = kuwoRid.removePrefix("kw_").removePrefix("MUSIC_")
         return runCatching {
             val req = Request.Builder()
@@ -704,12 +791,15 @@ object MusicStreamProviders {
                 .header("User-Agent", JIOSAAVN_WEB_UA)
                 .build()
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val url = resp.body?.string().orEmpty().trim()
-                url.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
-                    ?.replace("http://", "https://")
+                if (!resp.isSuccessful) return@use emptyList()
+                val rawUrl = resp.body?.string().orEmpty().trim()
+                if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) {
+                    return@use emptyList()
+                }
+                val httpsUrl = rawUrl.replaceFirst("http://", "https://", ignoreCase = true)
+                listOf(httpsUrl, rawUrl).distinct()
             }
-        }.getOrNull()
+        }.getOrDefault(emptyList())
     }
 
     private fun decodeKuwoText(raw: String): String = decodeHtmlEntities(
@@ -724,9 +814,19 @@ object MusicStreamProviders {
             .map { normalizeLoose(it) }
             .filter { it.length >= 2 }
 
-    private fun normalizeLoose(raw: String): String {
-        val stripped = Normalizer.normalize(raw, Normalizer.Form.NFD)
+    private fun stripParenMeta(raw: String): String = raw
+        .replace(Regex("""\s*[\(\[][^)\]]*?(remaster|deluxe|explicit|version|edit|feat\.?|ft\.?|featuring\s|with\s|from\s|audio|official|lyric)[^)\]]*?[\)\]]""", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+
+    private fun stripToAscii(raw: String): String {
+        val compat = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+        return Normalizer.normalize(compat, Normalizer.Form.NFD)
             .replace(Regex("""\p{Mn}+"""), "")
+    }
+
+    private fun normalizeLoose(raw: String): String {
+        val stripped = stripToAscii(raw)
         return stripped.lowercase()
             .replace(Regex("""\s*[\(\[][^)\]]*[\)\]]"""), " ")
             .replace(Regex("""[^a-z0-9\s]"""), " ")
@@ -737,6 +837,8 @@ object MusicStreamProviders {
     private fun decodeHtmlEntities(raw: String): String = raw
         .replace("&quot;", "\"")
         .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")

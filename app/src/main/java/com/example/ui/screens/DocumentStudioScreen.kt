@@ -86,7 +86,7 @@ import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
 import com.example.ui.theme.BunnyDanger
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
@@ -792,7 +792,7 @@ fun DocumentStudioScreen(
                                         Text(
                                             text = "Mode: ${activeBgItem.modeLabel} · PNG Transparan",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = BunnyGreenReady
+                                            color = SyrionBlueGlow
                                         )
                                     }
                                     Surface(

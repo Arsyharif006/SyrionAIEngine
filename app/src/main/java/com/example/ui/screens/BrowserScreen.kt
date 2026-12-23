@@ -99,7 +99,7 @@ import com.example.model.SiteShortcut
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
@@ -420,7 +420,7 @@ fun BrowserScreen(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(if (isActive) BunnyGreenReady else BunnyTextSecondary.copy(alpha = 0.5f))
+                                        .background(if (isActive) SyrionBlueGlow else BunnyTextSecondary.copy(alpha = 0.5f))
                                 )
                                 Text(
                                     text = tab.title.ifBlank { "Tab" },

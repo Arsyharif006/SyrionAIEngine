@@ -66,7 +66,7 @@ import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
 import com.example.ui.theme.BunnyDanger
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
@@ -384,7 +384,7 @@ private fun DownloadRowCard(
                     text = statusLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = when (item.status) {
-                        DownloadStatus.COMPLETED -> BunnyGreenReady
+                        DownloadStatus.COMPLETED -> SyrionBlueGlow
                         DownloadStatus.FAILED -> BunnyDanger
                         else -> BunnyTextSecondary
                     }

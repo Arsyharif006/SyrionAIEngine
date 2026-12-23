@@ -74,6 +74,37 @@ private fun userAgentForStreamUrl(url: String): String {
     return DESKTOP_WEB_UA
 }
 
+internal fun isBilibiliStreamHost(url: String): Boolean =
+    url.contains("bilivideo.", ignoreCase = true) ||
+        url.contains("akamaized.net", ignoreCase = true) ||
+        url.contains("acgvideo.", ignoreCase = true) ||
+        url.contains("hdslb.com", ignoreCase = true) ||
+        url.contains("szbdyd.com", ignoreCase = true)
+
+internal fun enhanceStreamRequest(orig: okhttp3.Request): okhttp3.Request {
+    val url = orig.url.toString()
+    val ua = userAgentForStreamUrl(url)
+    val builder = orig.newBuilder().header("User-Agent", ua)
+    if (isBilibiliStreamHost(url)) {
+        builder.header("Referer", "https://www.bilibili.com/")
+        builder.header("Origin", "https://www.bilibili.com")
+        // Bilibili UPOS CDN returns HTTP 567 when Media3 OkHttpDataSource omits Range on offset 0
+        if (orig.header("Range").isNullOrBlank()) {
+            builder.header("Range", "bytes=0-")
+        }
+    } else if (url.contains("googlevideo.com", true) && !url.contains("manifest.googlevideo.com", true)) {
+        when {
+            url.contains("c=WEB_REMIX", true) || url.contains("c=MWEB", true) ->
+                builder.header("Referer", "https://music.youtube.com/")
+            url.contains("c=WEB", true) ||
+                url.contains("c=TVHTML5", true) ||
+                url.contains("c=VISIONOS", true) ->
+                builder.header("Referer", "https://www.youtube.com/")
+        }
+    }
+    return builder.build()
+}
+
 data class AudioPlaybackState(
     val currentTrack: MusicTrack? = null,
     val queue: List<MusicTrack> = emptyList(),
@@ -126,27 +157,7 @@ class BunnyAudioPlayer(private val context: Context) {
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
-                val orig = chain.request()
-                val url = orig.url.toString()
-                val ua = userAgentForStreamUrl(url)
-                val builder = orig.newBuilder().header("User-Agent", ua)
-                if (url.contains("bilivideo.", true) ||
-                    url.contains("akamaized.net", true) ||
-                    url.contains("acgvideo.", true) ||
-                    url.contains("hdslb.com", true)
-                ) {
-                    builder.header("Referer", "https://www.bilibili.com/")
-                } else if (url.contains("googlevideo.com", true) && !url.contains("manifest.googlevideo.com", true)) {
-                    when {
-                        url.contains("c=WEB_REMIX", true) || url.contains("c=MWEB", true) ->
-                            builder.header("Referer", "https://music.youtube.com/")
-                        url.contains("c=WEB", true) ||
-                            url.contains("c=TVHTML5", true) ||
-                            url.contains("c=VISIONOS", true) ->
-                            builder.header("Referer", "https://www.youtube.com/")
-                    }
-                }
-                chain.proceed(builder.build())
+                chain.proceed(enhanceStreamRequest(chain.request()))
             }
             .build()
     }

@@ -272,6 +272,8 @@ class BunnyAssistantOverlayService : Service() {
         overlayRoot = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP or Gravity.END
+            clipChildren = false
+            clipToPadding = false
         }
 
         // Midnight Blue bordered Lyric Pill + secondary line
@@ -279,7 +281,7 @@ class BunnyAssistantOverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             visibility = View.GONE
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(4), 0, 0)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -315,8 +317,9 @@ class BunnyAssistantOverlayService : Service() {
         lyricColumn.addView(nextLyricText)
 
         // Right: Unified Bubble (Syrion logo when idle, Spinning Vinyl + dotted arrow handle when song active)
-        val initialBubbleW = dp((68f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
-        val initialBubbleH = dp((74f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+        val initialHasTrack = graph.audioPlayer.state.value.currentTrack != null
+        val initialBubbleW = dp(((if (initialHasTrack) 68f else 56f) * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+        val initialBubbleH = dp(((if (initialHasTrack) 74f else 58f) * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
         bubbleView = UnifiedBubbleCanvasView(this).apply {
             bubbleScale = currentBubbleScale
             layoutParams = LinearLayout.LayoutParams(initialBubbleW, initialBubbleH)
@@ -467,10 +470,11 @@ class BunnyAssistantOverlayService : Service() {
         bubbleLayoutParams.gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END)
         overlayRoot.gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END)
         lyricColumn.gravity = if (left) Gravity.START else Gravity.END
-        lyricColumn.setPadding(0, dp(10), 0, 0)
+        lyricColumn.setPadding(0, dp(4), 0, 0)
+        val innerGapDp = if (graph.audioPlayer.state.value.currentTrack != null) dp(2) else dp(-6)
         (lyricColumn.layoutParams as? LinearLayout.LayoutParams)?.let { colLp ->
-            colLp.marginStart = if (left) dp(6) else dp(8)
-            colLp.marginEnd = if (left) dp(8) else dp(6)
+            colLp.marginStart = if (left) innerGapDp else dp(8)
+            colLp.marginEnd = if (left) dp(8) else innerGapDp
             lyricColumn.layoutParams = colLp
         }
         val nextLp = nextLyricText.layoutParams as? LinearLayout.LayoutParams
@@ -532,8 +536,9 @@ class BunnyAssistantOverlayService : Service() {
         val s = scale.coerceIn(BunnyPreferences.MIN_BUBBLE_SCALE, BunnyPreferences.MAX_BUBBLE_SCALE)
         currentBubbleScale = s
         if (!overlayViewsBuilt) return
-        val wPx = dp((68f * s).roundToInt()).coerceAtLeast(dp(48))
-        val hPx = dp((74f * s).roundToInt()).coerceAtLeast(dp(48))
+        val hasActive = graph.audioPlayer.state.value.currentTrack != null
+        val wPx = dp(((if (hasActive) 68f else 56f) * s).roundToInt()).coerceAtLeast(dp(48))
+        val hPx = dp(((if (hasActive) 74f else 58f) * s).roundToInt()).coerceAtLeast(dp(48))
         bubbleView.bubbleScale = s
         bubbleView.layoutParams = LinearLayout.LayoutParams(wPx, hPx)
         bubbleView.requestLayout()
@@ -631,6 +636,25 @@ class BunnyAssistantOverlayService : Service() {
             lastArtUrl = null
             cachedArtBitmap = null
             bubbleView.albumArt = null
+        }
+
+        val targetW = dp(((if (track != null) 68f else 56f) * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+        val targetH = dp(((if (track != null) 74f else 58f) * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+        val curLp = bubbleView.layoutParams
+        if (curLp != null && (curLp.width != targetW || curLp.height != targetH)) {
+            curLp.width = targetW
+            curLp.height = targetH
+            bubbleView.layoutParams = curLp
+        }
+        (lyricColumn.layoutParams as? LinearLayout.LayoutParams)?.let { colLp ->
+            val innerGap = if (track != null) dp(2) else dp(-6)
+            val newStart = if (isBubbleOnLeft) innerGap else dp(8)
+            val newEnd = if (isBubbleOnLeft) dp(8) else innerGap
+            if (colLp.marginStart != newStart || colLp.marginEnd != newEnd) {
+                colLp.marginStart = newStart
+                colLp.marginEnd = newEnd
+                lyricColumn.layoutParams = colLp
+            }
         }
 
         if (latestVoiceState.isAwaitingCommand && !isMenuVisible) {

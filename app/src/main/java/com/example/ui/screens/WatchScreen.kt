@@ -57,7 +57,7 @@ import com.example.model.WatchItem
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
@@ -191,7 +191,7 @@ fun WatchScreen(
                     Text(
                         text = "PLUGIN",
                         style = MaterialTheme.typography.labelSmall,
-                        color = BunnyGreenReady
+                        color = SyrionBlueGlow
                     )
                 }
             }

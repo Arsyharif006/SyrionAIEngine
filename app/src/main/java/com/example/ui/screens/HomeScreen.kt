@@ -97,7 +97,7 @@ import com.example.model.SiteShortcut
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnyObsidian
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
@@ -213,7 +213,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (prefs.aiEngineEnabled) BunnyGreenReady else BunnyTextSecondary)
+                                .background(if (prefs.aiEngineEnabled) SyrionBlueGlow else BunnyTextSecondary)
                         )
                         Text(
                             text = if (prefs.aiEngineEnabled) "Model siap · Gemini AI" else "Mesin AI nonaktif",
@@ -1369,7 +1369,7 @@ private fun HomeNowPlayingCard(
                     Icon(
                         imageVector = Icons.Filled.Stop,
                         contentDescription = "Matikan musik",
-                        tint = Color(0xFFFF8896)
+                        tint = Color(0xFF7CB2FF)
                     )
                 }
             }

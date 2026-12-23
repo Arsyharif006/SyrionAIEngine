@@ -108,7 +108,7 @@ import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
 import com.example.ui.theme.BunnyDanger
-import com.example.ui.theme.BunnyGreenReady
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextPrimary
@@ -532,7 +532,7 @@ fun ChatAiScreen(
                     color = if (isWakeActive) SyrionMidnightAccent else BunnySurface,
                     border = BorderStroke(
                         1.dp,
-                        if (voiceState.isAwaitingCommand) BunnyGreenReady else if (isWakeActive) SyrionElectricBlue else BunnyBorder
+                        if (voiceState.isAwaitingCommand) SyrionBlueGlow else if (isWakeActive) SyrionElectricBlue else BunnyBorder
                     ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -546,7 +546,7 @@ fun ChatAiScreen(
                         Icon(
                             imageVector = Icons.Outlined.GraphicEq,
                             contentDescription = null,
-                            tint = if (voiceState.isAwaitingCommand) BunnyGreenReady else if (isWakeActive) SyrionElectricBlue else BunnyTextSecondary,
+                            tint = if (voiceState.isAwaitingCommand) SyrionBlueGlow else if (isWakeActive) SyrionElectricBlue else BunnyTextSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
@@ -567,10 +567,10 @@ fun ChatAiScreen(
                 Surface(
                     onClick = onOpenAccessibilitySettings,
                     shape = RoundedCornerShape(14.dp),
-                    color = if (isAccessibilityEnabled) BunnyGreenReady.copy(alpha = 0.14f) else BunnySurface,
+                    color = if (isAccessibilityEnabled) SyrionBlueGlow.copy(alpha = 0.14f) else BunnySurface,
                     border = BorderStroke(
                         1.dp,
-                        if (isAccessibilityEnabled) BunnyGreenReady.copy(alpha = 0.55f) else BunnyBorder
+                        if (isAccessibilityEnabled) SyrionBlueGlow.copy(alpha = 0.55f) else BunnyBorder
                     ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -584,13 +584,13 @@ fun ChatAiScreen(
                         Icon(
                             imageVector = Icons.Outlined.AccessibilityNew,
                             contentDescription = null,
-                            tint = if (isAccessibilityEnabled) BunnyGreenReady else BunnyTextSecondary,
+                            tint = if (isAccessibilityEnabled) SyrionBlueGlow else BunnyTextSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = if (isAccessibilityEnabled) "Kontrol App Aktif" else "Izin Kontrol Layar",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = if (isAccessibilityEnabled) BunnyGreenReady else BunnyTextSecondary
+                            color = if (isAccessibilityEnabled) SyrionBlueGlow else BunnyTextSecondary
                         )
                     }
                 }
@@ -826,7 +826,7 @@ fun ChatAiScreen(
                     Icon(
                         imageVector = Icons.Filled.Mic,
                         contentDescription = null,
-                        tint = BunnyGreenReady,
+                        tint = SyrionBlueGlow,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
@@ -1087,7 +1087,7 @@ private fun AiMusicRecommendationDeck(
                                     Text(
                                         text = if (rec.isInLibrary) "Di Library" else if (rec.resolvedTrack != null) "Siap diputar" else "Cari saat putar",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (rec.isInLibrary) BunnyGreenReady else SyrionElectricBlue
+                                        color = if (rec.isInLibrary) SyrionBlueGlow else SyrionElectricBlue
                                     )
                                 }
                             }
@@ -1111,7 +1111,7 @@ private fun AiMusicRecommendationDeck(
                             Icon(
                                 imageVector = if (rec.isInLibrary) Icons.Outlined.Check else Icons.Outlined.Add,
                                 contentDescription = if (rec.isInLibrary) "Sudah di Library" else "Tambah ${rec.title} ke Library",
-                                tint = if (rec.isInLibrary) BunnyGreenReady else BunnyWhite
+                                tint = if (rec.isInLibrary) SyrionBlueGlow else BunnyWhite
                             )
                         }
                     }
