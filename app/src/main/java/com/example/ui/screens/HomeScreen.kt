@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,9 +91,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ai.findAiModelSpec
+import com.example.data.AppControlRepository
 import com.example.data.BunnyPreferences
 import com.example.model.AppTab
 import com.example.model.SiteShortcut
+import com.example.ui.components.SiteOrAppIcon
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
@@ -149,7 +152,9 @@ fun HomeScreen(
     onTogglePlayPause: () -> Unit,
     onNextTrack: () -> Unit,
     onStopPlayback: () -> Unit = {},
-    onOpenDocumentStudio: (Int) -> Unit = { _ -> onNavigate(AppTab.DOKUMEN) }
+    onOpenDocumentStudio: (Int) -> Unit = { _ -> onNavigate(AppTab.DOKUMEN) },
+    lockedAppsCount: Int = 0,
+    todayAppUsageMillis: Long = 0L
 ) {
     val scrollState = rememberScrollState()
     var showAddSiteDialog by remember { mutableStateOf(false) }
@@ -207,7 +212,11 @@ fun HomeScreen(
                                 .background(if (prefs.aiEngineEnabled) SyrionBlueGlow else BunnyTextSecondary)
                         )
                         Text(
-                            text = if (prefs.aiEngineEnabled) "Model siap · Gemini AI" else "Mesin AI nonaktif",
+                            text = if (prefs.aiEngineEnabled) {
+                                "Model siap · ${findAiModelSpec(prefs.selectedAiModelId).label}"
+                            } else {
+                                "Mesin AI nonaktif"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = BunnyTextSecondary
                         )
@@ -311,7 +320,7 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = "Asisten percakapan Gemini",
+                            text = "Asisten AI offline Syrion",
                             style = MaterialTheme.typography.bodySmall,
                             color = BunnyTextSecondary
                         )
@@ -623,6 +632,74 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = BunnyTextSecondary
                     )
+                }
+            }
+        }
+
+        // Kontrol Aplikasi & Analisis Card
+        val appControlInteraction = remember { MutableInteractionSource() }
+        Surface(
+            onClick = { onNavigate(AppTab.APP_CONTROL) },
+            interactionSource = appControlInteraction,
+            shape = RoundedCornerShape(20.dp),
+            color = BunnySurface,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (lockedAppsCount > 0) SyrionElectricBlue.copy(alpha = 0.65f) else BunnyBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .homeStaggeredEntrance(3)
+                .springPressScale(appControlInteraction)
+                .testTag("home_app_control_card")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Shield,
+                    contentDescription = null,
+                    tint = if (lockedAppsCount > 0) SyrionBlueGlow else BunnyWhite,
+                    modifier = Modifier.size(24.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Kontrol Aplikasi",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BunnyWhite
+                    )
+                    val subtitle = buildString {
+                        if (todayAppUsageMillis > 0L) {
+                            append("Pemakaian hari ini ${AppControlRepository.formatDurationShort(todayAppUsageMillis)}")
+                        } else {
+                            append("Analisis pemakaian & kunci batas aplikasi")
+                        }
+                        if (lockedAppsCount > 0) {
+                            append(" · $lockedAppsCount terkunci")
+                        }
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BunnyTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (lockedAppsCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SyrionMidnightAccent
+                    ) {
+                        Text(
+                            text = "$lockedAppsCount Kunci",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BunnyWhite,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1080,10 +1157,10 @@ private fun SiteShortcutCircle(
                         style = stroke
                     )
                 }
-                Text(
-                    text = site.badgeChar,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = if (site.isLoggedIn) accent else BunnyTextSecondary
+                SiteOrAppIcon(
+                    site = site,
+                    tint = accent,
+                    modifier = Modifier.size(40.dp)
                 )
             }
 

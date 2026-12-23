@@ -3,6 +3,7 @@ package com.example.ai
 import android.util.Log
 import com.example.assistant.VoiceCommandParser
 import com.example.model.AiModelSpec
+import com.example.model.AiPromptFormat
 import com.example.model.AiRecommendedTrack
 import com.example.model.BrowserPageContext
 import com.example.model.ChatAttachment
@@ -29,7 +30,11 @@ private const val TAG = "ChatAiRepository"
 private val SONG_TAG_REGEX = Regex("""\[\[SONG:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*]]""", RegexOption.IGNORE_CASE)
 private val THINK_COMPLETE_REGEX = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
 private val THINK_OPEN_TAIL_REGEX = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
-private val CHATML_LEFTOVER_REGEX = Regex("""<\|(?:im_start|im_end|endoftext)\|>""")
+private val GEMMA4_THOUGHT_COMPLETE_REGEX = Regex("""<\|channel>thought[\s\S]*?<channel\|>""", RegexOption.IGNORE_CASE)
+private val GEMMA4_THOUGHT_OPEN_TAIL_REGEX = Regex("""<\|channel>thought[\s\S]*$""", RegexOption.IGNORE_CASE)
+private val LLM_SPECIAL_TOKEN_LEFTOVER_REGEX = Regex(
+    """<\|(?:im_start|im_end|endoftext|start_header_id|end_header_id|eot_id|eom_id|begin_of_text|end_of_text|turn|channel)\|>|<\|turn>(?:user|model|system)?|<turn\|>|<channel\|>|<(?:start_of_turn|end_of_turn|bos|eos)>"""
+)
 
 data class ParsedSongCandidate(
     val title: String,
@@ -56,16 +61,22 @@ class ChatAiRepository(
     @Volatile
     private var loadedModelPath: String? = null
 
-    private val baseSystemPrompt =
-        "Kamu adalah Syrion, asisten AI offline (pemutar musik, pembaca dokumen, & kontroler aplikasi HP). " +
-            "Jawab dalam bahasa Indonesia yang ramah, ringkas, dan jelas (atau ikuti bahasa pengguna). " +
-            "MUSIK: Jika pengguna minta rekomendasi/pilihan lagu atau playlist, sertakan setiap lagu di baris baru dengan format persis: " +
+    fun systemPromptForModel(modelId: String): String =
+        buildSystemPromptForSpec(findAiModelSpec(modelId))
+
+    private fun buildSystemPromptForSpec(spec: AiModelSpec): String =
+        "Kamu adalah asisten AI dari aplikasi Syrion. Saat ini kamu berjalan memakai model ${spec.label}. " +
+            "ATURAN IDENTITAS: " +
+            "1) Jika ditanya model apa yang kamu gunakan atau siapa dirimu, jawab bahwa kamu adalah asisten AI Syrion dengan model ${spec.label}. " +
+            "2) Jika ditanya siapa pengembang, pembuat, atau developer aplikasi Syrion, jawab dengan tepat: Muhammad Arya Ramadhan yang berkolaborasi dengan RuangSintaks Indonesia. " +
+            "ATURAN UMUM: Selain identitas model dan pengembang tersebut, jawab pertanyaan apa pun secara bebas, akurat, ramah, dan rapi dalam bahasa Indonesia (atau ikuti bahasa pengguna). " +
+            "Kamu boleh memakai daftar atau tabel Markdown seperlunya agar mudah dibaca. " +
+            "MUSIK: Jika pengguna minta rekomendasi/pilihan lagu, carikan lagu, atau playlist, sertakan setiap lagu di baris baru dengan format persis: " +
             "[[SONG: Judul Lagu | Nama Artis]] (3-5 lagu). " +
-            "AKSI HP: Jika pengguna minta membuka/menutup aplikasi, cari channel YouTube, buka tab Reels, atau buka chat/grup tertentu, " +
+            "AKSI HP: Jika pengguna minta membuka/menutup/mengunci aplikasi, membuka Kontrol Aplikasi/Analisis, pasang/cek/matikan alarm atau timer, navigasi Google Maps, klik tombol layar, ambil screenshot, cari channel YouTube, buka tab Reels, atau buka chat/grup tertentu, " +
             "tulis konfirmasi singkat lalu sertakan di baris baru: " +
-            "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"\",\"tab\":\"\",\"chat\":\"\",\"typeText\":\"\",\"direction\":\"down\"}]] " +
-            "(action: launch, close_all_tabs, close_app, type_in_chat, open_reels, atau scroll). " +
-            "Jika ada isi halaman browser, PDF, atau dokumen (DOCX/PPTX/TXT), ringkas dan jawab langsung berdasarkan isi tersebut."
+            "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"\",\"tab\":\"\",\"chat\":\"\",\"typeText\":\"\",\"direction\":\"down\",\"hour\":-1,\"minutes\":0,\"seconds\":0,\"label\":\"\",\"searchOnly\":false,\"target\":\"\"}]] " +
+            "(action: launch, close_all_tabs, close_app, type_in_chat, open_reels, scroll, set_alarm, set_timer, show_alarms, dismiss_alarm, maps_navigate, click_element, take_screenshot, open_app_control, lock_app, atau unlock_app)."
 
     fun buildContextualPrompt(
         userPrompt: String,
@@ -79,23 +90,13 @@ class ChatAiRepository(
     ): String {
         val sb = StringBuilder()
         if (pageContext != null) {
-            sb.appendLine("[KONTEKS HALAMAN BROWSER AKTIF]")
+            val isForeignScreen = pageContext.url.startsWith("app://")
+            sb.appendLine(if (isForeignScreen) "[KONTEKS LAYAR APLIKASI AKTIF]" else "[KONTEKS HALAMAN BROWSER AKTIF]")
             sb.appendLine("Judul: ${pageContext.title}")
-            sb.appendLine("URL: ${pageContext.url}")
+            sb.appendLine(if (isForeignScreen) "Sumber: ${pageContext.url}" else "URL: ${pageContext.url}")
             if (pageContext.textSnippet.isNotBlank()) {
-                sb.appendLine("Cuplikan isi halaman:\n${pageContext.textSnippet.take(1600)}")
-            }
-            sb.appendLine()
-        }
-        if (attachments.isNotEmpty()) {
-            sb.appendLine("[LAMPIRAN PENGGUNA]")
-            attachments.forEach { att ->
-                val kind = when (att.type) {
-                    ChatAttachmentType.PDF -> "PDF"
-                    ChatAttachmentType.DOCUMENT -> "Dokumen"
-                    ChatAttachmentType.IMAGE -> "Foto"
-                }
-                sb.appendLine("- $kind: ${att.displayName} (${att.mimeType})")
+                val label = if (isForeignScreen) "Teks terbaca di layar:" else "Cuplikan isi halaman:"
+                sb.appendLine("$label\n${pageContext.textSnippet.take(1600)}")
             }
             sb.appendLine()
         }
@@ -182,10 +183,10 @@ class ChatAiRepository(
         val cleaned = if (isStreaming) {
             withoutCompleteTags
                 .replace(Regex("""\[\[SONG:[^\]]*$"""), "")
-                .let { CHATML_LEFTOVER_REGEX.replace(it, "") }
+                .let { LLM_SPECIAL_TOKEN_LEFTOVER_REGEX.replace(it, "") }
                 .trimEnd()
         } else {
-            CHATML_LEFTOVER_REGEX.replace(withoutCompleteTags, "")
+            LLM_SPECIAL_TOKEN_LEFTOVER_REGEX.replace(withoutCompleteTags, "")
         }
         return cleaned.replace(Regex("""\n{3,}"""), "\n\n").trim()
     }
@@ -238,27 +239,23 @@ class ChatAiRepository(
         val readyFile = manager.resolveReadyModelFile(requestedSpec.modelId)
             ?: throw OfflineModelNotDownloadedException(requestedSpec)
 
-        val userTurnWithAttachments = withContext(Dispatchers.IO) {
-            buildUserTurnWithAttachments(
-                contextualPrompt = contextualPrompt,
-                attachments = attachments
-            )
-        }
-
-        val chatMlPrompt = buildQwenChatMlPrompt(
+        val effectiveFormat = manager.resolvePromptFormat(requestedSpec)
+        val systemPrompt = buildSystemPromptForSpec(requestedSpec)
+        val formattedPrompt = buildPromptForSpec(
             spec = requestedSpec,
-            systemPrompt = baseSystemPrompt,
+            systemPrompt = systemPrompt,
             history = history,
-            currentUserTurn = userTurnWithAttachments
+            currentUserTurn = contextualPrompt,
+            overrideFormat = effectiveFormat
         )
 
-        val config = createInferenceConfig(requestedSpec)
+        val config = createInferenceConfig(requestedSpec, effectiveFormat)
 
         withContext(Dispatchers.IO) {
             val model = ensureLoadedModelLocked(requestedSpec, readyFile, config)
             val buffer = StringBuilder()
             try {
-                model.generateStream(chatMlPrompt, config).collect { tokenDelta ->
+                model.generateStream(formattedPrompt, config).collect { tokenDelta ->
                     if (tokenDelta.isNotEmpty()) {
                         buffer.append(tokenDelta)
                         onDelta(buffer.toString())
@@ -294,7 +291,7 @@ class ChatAiRepository(
         loadedModelPath = null
         runCatching { existing?.close() }
 
-        Log.d(TAG, "Loading offline Qwen GGUF model: ${spec.modelId} from ${modelFile.absolutePath}")
+        Log.d(TAG, "Loading offline LLM GGUF model: ${spec.modelId} from ${modelFile.absolutePath}")
         val freshModel = LlamaModel.load(modelFile.absolutePath, config)
         loadedModel = freshModel
         loadedModelId = spec.modelId
@@ -302,21 +299,40 @@ class ChatAiRepository(
         return freshModel
     }
 
-    private fun createInferenceConfig(spec: AiModelSpec): LlamaConfig {
+    private fun createInferenceConfig(
+        spec: AiModelSpec,
+        promptFormat: AiPromptFormat = spec.promptFormat
+    ): LlamaConfig {
         val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val stopSequences = when (promptFormat) {
+            AiPromptFormat.LLAMA3 -> listOf("<|eot_id|>", "<|end_of_text|>", "<|eom_id|>", "<|start_header_id|>")
+            AiPromptFormat.GEMMA4 -> listOf("<turn|>", "<|turn>", "<eos>")
+            AiPromptFormat.GEMMA2,
+            AiPromptFormat.GEMMA3 -> listOf("<end_of_turn>", "<eos>", "<start_of_turn>")
+            AiPromptFormat.CHATML,
+            AiPromptFormat.QWEN3_THINKING -> listOf("<|im_end|>", "<|endoftext|>", "<|im_start|>")
+        }
+        val temperature = when (promptFormat) {
+            AiPromptFormat.QWEN3_THINKING -> 0.6f
+            AiPromptFormat.LLAMA3,
+            AiPromptFormat.GEMMA2,
+            AiPromptFormat.GEMMA3,
+            AiPromptFormat.GEMMA4 -> 0.65f
+            AiPromptFormat.CHATML -> 0.7f
+        }
         return LlamaConfig(
             contextSize = spec.contextSize.coerceIn(2048, 4096),
             batchSize = 512,
             threads = cpuThreads,
             threadsBatch = cpuThreads,
-            temperature = if (spec.isQwen3) 0.6f else 0.7f,
+            temperature = temperature,
             topP = 0.90f,
             topK = 40,
             repeatPenalty = 1.12f,
             frequencyPenalty = 0f,
             presencePenalty = 0f,
             maxTokens = 768,
-            stopSequences = listOf("<|im_end|>", "<|endoftext|>", "<|im_start|>"),
+            stopSequences = stopSequences,
             useMmap = true,
             useMlock = false,
             gpuLayers = 0
@@ -360,7 +376,7 @@ class ChatAiRepository(
                     }
                 }
                 ChatAttachmentType.IMAGE -> {
-                    sb.appendLine("[Lampiran Foto '${att.displayName}' disertakan. Catatan: model Qwen offline saat ini berbasis teks sehingga belum membaca detail piksel gambar secara langsung.]")
+                    sb.appendLine("[Lampiran Foto '${att.displayName}' disertakan. Catatan: model AI offline saat ini berbasis teks sehingga belum membaca detail piksel gambar secara langsung.]")
                     sb.appendLine()
                 }
             }
@@ -381,10 +397,11 @@ class ChatAiRepository(
 
         fun stripThinkingTags(rawText: String, isStreaming: Boolean): String {
             var cleaned = THINK_COMPLETE_REGEX.replace(rawText, "")
+            cleaned = GEMMA4_THOUGHT_COMPLETE_REGEX.replace(cleaned, "")
             if (isStreaming) {
                 cleaned = THINK_OPEN_TAIL_REGEX.replace(cleaned, "")
+                cleaned = GEMMA4_THOUGHT_OPEN_TAIL_REGEX.replace(cleaned, "")
             } else {
-                // If model stopped mid-<think>, remove leading open <think> tag cleanly
                 cleaned = cleaned.replace(Regex("""</?think>""", RegexOption.IGNORE_CASE), "")
             }
             return cleaned.trimStart()
@@ -395,44 +412,132 @@ class ChatAiRepository(
             systemPrompt: String,
             history: List<ChatMessage>,
             currentUserTurn: String
-        ): String {
-            val sb = StringBuilder()
-            val sysText = if (spec.isQwen3) "$systemPrompt\n/no_think" else systemPrompt
-            sb.append("<|im_start|>system\n")
-            sb.append(sysText)
-            sb.append("\n<|im_end|>\n")
+        ): String = buildPromptForSpec(
+            spec = spec,
+            systemPrompt = systemPrompt,
+            history = history,
+            currentUserTurn = currentUserTurn,
+            overrideFormat = null
+        )
 
+        fun buildPromptForSpec(
+            spec: AiModelSpec,
+            systemPrompt: String,
+            history: List<ChatMessage>,
+            currentUserTurn: String,
+            overrideFormat: AiPromptFormat? = null
+        ): String {
+            val format = overrideFormat ?: spec.promptFormat
             val recentHistory = history
-                .filter { (it.text.isNotBlank() || it.attachments.isNotEmpty()) && !it.isStreaming && it.id != "welcome" }
+                .filter { it.text.isNotBlank() && !it.isStreaming && it.id != "welcome" }
                 .takeLast(6)
 
-            recentHistory.forEach { msg ->
-                val role = if (msg.isUser) "user" else "assistant"
-                val attachmentNote = if (msg.isUser && msg.attachments.isNotEmpty()) {
-                    "[Lampiran: ${msg.attachments.joinToString(", ") { it.displayName }}]\n"
-                } else {
-                    ""
-                }
-                val body = if (!msg.isUser && msg.recommendedTracks.isNotEmpty()) {
+            fun formatHistoryBody(msg: ChatMessage): String {
+                return if (!msg.isUser && msg.recommendedTracks.isNotEmpty()) {
                     val tags = msg.recommendedTracks.joinToString("\n") { "[[SONG: ${it.title} | ${it.artist}]]" }
                     "${msg.text}\n$tags".trim()
                 } else {
-                    (attachmentNote + msg.text).trim()
-                }
-                sb.append("<|im_start|>$role\n")
-                sb.append(body.take(900))
-                sb.append("\n<|im_end|>\n")
+                    msg.text.trim()
+                }.take(900)
             }
 
-            sb.append("<|im_start|>user\n")
-            sb.append(currentUserTurn.trim())
-            if (spec.isQwen3 && !currentUserTurn.contains("/no_think")) {
-                sb.append(" /no_think")
-            }
-            sb.append("\n<|im_end|>\n")
-            sb.append("<|im_start|>assistant\n")
-            if (spec.isQwen3) {
-                sb.append("<think>\n\n</think>\n\n")
+            val sb = StringBuilder()
+            when (format) {
+                AiPromptFormat.LLAMA3 -> {
+                    sb.append("<|start_header_id|>system<|end_header_id|>\n\n")
+                    sb.append(systemPrompt)
+                    sb.append("<|eot_id|>")
+                    recentHistory.forEach { msg ->
+                        val role = if (msg.isUser) "user" else "assistant"
+                        sb.append("<|start_header_id|>$role<|end_header_id|>\n\n")
+                        sb.append(formatHistoryBody(msg))
+                        sb.append("<|eot_id|>")
+                    }
+                    sb.append("<|start_header_id|>user<|end_header_id|>\n\n")
+                    sb.append(currentUserTurn.trim())
+                    sb.append("<|eot_id|>")
+                    sb.append("<|start_header_id|>assistant<|end_header_id|>\n\n")
+                }
+
+                AiPromptFormat.GEMMA4 -> {
+                    var systemInjected = false
+                    recentHistory.forEach { msg ->
+                        val role = if (msg.isUser) "user" else "model"
+                        val body = formatHistoryBody(msg)
+                        val content = if (msg.isUser && !systemInjected) {
+                            systemInjected = true
+                            "[Instruksi Sistem]\n$systemPrompt\n\n$body"
+                        } else {
+                            body
+                        }
+                        sb.append("<|turn>$role\n")
+                        sb.append(content)
+                        sb.append("<turn|>\n")
+                    }
+                    val finalUserTurn = if (!systemInjected) {
+                        "[Instruksi Sistem]\n$systemPrompt\n\n${currentUserTurn.trim()}"
+                    } else {
+                        currentUserTurn.trim()
+                    }
+                    sb.append("<|turn>user\n")
+                    sb.append(finalUserTurn)
+                    sb.append("<turn|>\n")
+                    sb.append("<|turn>model\n")
+                }
+
+                AiPromptFormat.GEMMA2,
+                AiPromptFormat.GEMMA3 -> {
+                    var systemInjected = false
+                    recentHistory.forEach { msg ->
+                        val role = if (msg.isUser) "user" else "model"
+                        val body = formatHistoryBody(msg)
+                        val content = if (msg.isUser && !systemInjected) {
+                            systemInjected = true
+                            "[Instruksi Sistem]\n$systemPrompt\n\n$body"
+                        } else {
+                            body
+                        }
+                        sb.append("<start_of_turn>$role\n")
+                        sb.append(content)
+                        sb.append("<end_of_turn>\n")
+                    }
+                    val finalUserTurn = if (!systemInjected) {
+                        "[Instruksi Sistem]\n$systemPrompt\n\n${currentUserTurn.trim()}"
+                    } else {
+                        currentUserTurn.trim()
+                    }
+                    sb.append("<start_of_turn>user\n")
+                    sb.append(finalUserTurn)
+                    sb.append("<end_of_turn>\n")
+                    sb.append("<start_of_turn>model\n")
+                }
+
+                AiPromptFormat.QWEN3_THINKING,
+                AiPromptFormat.CHATML -> {
+                    val useThinkingBypass = format == AiPromptFormat.QWEN3_THINKING
+                    val sysText = if (useThinkingBypass) "$systemPrompt\n/no_think" else systemPrompt
+                    sb.append("<|im_start|>system\n")
+                    sb.append(sysText)
+                    sb.append("\n<|im_end|>\n")
+
+                    recentHistory.forEach { msg ->
+                        val role = if (msg.isUser) "user" else "assistant"
+                        sb.append("<|im_start|>$role\n")
+                        sb.append(formatHistoryBody(msg))
+                        sb.append("\n<|im_end|>\n")
+                    }
+
+                    sb.append("<|im_start|>user\n")
+                    sb.append(currentUserTurn.trim())
+                    if (useThinkingBypass && !currentUserTurn.contains("/no_think")) {
+                        sb.append(" /no_think")
+                    }
+                    sb.append("\n<|im_end|>\n")
+                    sb.append("<|im_start|>assistant\n")
+                    if (useThinkingBypass) {
+                        sb.append("<think>\n\n</think>\n\n")
+                    }
+                }
             }
             return sb.toString()
         }

@@ -2,6 +2,7 @@ package com.example.assistant
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -9,6 +10,8 @@ import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.AppLockBlockedActivity
+import com.example.data.AppControlRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +26,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 private const val A11Y_TAG = "SyrionA11yService"
+
+data class ActiveScreenSnapshot(
+    val packageName: String,
+    val appLabel: String,
+    val contentText: String
+)
 
 data class AutomationTask(
     val targetPackage: String,
@@ -43,6 +52,12 @@ class SyrionAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastNonOverlayPackage: String = ""
 
+    @Volatile
+    private var lastBlockedPackage: String = ""
+
+    @Volatile
+    private var lastBlockedAtMs: Long = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -61,6 +76,28 @@ class SyrionAccessibilityService : AccessibilityService() {
             lastNonOverlayPackage = pkg
         }
 
+        val activeWindowPkg = rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+        if (activeWindowPkg.isNotBlank() &&
+            (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+        ) {
+            val appControl = AppControlRepository.get(this)
+            appControl.recordLiveForegroundPackage(activeWindowPkg)
+            if (activeWindowPkg != packageName && !appControl.isExemptSystemPackage(activeWindowPkg)) {
+                val blockCheck = appControl.checkPackageBlocked(activeWindowPkg)
+                if (blockCheck.blocked) {
+                    val now = System.currentTimeMillis()
+                    if (activeWindowPkg != lastBlockedPackage || now - lastBlockedAtMs > 900L) {
+                        lastBlockedPackage = activeWindowPkg
+                        lastBlockedAtMs = now
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                        launchBlockedScreen(blockCheck)
+                    }
+                    return
+                }
+            }
+        }
+
         val task = pendingTask ?: return
         if (System.currentTimeMillis() > task.expiresAtMs) {
             pendingTask = null
@@ -69,6 +106,29 @@ class SyrionAccessibilityService : AccessibilityService() {
         if (pkg == task.targetPackage && (runnerJob == null || runnerJob?.isActive == false)) {
             startTaskRunner(task)
         }
+    }
+
+    fun dismissIfForegroundPackage(targetPackage: String) {
+        val activePkg = currentActivePackage()
+        if (activePkg == targetPackage) {
+            val blockCheck = AppControlRepository.get(this).checkPackageBlocked(targetPackage)
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            if (blockCheck.blocked) {
+                launchBlockedScreen(blockCheck)
+            }
+        }
+    }
+
+    private fun launchBlockedScreen(blockCheck: com.example.model.AppBlockCheckResult) {
+        val blockIntent = Intent(this, AppLockBlockedActivity::class.java).apply {
+            putExtra(AppLockBlockedActivity.EXTRA_APP_LABEL, blockCheck.appLabel)
+            putExtra(AppLockBlockedActivity.EXTRA_CATEGORY_LABEL, blockCheck.category.label)
+            putExtra(AppLockBlockedActivity.EXTRA_REASON, blockCheck.reason)
+            putExtra(AppLockBlockedActivity.EXTRA_USAGE_MILLIS, blockCheck.todayUsageMillis)
+            putExtra(AppLockBlockedActivity.EXTRA_UNLOCK_AT_MILLIS, blockCheck.unlockAtMillis)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        runCatching { startActivity(blockIntent) }
     }
 
     override fun onInterrupt() {
@@ -381,6 +441,178 @@ class SyrionAccessibilityService : AccessibilityService() {
                 cont.resume(false)
             }
         }
+    }
+
+    private suspend fun performScreenTap(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        return suspendCancellableCoroutine { cont ->
+            val dispatched = runCatching {
+                dispatchGesture(
+                    gesture,
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (cont.isActive) cont.resume(false)
+                        }
+                    },
+                    null
+                )
+            }.getOrDefault(false)
+            if (!dispatched && cont.isActive) {
+                cont.resume(false)
+            }
+        }
+    }
+
+    fun executeTakeScreenshot(onResult: (Boolean, String) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            onResult(false, "Screenshot otomatis lewat Aksesibilitas memerlukan Android 9 atau lebih baru.")
+            return
+        }
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            delay(180L)
+            val ok = runCatching {
+                performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            }.getOrDefault(false)
+            if (ok) {
+                onResult(true, "Screenshot layar berhasil diambil.")
+            } else {
+                onResult(false, "Gagal memicu screenshot sistem.")
+            }
+        }
+    }
+
+    fun executeClickScreenElement(targetText: String, onResult: (Boolean, String) -> Unit) {
+        val cleanQuery = targetText.trim()
+        if (cleanQuery.isBlank()) {
+            onResult(false, "Sebutkan nama tombol atau elemen yang ingin diklik.")
+            return
+        }
+        quickActionJob?.cancel()
+        quickActionJob = scope.launch {
+            val nodes = collectForeignAppNodes()
+            val normQuery = cleanQuery.lowercase()
+            val matched = nodes.filter { node ->
+                val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                if (text.isBlank() && desc.isBlank()) return@filter false
+                text == normQuery || desc == normQuery || text.contains(normQuery) || desc.contains(normQuery)
+            }.minByOrNull { node ->
+                val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val clickableBonus = if (node.isClickable || findClickableParent(node) != null) 0 else 10
+                val textRank = when {
+                    text == normQuery || desc == normQuery -> 0
+                    text.startsWith(normQuery) || desc.startsWith(normQuery) -> 1
+                    else -> 2
+                }
+                clickableBonus + textRank
+            }
+
+            if (matched == null) {
+                onResult(false, "Tombol \"$cleanQuery\" tidak ditemukan di layar aktif.")
+                return@launch
+            }
+
+            if (clickNodeOrAncestor(matched)) {
+                onResult(true, "Mengklik \"$cleanQuery\".")
+                return@launch
+            }
+
+            val rect = Rect()
+            matched.getBoundsInScreen(rect)
+            if (!rect.isEmpty) {
+                val tapped = performScreenTap(rect.centerX().toFloat(), rect.centerY().toFloat())
+                if (tapped) {
+                    onResult(true, "Mengetuk \"$cleanQuery\".")
+                    return@launch
+                }
+            }
+            onResult(false, "Elemen \"$cleanQuery\" ditemukan tetapi tidak bisa diklik.")
+        }
+    }
+
+    fun captureActiveScreenSnapshot(): ActiveScreenSnapshot? {
+        val foreignRoots = collectForeignWindowRoots()
+        val primaryRoot = foreignRoots.firstOrNull() ?: return null
+        val pkg = primaryRoot.packageName?.toString().orEmpty()
+        val appLabel = runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai).toString().trim()
+        }.getOrNull().orEmpty().ifBlank {
+            pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        }
+
+        val collected = LinkedHashSet<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(primaryRoot)
+        var visited = 0
+        var totalChars = 0
+        while (queue.isNotEmpty() && visited < 700 && totalChars < 2_600) {
+            val cur = queue.removeFirst()
+            visited++
+            val t = cur.text?.toString()?.trim().orEmpty()
+            val d = cur.contentDescription?.toString()?.trim().orEmpty()
+            val chosen = t.ifBlank { d }
+            if (chosen.length >= 2 && collected.add(chosen)) {
+                totalChars += chosen.length + 1
+            }
+            for (i in 0 until cur.childCount) {
+                cur.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        val joined = collected.joinToString("\n").take(2_500).trim()
+        if (joined.isBlank()) return null
+        return ActiveScreenSnapshot(
+            packageName = pkg,
+            appLabel = appLabel,
+            contentText = joined
+        )
+    }
+
+    private fun collectForeignWindowRoots(): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        fun isForeign(root: AccessibilityNodeInfo?): Boolean {
+            val p = root?.packageName?.toString().orEmpty()
+            return p.isNotBlank() &&
+                p != packageName &&
+                !p.contains("systemui", ignoreCase = true) &&
+                !p.contains("inputmethod", ignoreCase = true)
+        }
+        rootInActiveWindow?.takeIf(::isForeign)?.let { roots.add(it) }
+        runCatching { windows }.getOrNull().orEmpty()
+            .sortedByDescending { it.layer }
+            .forEach { win ->
+                val r = win.root
+                if (r != null && isForeign(r) && roots.none { it == r }) {
+                    roots.add(r)
+                }
+            }
+        return roots
+    }
+
+    private fun collectForeignAppNodes(): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        val roots = collectForeignWindowRoots().ifEmpty {
+            listOfNotNull(rootInActiveWindow)
+        }
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        roots.forEach { queue.add(it) }
+        while (queue.isNotEmpty() && out.size < 650) {
+            val cur = queue.removeFirst()
+            out.add(cur)
+            for (i in 0 until cur.childCount) {
+                cur.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return out
     }
 
     private fun currentActivePackage(): String {

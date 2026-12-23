@@ -9,11 +9,13 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.ChatAiRepository
+import com.example.assistant.DeviceActionType
 import com.example.assistant.DeviceAppLauncher
 import com.example.assistant.SyrionAccessibilityService
 import com.example.assistant.VoiceAssistantUiState
 import com.example.assistant.VoiceCommandParser
 import com.example.audio.AudioPlaybackState
+import com.example.data.AppControlRepository
 import com.example.data.BunnyPreferences
 import com.example.data.BunnyServiceGraph
 import com.example.data.OnlineMusicRepository
@@ -21,7 +23,11 @@ import com.example.data.VoiceDispatchEvent
 import com.example.data.VoiceWakeMode
 import com.example.data.WatchPlugin
 import com.example.model.AiRecommendedTrack
+import com.example.model.AppControlCategory
 import com.example.model.AppTab
+import com.example.model.AppUsageSummary
+import com.example.model.CategoryUsageSummary
+import com.example.model.DailyUsageBar
 import com.example.model.BgRemovalMode
 import com.example.model.BgRemovedImageItem
 import com.example.model.BrowserPageContext
@@ -78,10 +84,11 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val bgRemover = graph.bgRemover
     private val modelManager = graph.offlineModelManager
     private val chatRepo = graph.chatAiRepo
+    private val appControlRepo = graph.appControlRepo
     val audioPlayer = graph.audioPlayer
 
     val preferences: StateFlow<BunnyPreferences> = prefsRepo.preferencesFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BunnyPreferences())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BunnyPreferences())
 
     val sites: StateFlow<List<SiteShortcut>> = cookieVault.sites
     val libraryTracks: StateFlow<List<MusicTrack>> = musicRepo.libraryTracks
@@ -93,6 +100,13 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val playbackState: StateFlow<AudioPlaybackState> = audioPlayer.state
     val voiceAssistantState: StateFlow<VoiceAssistantUiState> = graph.voiceAssistant.state
     val isAccessibilityEnabled: StateFlow<Boolean> = SyrionAccessibilityService.isServiceConnected
+
+    val appUsageSummaries: StateFlow<List<AppUsageSummary>> = appControlRepo.appUsageSummaries
+    val categoryUsageSummaries: StateFlow<List<CategoryUsageSummary>> = appControlRepo.categorySummaries
+    val weeklyUsageBars: StateFlow<List<DailyUsageBar>> = appControlRepo.weeklyUsageBars
+    val totalTodayUsageMillis: StateFlow<Long> = appControlRepo.totalTodayUsageMillis
+    val defaultAppUnlockTime: StateFlow<Pair<Int, Int>> = appControlRepo.defaultUnlockTime
+    val hasUsagePermission: StateFlow<Boolean> = appControlRepo.hasUsagePermission
 
     private val _tabStack = MutableStateFlow(listOf(AppTab.HOME))
     val currentTab: StateFlow<AppTab> = _tabStack
@@ -198,16 +212,13 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val defaultWelcomeMessage = ChatMessage(
         id = "welcome",
         isUser = false,
-        text = "Halo! Aku asisten AI offline Syrion bertenaga Qwen. Semua obrolan diproses langsung di HP tanpa API key—bisa rekomendasi & putar lagu, ringkas dokumen (PDF/Word/PPTX), serta buka aplikasi."
+        text = "Halo! Saya asisten AI dari Syrion. Saya siap menjawab pertanyaanmu, mencarikan lagu di library maupun online, serta membuka aplikasi."
     )
 
     private val _chatMessages = MutableStateFlow(listOf(defaultWelcomeMessage))
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
 
     val offlineModelStates: StateFlow<Map<String, com.example.model.OfflineModelState>> = modelManager.modelStates
-
-    private val _pendingChatAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
-    val pendingChatAttachments: StateFlow<List<ChatAttachment>> = _pendingChatAttachments.asStateFlow()
 
     private val _isChatGenerating = MutableStateFlow(false)
     val isChatGenerating: StateFlow<Boolean> = _isChatGenerating.asStateFlow()
@@ -234,6 +245,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     private var activePlayJob: Job? = null
     private var activeChatJob: Job? = null
+    private var watchLoadJob: Job? = null
     private var onlineSearchJob: Job? = null
     private var onlineSearchSeq: Long = 0L
 
@@ -309,6 +321,20 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 if (event != null) {
                     graph.pendingVoiceCommand.value = null
                     handleIncomingVoiceCommand(event)
+                }
+            }
+        }
+        viewModelScope.launch {
+            graph.pendingScreenContext.collect { pair ->
+                if (pair != null) {
+                    graph.pendingScreenContext.value = null
+                    val (ctx, prompt) = pair
+                    attachBrowserPageToChat(
+                        title = ctx.title,
+                        url = ctx.url,
+                        textSnippet = ctx.textSnippet,
+                        autoPrompt = prompt
+                    )
                 }
             }
         }
@@ -954,7 +980,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadWatchCatalog(plugin: WatchPlugin, category: String, query: String) {
         _selectedWatchPlugin.value = plugin
-        viewModelScope.launch {
+        watchLoadJob?.cancel()
+        watchLoadJob = viewModelScope.launch {
             _isWatchLoading.value = true
             _watchItems.value = watchRepo.fetchCatalog(plugin, category, query)
             _isWatchLoading.value = false
@@ -1018,156 +1045,46 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         } else if (result != null && result.message.isNotBlank()) {
             showToast(result.message)
             navigateTo(AppTab.CHAT_AI)
-            sendChatMessage(event.command)
+            if (preferences.value.aiEngineEnabled) {
+                sendChatMessage(event.command)
+            } else {
+                showToast("AI Offline sedang nonaktif")
+            }
         } else {
             navigateTo(AppTab.CHAT_AI)
-            sendChatMessage(event.command)
-        }
-    }
-
-    fun attachChatPhoto(uri: Uri) {
-        attachChatUri(uri, ChatAttachmentType.IMAGE)
-    }
-
-    fun attachChatPdf(uri: Uri) {
-        attachChatUri(uri, ChatAttachmentType.DOCUMENT)
-    }
-
-    fun attachChatDocument(uri: Uri) {
-        attachChatUri(uri, ChatAttachmentType.DOCUMENT)
-    }
-
-    fun removePendingChatAttachment(attachmentId: String) {
-        _pendingChatAttachments.value = _pendingChatAttachments.value.filterNot { it.id == attachmentId }
-    }
-
-    private fun attachChatUri(uri: Uri, type: ChatAttachmentType) {
-        if (_pendingChatAttachments.value.size >= 4) {
-            showToast("Maksimal 4 lampiran per pesan")
-            return
-        }
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val resolver = getApplication<Application>().contentResolver
-                    val detectedMime = resolver.getType(uri).orEmpty()
-
-                    var displayName = ""
-                    var reportedSize = -1L
-                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (nameIdx >= 0) {
-                                c.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
-                            }
-                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
-                                reportedSize = c.getLong(sizeIdx)
-                            }
-                        }
-                    }
-
-                    val extFromName = displayName.substringAfterLast('.', "").lowercase()
-                    val isImage = type == ChatAttachmentType.IMAGE || detectedMime.startsWith("image/", ignoreCase = true)
-                    val isPdf = !isImage && (detectedMime.contains("pdf", ignoreCase = true) || extFromName == "pdf")
-
-                    val resolvedType = when {
-                        isImage -> ChatAttachmentType.IMAGE
-                        isPdf -> ChatAttachmentType.PDF
-                        else -> ChatAttachmentType.DOCUMENT
-                    }
-
-                    val resolvedExt = when {
-                        isImage -> extFromName.ifBlank { "jpg" }
-                        isPdf -> "pdf"
-                        extFromName.isNotBlank() -> extFromName
-                        else -> extensionForMime(detectedMime)
-                    }
-
-                    val mimeType = when {
-                        isImage -> detectedMime.takeIf { it.startsWith("image/") } ?: "image/jpeg"
-                        isPdf -> "application/pdf"
-                        detectedMime.isNotBlank() && detectedMime != "application/octet-stream" -> detectedMime
-                        else -> mimeForDocumentExtension(resolvedExt)
-                    }
-
-                    if (displayName.isBlank()) {
-                        displayName = when (resolvedType) {
-                            ChatAttachmentType.IMAGE -> "foto.$resolvedExt"
-                            ChatAttachmentType.PDF -> "dokumen.pdf"
-                            ChatAttachmentType.DOCUMENT -> "dokumen.$resolvedExt"
-                        }
-                    }
-
-                    if (reportedSize > 18_000_000L) {
-                        return@runCatching Result.failure<ChatAttachment>(IllegalArgumentException("Ukuran file maksimal 18 MB"))
-                    }
-
-                    val dir = File(getApplication<Application>().filesDir, "chat_attachments").apply { mkdirs() }
-                    val id = "att_${UUID.randomUUID().toString().take(8)}"
-                    val destFile = File(dir, "$id.$resolvedExt")
-                    resolver.openInputStream(uri)?.use { input ->
-                        destFile.outputStream().use { output ->
-                            val buf = ByteArray(8192)
-                            var total = 0L
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                total += read
-                                if (total > 18_000_000L) {
-                                    destFile.delete()
-                                    return@runCatching Result.failure<ChatAttachment>(IllegalArgumentException("Ukuran file maksimal 18 MB"))
-                                }
-                                output.write(buf, 0, read)
-                            }
-                        }
-                    } ?: return@runCatching Result.failure<ChatAttachment>(IllegalStateException("Tidak bisa membaca file"))
-
-                    if (!destFile.exists() || destFile.length() == 0L) {
-                        return@runCatching Result.failure<ChatAttachment>(IllegalStateException("File kosong"))
-                    }
-
-                    Result.success(
-                        ChatAttachment(
-                            id = id,
-                            displayName = displayName,
-                            mimeType = mimeType,
-                            localPath = destFile.absolutePath,
-                            sizeBytes = destFile.length(),
-                            type = resolvedType
-                        )
-                    )
-                }.getOrElse { Result.failure(it) }
-            }
-
-            result.onSuccess { att ->
-                _pendingChatAttachments.value = _pendingChatAttachments.value + att
-            }.onFailure { err ->
-                showToast(err.localizedMessage ?: "Gagal melampirkan file")
+            if (preferences.value.aiEngineEnabled) {
+                sendChatMessage(event.command)
+            } else {
+                showToast("AI Offline sedang nonaktif")
             }
         }
     }
 
     fun sendChatMessage(prompt: String) {
-        val pendingAttachments = _pendingChatAttachments.value
-        if ((prompt.isBlank() && pendingAttachments.isEmpty()) || _isChatGenerating.value) return
-        val cleanPrompt = prompt.trim().ifBlank {
-            when {
-                pendingAttachments.any { it.type == ChatAttachmentType.PDF } ->
-                    "Jelaskan dan ringkas isi file PDF ini."
-                pendingAttachments.any { it.type == ChatAttachmentType.DOCUMENT } ->
-                    "Jelaskan dan ringkas isi dokumen ini."
-                else ->
-                    "Jelaskan dan analisis foto ini."
-            }
+        if (!preferences.value.aiEngineEnabled) {
+            showToast("AI Offline sedang nonaktif. Aktifkan dulu untuk mengirim prompt.")
+            return
         }
-        val attachedCtx = _activePageContext.value
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank() || _isChatGenerating.value) return
+        var attachedCtx = _activePageContext.value
 
         // Fast-path 1: execute clear device app automation commands immediately
-        val heuristicPlan = if (attachedCtx == null && pendingAttachments.isEmpty()) {
+        var heuristicPlan = if (attachedCtx == null) {
             VoiceCommandParser.parseHeuristicDeviceCommand(cleanPrompt)
         } else {
             null
+        }
+        if (heuristicPlan?.actionType == DeviceActionType.CAPTURE_SCREEN_CONTEXT) {
+            val snap = SyrionAccessibilityService.getInstance()?.captureActiveScreenSnapshot()
+            if (snap != null && snap.contentText.isNotBlank()) {
+                attachedCtx = BrowserPageContext(
+                    title = "Layar: ${snap.appLabel}",
+                    url = "app://${snap.packageName}",
+                    textSnippet = snap.contentText
+                )
+                heuristicPlan = null
+            }
         }
         if (heuristicPlan != null) {
             val execResult = DeviceAppLauncher.executeDeviceCommand(
@@ -1176,6 +1093,16 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 onCloseSyrionBrowserTabs = { closeAllBrowserTabs() },
                 onAsyncFeedback = { msg -> showToast(msg) }
             )
+            when (heuristicPlan.actionType) {
+                DeviceActionType.OPEN_APP_CONTROL -> {
+                    refreshAppControlAnalytics()
+                    navigateTo(AppTab.APP_CONTROL)
+                }
+                DeviceActionType.LOCK_APP, DeviceActionType.UNLOCK_APP -> {
+                    refreshAppControlAnalytics()
+                }
+                else -> Unit
+            }
             if (heuristicPlan.awaitDictationPrompt && execResult.launched) {
                 graph.voiceAssistant.enterDictationAwaitMode()
             }
@@ -1198,7 +1125,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Fast-path 2: execute direct music play commands (search Library first, then online, then auto-play)
-        val musicPlan = if (attachedCtx == null && pendingAttachments.isEmpty()) {
+        val musicPlan = if (attachedCtx == null) {
             VoiceCommandParser.parseHeuristicMusicCommand(cleanPrompt)
         } else {
             null
@@ -1208,19 +1135,28 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        // Fast-path 3: execute song search requests across Library & Online catalog
+        val searchPlan = if (attachedCtx == null) {
+            VoiceCommandParser.parseHeuristicMusicSearchCommand(cleanPrompt)
+        } else {
+            null
+        }
+        if (searchPlan != null) {
+            executeDirectChatMusicSearch(cleanPrompt, searchPlan.query, searchPlan.preferLibraryOnly)
+            return
+        }
+
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             isUser = true,
             text = cleanPrompt,
             contextTitle = attachedCtx?.title,
-            contextUrl = attachedCtx?.url,
-            attachments = pendingAttachments
+            contextUrl = attachedCtx?.url
         )
         val botId = UUID.randomUUID().toString()
         val pendingBot = ChatMessage(id = botId, isUser = false, text = "", isStreaming = true)
         val historySnapshot = _chatMessages.value
         _chatMessages.value = historySnapshot + userMsg + pendingBot
-        _pendingChatAttachments.value = emptyList()
         _isChatGenerating.value = true
         _chatError.value = null
 
@@ -1232,8 +1168,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             currentTrack = playbackState.value.currentTrack,
             pageContext = attachedCtx,
             installedAppNames = installedAppNames,
-            isAccessibilityReady = isAccessibilityEnabled.value,
-            attachments = pendingAttachments
+            isAccessibilityReady = isAccessibilityEnabled.value
         )
         // Consume one-shot page context after sending so follow-up messages don't bloat unexpectedly
         _activePageContext.value = null
@@ -1244,8 +1179,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 val rawReply = chatRepo.streamReply(
                     selectedModelId = preferences.value.selectedAiModelId,
                     history = historySnapshot,
-                    contextualPrompt = contextualPrompt,
-                    attachments = pendingAttachments
+                    contextualPrompt = contextualPrompt
                 ) { partial ->
                     val displayPartial = chatRepo.stripSongTagsForDisplay(partial, isStreaming = true)
                     val partialCandidates = chatRepo.extractSongCandidates(partial)
@@ -1277,6 +1211,16 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                         onCloseSyrionBrowserTabs = { closeAllBrowserTabs() },
                         onAsyncFeedback = { msg -> showToast(msg) }
                     )
+                    when (action.actionType) {
+                        DeviceActionType.OPEN_APP_CONTROL -> {
+                            refreshAppControlAnalytics()
+                            navigateTo(AppTab.APP_CONTROL)
+                        }
+                        DeviceActionType.LOCK_APP, DeviceActionType.UNLOCK_APP -> {
+                            refreshAppControlAnalytics()
+                        }
+                        else -> Unit
+                    }
                     if (res.needsAccessibilitySetup) {
                         actionNotes.add(res.message)
                     }
@@ -1311,8 +1255,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: com.example.ai.OfflineModelNotDownloadedException) {
                 val guide = "Model offline ${e.spec.label} belum diunduh. " +
-                    "Ketuk tombol Unduh Model di atas (cukup sekali download, setelah itu 100% offline tanpa internet) " +
-                    "atau impor file .gguf lokal."
+                    "Ketuk tombol Unduh di atas (cukup sekali download, setelah itu 100% offline tanpa internet)."
                 _chatMessages.value = _chatMessages.value.map {
                     if (it.id == botId) it.copy(text = guide, isStreaming = false) else it
                 }
@@ -1422,6 +1365,102 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     saveChatHistoryAsync()
                 }
+            } finally {
+                _isChatGenerating.value = false
+            }
+        }
+    }
+
+    private fun executeDirectChatMusicSearch(
+        rawPrompt: String,
+        query: String,
+        preferLibraryOnly: Boolean
+    ) {
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = rawPrompt
+        )
+        val botId = UUID.randomUUID().toString()
+        val pendingBot = ChatMessage(
+            id = botId,
+            isUser = false,
+            text = "Mencari lagu \"$query\" di Library dan online...",
+            isStreaming = true
+        )
+        _chatMessages.value = _chatMessages.value + userMsg + pendingBot
+        _isChatGenerating.value = true
+        _chatError.value = null
+
+        viewModelScope.launch {
+            try {
+                val tokens = query.lowercase().split(Regex("""\s+""")).filter { it.length >= 2 }
+                val libMatches = libraryTracks.value.filter { track ->
+                    val hay = "${track.title} ${track.artist} ${track.album} ${track.genre}".lowercase()
+                    hay.contains(query.lowercase()) || (tokens.isNotEmpty() && tokens.all { hay.contains(it) })
+                }.take(4)
+
+                val onlineMatches = if (preferLibraryOnly) {
+                    emptyList()
+                } else {
+                    withContext(Dispatchers.IO) {
+                        runCatching { musicRepo.searchOnlineMusic(query) }.getOrDefault(emptyList())
+                    }.filter { online ->
+                        libMatches.none { lib ->
+                            lib.id == online.id || (lib.title.equals(online.title, true) && lib.artist.equals(online.artist, true))
+                        }
+                    }.take(5)
+                }
+
+                val recs = buildList {
+                    libMatches.forEachIndexed { idx, t ->
+                        add(
+                            AiRecommendedTrack(
+                                id = "search_lib_${t.id}_$idx",
+                                title = t.title,
+                                artist = t.artist,
+                                artworkUrl = t.artworkUrl,
+                                durationMs = t.durationMs,
+                                resolvedTrack = t,
+                                isInLibrary = true,
+                                isResolving = false
+                            )
+                        )
+                    }
+                    onlineMatches.forEachIndexed { idx, t ->
+                        add(
+                            AiRecommendedTrack(
+                                id = "search_onl_${t.id}_$idx",
+                                title = t.title,
+                                artist = t.artist,
+                                artworkUrl = t.artworkUrl,
+                                durationMs = t.durationMs,
+                                resolvedTrack = t,
+                                isInLibrary = false,
+                                isResolving = false
+                            )
+                        )
+                    }
+                }
+
+                val replyText = when {
+                    recs.isEmpty() -> "Belum ditemukan lagu untuk \"$query\" di Library maupun online."
+                    libMatches.isNotEmpty() && onlineMatches.isNotEmpty() ->
+                        "Ditemukan ${libMatches.size} lagu di Library dan ${onlineMatches.size} hasil online untuk \"$query\":"
+                    libMatches.isNotEmpty() ->
+                        "Ditemukan ${libMatches.size} lagu di Music Library untuk \"$query\":"
+                    else ->
+                        "Ditemukan ${onlineMatches.size} lagu online untuk \"$query\":"
+                }
+
+                _chatMessages.value = _chatMessages.value.map {
+                    if (it.id == botId) {
+                        it.copy(text = replyText, isStreaming = false, recommendedTracks = recs)
+                    } else {
+                        it
+                    }
+                }
+                saveChatHistoryAsync()
             } finally {
                 _isChatGenerating.value = false
             }
@@ -1714,10 +1753,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
-                text = "Obrolan baru dimulai. Kirim pesan, foto, PDF, Word, atau PowerPoint untuk dibantu AI."
+                text = "Obrolan baru dimulai. Halo! Saya asisten AI dari Syrion, silakan tulis pertanyaan atau cari lagu yang kamu mau."
             )
         )
-        _pendingChatAttachments.value = emptyList()
         _chatError.value = null
         saveChatHistoryAsync()
     }
@@ -1875,6 +1913,13 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAiEngineEnabled(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setAiEngineEnabled(enabled) }
+        if (!enabled) {
+            chatRepo.cancelActiveGeneration()
+            activeChatJob?.cancel()
+            activeChatJob = null
+            _isChatGenerating.value = false
+            chatRepo.unloadModel()
+        }
     }
 
     fun setSelectedAiModel(modelId: String) {
@@ -1910,20 +1955,6 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         chatRepo.unloadModel()
         modelManager.deleteModel(modelId)
         showToast("File model offline dihapus")
-    }
-
-    fun importLocalGgufModel(uri: Uri) {
-        viewModelScope.launch {
-            showToast("Memvalidasi & mengimpor file .gguf...")
-            val res = modelManager.importLocalGguf(uri)
-            res.onSuccess { spec ->
-                prefsRepo.setSelectedAiModel(spec.modelId)
-                _chatError.value = null
-                showToast("${spec.label} berhasil diimpor & siap offline!")
-            }.onFailure { err ->
-                showToast(err.localizedMessage ?: "Gagal mengimpor file .gguf")
-            }
-        }
     }
 
     fun cancelChatGeneration() {
@@ -2156,6 +2187,94 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("File hasil tidak ditemukan")
             }
         }
+    }
+
+    fun refreshAppControlAnalytics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            appControlRepo.refreshUsageAnalytics()
+        }
+    }
+
+    fun setGlobalAppUnlockTime(hour: Int, minute: Int) {
+        appControlRepo.setGlobalUnlockTime(hour, minute)
+        showToast("Jam buka kunci otomatis diatur ke %02d:%02d besok".format(hour.coerceIn(0, 23), minute.coerceIn(0, 59)))
+    }
+
+    fun assignAppCategory(packageName: String, appLabel: String, category: AppControlCategory) {
+        appControlRepo.assignAppCategory(packageName, appLabel, category)
+        showToast("$appLabel masuk kategori ${category.label}")
+    }
+
+    fun setAppDailyLimit(
+        packageName: String,
+        appLabel: String,
+        limitMinutes: Int,
+        unlockHour: Int,
+        unlockMinute: Int
+    ) {
+        appControlRepo.setAppDailyLimit(packageName, appLabel, limitMinutes, unlockHour, unlockMinute)
+        val msg = if (limitMinutes > 0) {
+            "Batas harian $appLabel: ${AppControlRepository.formatDurationShort(limitMinutes * 60_000L)}"
+        } else {
+            "Batas harian $appLabel dinonaktifkan"
+        }
+        showToast(msg)
+    }
+
+    fun lockAppUntilTomorrow(
+        packageName: String,
+        appLabel: String,
+        unlockHour: Int,
+        unlockMinute: Int
+    ) {
+        val unlockAt = appControlRepo.lockAppUntilTomorrow(packageName, appLabel, unlockHour, unlockMinute)
+        SyrionAccessibilityService.getInstance()?.dismissIfForegroundPackage(packageName)
+        showToast("$appLabel dikunci sampai ${AppControlRepository.formatUnlockSchedule(unlockAt)}")
+    }
+
+    fun lockAppForHours(
+        packageName: String,
+        appLabel: String,
+        hours: Int,
+        minutes: Int = 0
+    ) {
+        val unlockAt = appControlRepo.lockAppForHours(packageName, appLabel, hours, minutes)
+        SyrionAccessibilityService.getInstance()?.dismissIfForegroundPackage(packageName)
+        showToast("$appLabel dikunci sampai ${AppControlRepository.formatUnlockSchedule(unlockAt)}")
+    }
+
+    fun unlockAppControl(packageName: String) {
+        appControlRepo.unlockApp(packageName)
+        showToast("Kunci aplikasi dibuka")
+    }
+
+    fun setCategoryLimitRule(
+        category: AppControlCategory,
+        limitMinutes: Int,
+        unlockHour: Int,
+        unlockMinute: Int
+    ) {
+        appControlRepo.setCategoryRule(category, limitMinutes, unlockHour, unlockMinute)
+        val msg = if (limitMinutes > 0) {
+            "Batas kategori ${category.label}: ${AppControlRepository.formatDurationShort(limitMinutes * 60_000L)}"
+        } else {
+            "Batas kategori ${category.label} dinonaktifkan"
+        }
+        showToast(msg)
+    }
+
+    fun lockCategoryUntilTomorrow(
+        category: AppControlCategory,
+        unlockHour: Int,
+        unlockMinute: Int
+    ) {
+        val unlockAt = appControlRepo.lockCategoryUntilTomorrow(category, unlockHour, unlockMinute)
+        showToast("Kategori ${category.label} dikunci sampai ${AppControlRepository.formatUnlockSchedule(unlockAt)}")
+    }
+
+    fun unlockCategoryControl(category: AppControlCategory) {
+        appControlRepo.unlockCategory(category)
+        showToast("Kunci kategori ${category.label} dibuka")
     }
 
     fun showToast(msg: String) {

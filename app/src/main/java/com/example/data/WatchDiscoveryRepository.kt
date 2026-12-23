@@ -1,15 +1,26 @@
 package com.example.data
 
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.text.Html
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.example.model.WatchItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 enum class WatchPluginKind(val label: String) {
     FILM("FILM"),
@@ -68,7 +79,7 @@ data class WatchPlugin(
     }
 }
 
-class WatchDiscoveryRepository {
+class WatchDiscoveryRepository(private val context: Context? = null) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -121,65 +132,310 @@ class WatchDiscoveryRepository {
             }
         }
 
-    private fun fetchHtml(url: String, referer: String): String? {
-        return runCatching {
+    private fun fetchHtml(url: String, referer: String): Pair<String?, String> {
+        var resolvedFinalUrl = url
+        val body = runCatching {
             val builder = Request.Builder()
                 .url(url)
                 .header("User-Agent", DESKTOP_UA)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
                 .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7")
+                .header("Upgrade-Insecure-Requests", "1")
                 .header("Referer", referer)
 
-            val cookieHeader = runCatching { CookieManager.getInstance()?.getCookie(url) }.getOrNull()
-            if (!cookieHeader.isNullOrBlank()) {
-                builder.header("Cookie", cookieHeader)
+            val savedCookie = runCatching { CookieManager.getInstance()?.getCookie(url) }.getOrNull()
+            if (!savedCookie.isNullOrBlank()) {
+                builder.header("Cookie", savedCookie)
             }
 
             client.newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string().orEmpty()
-                if (body.contains("Just a moment", ignoreCase = true) &&
-                    body.contains("cloudflare", ignoreCase = true)
-                ) {
-                    return null
+                resolvedFinalUrl = resp.request.url.toString()
+                if (!resp.isSuccessful) return@use null
+                val text = resp.body?.string().orEmpty()
+                if (isChallengePage(text)) {
+                    return@use null
                 }
-                body
+                text
             }
         }.getOrNull()
+        return body to resolvedFinalUrl
     }
 
-    private fun fetchSamehadaku(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
+    private suspend fun fetchSamehadaku(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
         val url = plugin.browseUrl(category, query)
-        val html = fetchHtml(url, plugin.baseUrl) ?: return emptyList()
-        return parseSamehadakuHtml(html, plugin.id, category)
-    }
-
-    private fun fetchKomiku(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
-        val trimmed = query.trim()
-        val url = when {
-            trimmed.isNotBlank() ->
-                "https://api.komiku.org/?post_type=manga&s=${URLEncoder.encode(trimmed, "UTF-8")}"
-            category.contains("Populer", true) ->
-                "https://api.komiku.org/manga/?orderby=meta_value_num"
-            category.contains("Manhwa", true) ->
-                "https://api.komiku.org/manga/?tipe=manhwa"
-            category.contains("Manhua", true) ->
-                "https://api.komiku.org/manga/?tipe=manhua"
-            else -> plugin.baseUrl
+        val (html, _) = fetchHtml(url, plugin.baseUrl)
+        if (!html.isNullOrBlank()) {
+            val parsed = parseSamehadakuHtml(html, plugin.id, category)
+            if (parsed.isNotEmpty()) return parsed
         }
-        val html = fetchHtml(url, plugin.baseUrl) ?: return emptyList()
-        return parseKomikuHtml(html, plugin.id, category)
+        val webResult = fetchViaHiddenWebView(url)
+        if (webResult != null) {
+            val fromHtml = parseSamehadakuHtml(webResult.html, plugin.id, category)
+            if (fromHtml.isNotEmpty()) return fromHtml
+            val fromDom = parseWebViewDomCards(webResult.domJson, webResult.finalUrl, plugin.id, category)
+            if (fromDom.isNotEmpty()) return fromDom
+        }
+        return emptyList()
     }
 
-    private fun fetchLk21StyleSite(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
+    private suspend fun fetchKomiku(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
+        val trimmed = query.trim()
+        val candidateUrls = buildList {
+            if (trimmed.isNotBlank()) {
+                val enc = URLEncoder.encode(trimmed, "UTF-8")
+                add("https://api.komiku.org/?post_type=manga&s=$enc")
+                add("https://komiku.org/?s=$enc")
+            } else {
+                when {
+                    category.contains("Populer", true) -> add("https://api.komiku.org/manga/?orderby=meta_value_num")
+                    category.contains("Manhwa", true) -> add("https://api.komiku.org/manga/?tipe=manhwa")
+                    category.contains("Manhua", true) -> add("https://api.komiku.org/manga/?tipe=manhua")
+                    else -> {
+                        add(plugin.baseUrl)
+                        add("https://api.komiku.org/manga/")
+                    }
+                }
+            }
+        }
+
+        for (targetUrl in candidateUrls) {
+            val (html, _) = fetchHtml(targetUrl, plugin.baseUrl)
+            if (!html.isNullOrBlank()) {
+                val items = parseKomikuHtml(html, plugin.id, category)
+                if (items.isNotEmpty()) return items
+            }
+        }
+
+        val webTarget = candidateUrls.first()
+        val webResult = fetchViaHiddenWebView(webTarget)
+        if (webResult != null) {
+            val fromHtml = parseKomikuHtml(webResult.html, plugin.id, category)
+            if (fromHtml.isNotEmpty()) return fromHtml
+            val fromDom = parseWebViewDomCards(webResult.domJson, webResult.finalUrl, plugin.id, category)
+            if (fromDom.isNotEmpty()) return fromDom
+        }
+        return emptyList()
+    }
+
+    private suspend fun fetchLk21StyleSite(plugin: WatchPlugin, category: String, query: String): List<WatchItem> {
         val url = plugin.browseUrl(category, query)
-        val html = fetchHtml(url, plugin.baseUrl) ?: return emptyList()
-        return parseLk21StyleHtml(html, plugin.baseUrl, plugin.id, category)
+        val (html, finalUrl) = fetchHtml(url, plugin.baseUrl)
+        if (!html.isNullOrBlank()) {
+            val directItems = parseLk21StyleHtml(html, finalUrl.ifBlank { plugin.baseUrl }, plugin.id, category)
+            if (directItems.isNotEmpty()) return directItems
+        }
+
+        // Cloudflare / JS challenge bypass via real Android Chromium WebView
+        val webResult = fetchViaHiddenWebView(url)
+        if (webResult != null) {
+            val baseForResolve = webResult.finalUrl.ifBlank { plugin.baseUrl }
+            val fromHtml = parseLk21StyleHtml(webResult.html, baseForResolve, plugin.id, category)
+            if (fromHtml.isNotEmpty()) return fromHtml
+            val fromDom = parseWebViewDomCards(webResult.domJson, baseForResolve, plugin.id, category)
+            if (fromDom.isNotEmpty()) return fromDom
+        }
+        return emptyList()
+    }
+
+    private data class WebViewFetchPayload(
+        val finalUrl: String,
+        val html: String,
+        val domJson: String
+    )
+
+    private suspend fun fetchViaHiddenWebView(targetUrl: String): WebViewFetchPayload? {
+        val ctx = context ?: return null
+        return withTimeoutOrNull(11_000L) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    var finished = false
+                    var webView: WebView? = null
+                    var pageFinishedAt = 0L
+
+                    fun cleanup() {
+                        mainHandler.removeCallbacksAndMessages(null)
+                        runCatching {
+                            webView?.stopLoading()
+                            webView?.destroy()
+                        }
+                        webView = null
+                    }
+
+                    fun complete(result: WebViewFetchPayload?) {
+                        if (finished) return
+                        finished = true
+                        cleanup()
+                        if (cont.isActive) cont.resume(result)
+                    }
+
+                    cont.invokeOnCancellation {
+                        mainHandler.post { cleanup() }
+                    }
+
+                    val wv = runCatching { WebView(ctx.applicationContext) }.getOrNull()
+                    if (wv == null) {
+                        complete(null)
+                        return@suspendCancellableCoroutine
+                    }
+                    webView = wv
+
+                    runCatching {
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(wv, true)
+                    }
+
+                    wv.settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        loadsImagesAutomatically = false
+                        blockNetworkImage = true
+                        userAgentString = DESKTOP_UA
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                    }
+                    wv.layout(0, 0, 1080, 1920)
+
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            return false
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (pageFinishedAt == 0L) {
+                                pageFinishedAt = System.currentTimeMillis()
+                            }
+                        }
+                    }
+
+                    val startedAt = System.currentTimeMillis()
+                    val pollRunnable = object : Runnable {
+                        override fun run() {
+                            if (finished) return
+                            val activeWv = webView ?: return complete(null)
+                            val elapsed = System.currentTimeMillis() - startedAt
+                            if (elapsed >= 9_800L) {
+                                activeWv.evaluateJavascript(DOM_SNAPSHOT_SCRIPT) { raw ->
+                                    val decoded = decodeEvaluateJsJson(raw)
+                                    complete(decoded)
+                                }
+                                return
+                            }
+
+                            activeWv.evaluateJavascript(DOM_CHECK_SCRIPT) { raw ->
+                                if (finished) return@evaluateJavascript
+                                val status = decodeEvaluateJsString(raw)
+                                val hasCards = status.startsWith("READY:")
+                                val count = status.removePrefix("READY:").toIntOrNull() ?: 0
+                                val settledAfterFinish = pageFinishedAt > 0L && (System.currentTimeMillis() - pageFinishedAt) >= 1_100L
+                                if (hasCards && count >= 3 && (settledAfterFinish || elapsed >= 2_500L)) {
+                                    activeWv.evaluateJavascript(DOM_SNAPSHOT_SCRIPT) { snapRaw ->
+                                        runCatching { CookieManager.getInstance()?.flush() }
+                                        complete(decodeEvaluateJsJson(snapRaw))
+                                    }
+                                } else {
+                                    mainHandler.postDelayed(this, 450L)
+                                }
+                            }
+                        }
+                    }
+
+                    wv.loadUrl(targetUrl)
+                    mainHandler.postDelayed(pollRunnable, 900L)
+                }
+            }
+        }
+    }
+
+    private fun decodeEvaluateJsString(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching {
+            org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+        }.getOrDefault("")
+    }
+
+    private fun decodeEvaluateJsJson(raw: String?): WebViewFetchPayload? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        return runCatching {
+            val jsonStr = org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+            val obj = org.json.JSONObject(jsonStr)
+            val html = obj.optString("html", "")
+            val finalUrl = obj.optString("url", "")
+            val cards = obj.optJSONArray("cards")?.toString().orEmpty()
+            if (html.isBlank() && cards.isBlank()) null
+            else WebViewFetchPayload(finalUrl = finalUrl, html = html, domJson = cards)
+        }.getOrNull()
     }
 
     companion object {
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        private val DOM_CHECK_SCRIPT = """
+            (function(){
+              var t = (document.title || '').toLowerCase();
+              var b = (document.body && document.body.innerText ? document.body.innerText.slice(0, 600) : '').toLowerCase();
+              if (t.indexOf('just a moment') !== -1 || t.indexOf('attention required') !== -1 || b.indexOf('checking your browser') !== -1 || document.getElementById('challenge-form')) {
+                return 'CHALLENGE';
+              }
+              var els = document.querySelectorAll('article, figure, .bge, .ls4, .ls2, .gmr-item-module, .grid-item, .movie-item, .mega-item, .card');
+              var imgs = document.querySelectorAll('a img');
+              var count = Math.max(els.length, imgs.length);
+              return 'READY:' + count;
+            })();
+        """.trimIndent()
+
+        private val DOM_SNAPSHOT_SCRIPT = """
+            (function(){
+              var cards = [];
+              var seen = {};
+              var nodes = document.querySelectorAll('article, figure, .bge, .ls4, .ls2, .gmr-item-module, .grid-item, .movie-item, .mega-item, .post-item, .card');
+              var pushNode = function(node, anchorOverride) {
+                var a = anchorOverride || node.querySelector('a[href]');
+                if (!a || !a.href) return;
+                var href = a.href;
+                if (!href || href.indexOf('javascript:') === 0 || href.indexOf('#') === 0) return;
+                if (/\/(genre|country|year|tag|author|login|register|dmca|privacy|page)\b/i.test(href) && href.length < 48) return;
+                if (seen[href]) return;
+                var imgEl = node.querySelector('img');
+                var poster = '';
+                if (imgEl) {
+                  poster = imgEl.getAttribute('data-src') || imgEl.getAttribute('data-lazy-src') || imgEl.getAttribute('src') || '';
+                }
+                var hEl = node.querySelector('h1,h2,h3,h4,figcaption,.title,.judul,.entry-title');
+                var title = (hEl && hEl.textContent) || a.getAttribute('title') || (imgEl && imgEl.getAttribute('alt')) || a.textContent || '';
+                title = title.replace(/\s+/g, ' ').trim();
+                if (!title || title.length < 2) return;
+                if (!poster && (!hEl || title.length > 100)) return;
+                seen[href] = true;
+                var ratingEl = node.querySelector('.rating,.score,.imdb');
+                cards.push({
+                  href: href,
+                  title: title,
+                  poster: poster,
+                  score: ratingEl ? (ratingEl.textContent || '').trim() : ''
+                });
+              };
+              nodes.forEach(function(n){ pushNode(n, null); });
+              if (cards.length < 3) {
+                document.querySelectorAll('a[href]').forEach(function(a){
+                  if (a.querySelector('img')) pushNode(a, a);
+                });
+              }
+              return JSON.stringify({
+                url: location.href,
+                html: document.documentElement ? document.documentElement.outerHTML : '',
+                cards: cards.slice(0, 30)
+              });
+            })();
+        """.trimIndent()
+
+        private fun isChallengePage(html: String): Boolean {
+            return (html.contains("Just a moment", ignoreCase = true) &&
+                html.contains("cloudflare", ignoreCase = true)) ||
+                html.contains("cf-browser-verification", ignoreCase = true) ||
+                html.contains("Checking your browser before accessing", ignoreCase = true)
+        }
 
         private val ARTICLE_BS_REGEX = Regex(
             """<article[^>]*class="[^"]*\bbs\b[^"]*"[^>]*>(.*?)</article>""",
@@ -189,23 +445,42 @@ class WatchDiscoveryRepository {
             """<article\b[^>]*>(.*?)</article>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
-        private val LS4_REGEX = Regex(
-            """<article[^>]*class="[^"]*\bls4\b[^"]*"[^>]*>(.*?)</article>""",
+        private val FIGURE_GENERIC_REGEX = Regex(
+            """<figure\b[^>]*>(.*?)</figure>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val CARD_DIV_REGEX = Regex(
+            """<div[^>]*class="[^"]*\b(?:grid-item|movie-item|drama-item|video-item|gmr-item-module|gmr-box-content|mega-item|post-item|item-article)\b[^"]*"[^>]*>(.*?)</div>\s*(?:</div>)?""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val ANCHOR_WITH_IMG_REGEX = Regex(
+            """<a\b([^>]*href\s*=\s*["']([^"']+)["'][^>]*)>((?:(?!</a>).)*?<img\b[^>]*>(?:(?!</a>).)*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val LS4_OR_LS2_REGEX = Regex(
+            """<article[^>]*class="[^"]*\b(?:ls4|ls2)\b[^"]*"[^>]*>(.*?)</article>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        private val BGE_OPEN_REGEX = Regex(
+            """<div[^>]*class\s*=\s*["'][^"']*\bbge\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE
         )
         private val HREF_REGEX = Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         private val TITLE_ATTR_REGEX = Regex("""title\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        private val DATA_SRC_REGEX = Regex("""data-src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val ALT_ATTR_REGEX = Regex("""alt\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val DATA_SRC_REGEX = Regex("""data-(?:lazy-)?src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         private val SRC_REGEX = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         private val TYPEZ_REGEX = Regex("""class="[^"]*typez[^"]*"[^>]*>(.*?)</div>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val EPX_REGEX = Regex("""class="[^"]*epx[^"]*"[^>]*>(.*?)</span>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val H4_A_REGEX = Regex("""<h4[^>]*>\s*<a[^>]*>(.*?)</a>\s*</h4>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val H3_REGEX = Regex("""<h3[^>]*>(.*?)</h3>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val H2_REGEX = Regex("""<h2[^>]*>(.*?)</h2>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val FIGCAPTION_REGEX = Regex("""<figcaption[^>]*>(.*?)</figcaption>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val LS4S_REGEX = Regex("""<span[^>]*class="[^"]*\bls4s\b[^"]*"[^>]*>(.*?)</span>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val TPE_INF_REGEX = Regex("""<div[^>]*class="[^"]*\btpe1_inf\b[^"]*"[^>]*>(.*?)</div>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        private val RATING_REGEX = Regex("""(\d\.\d|\d{1,2}\.\d)""")
+        private val RATING_REGEX = Regex("""\b(\d\.\d|10\.0)\b""")
         private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+        private val NAV_URL_FILTER_REGEX = Regex("""/(?:genre|country|year|tag|category|author|login|register|dmca|privacy|terms)/?""", RegexOption.IGNORE_CASE)
 
         fun parseSamehadakuHtml(
             html: String,
@@ -215,7 +490,10 @@ class WatchDiscoveryRepository {
             val base = "https://samehadaku.li"
             val items = mutableListOf<WatchItem>()
             val seen = LinkedHashSet<String>()
-            ARTICLE_BS_REGEX.findAll(html).forEach { match ->
+            val matches = ARTICLE_BS_REGEX.findAll(html).toList().ifEmpty {
+                ARTICLE_GENERIC_REGEX.findAll(html).toList()
+            }
+            matches.forEach { match ->
                 val block = match.groupValues[1]
                 val rawHref = HREF_REGEX.find(block)?.groupValues?.get(1)?.trim().orEmpty()
                 val detailUrl = resolveAbsoluteUrl(base, rawHref) ?: return@forEach
@@ -223,6 +501,7 @@ class WatchDiscoveryRepository {
 
                 val rawTitle = TITLE_ATTR_REGEX.find(block)?.groupValues?.get(1)
                     ?: H2_REGEX.find(block)?.groupValues?.get(1)
+                    ?: H3_REGEX.find(block)?.groupValues?.get(1)
                     ?: ""
                 val title = cleanHtmlText(rawTitle)
                 if (title.isBlank()) return@forEach
@@ -264,8 +543,8 @@ class WatchDiscoveryRepository {
             val items = mutableListOf<WatchItem>()
             val seen = LinkedHashSet<String>()
 
-            // 1. Komiku main page (<article class="ls4">)
-            LS4_REGEX.findAll(html).forEach { match ->
+            // 1. Komiku main page (<article class="ls4"> or <article class="ls2">)
+            LS4_OR_LS2_REGEX.findAll(html).forEach { match ->
                 val block = match.groupValues[1]
                 val rawHref = HREF_REGEX.find(block)?.groupValues?.get(1)?.trim().orEmpty()
                 val detailUrl = resolveAbsoluteUrl(base, rawHref) ?: return@forEach
@@ -273,6 +552,7 @@ class WatchDiscoveryRepository {
 
                 val title = cleanHtmlText(
                     H4_A_REGEX.find(block)?.groupValues?.get(1)
+                        ?: H3_REGEX.find(block)?.groupValues?.get(1)
                         ?: TITLE_ATTR_REGEX.find(block)?.groupValues?.get(1).orEmpty()
                 )
                 if (title.isBlank()) return@forEach
@@ -303,15 +583,19 @@ class WatchDiscoveryRepository {
 
             if (items.isNotEmpty()) return items.take(24)
 
-            // 2. Komiku search / pustaka (<div class="bge">)
-            val chunks = html.split("""<div class="bge">""").drop(1)
-            for (chunk in chunks) {
-                val block = chunk.take(2600)
+            // 2. Komiku search / pustaka / api.komiku.org (<div class="bge">)
+            val bgeChunks = BGE_OPEN_REGEX.split(html).drop(1)
+            for (chunk in bgeChunks) {
+                val block = chunk.take(2800)
                 val rawHref = HREF_REGEX.find(block)?.groupValues?.get(1)?.trim().orEmpty()
                 val detailUrl = resolveAbsoluteUrl(base, rawHref) ?: continue
                 if (!seen.add(detailUrl)) continue
 
-                val title = cleanHtmlText(H3_REGEX.find(block)?.groupValues?.get(1).orEmpty())
+                val title = cleanHtmlText(
+                    H3_REGEX.find(block)?.groupValues?.get(1)
+                        ?: H4_A_REGEX.find(block)?.groupValues?.get(1)
+                        ?: TITLE_ATTR_REGEX.find(block)?.groupValues?.get(1).orEmpty()
+                )
                 if (title.isBlank()) continue
 
                 val rawImg = DATA_SRC_REGEX.find(block)?.groupValues?.get(1)
@@ -349,31 +633,35 @@ class WatchDiscoveryRepository {
         ): List<WatchItem> {
             val items = mutableListOf<WatchItem>()
             val seen = LinkedHashSet<String>()
+            val defaultSubtitle = if (pluginId == "nontondrama") "Drama" else "Film"
 
-            ARTICLE_GENERIC_REGEX.findAll(html).forEach { match ->
-                val block = match.groupValues[1]
+            fun tryAddBlock(block: String) {
                 val rawHref = HREF_REGEX.find(block)?.groupValues?.get(1)?.trim().orEmpty()
-                val detailUrl = resolveAbsoluteUrl(baseUrl, rawHref) ?: return@forEach
-                if (!seen.add(detailUrl)) return@forEach
+                val detailUrl = resolveAbsoluteUrl(baseUrl, rawHref) ?: return
+                if (NAV_URL_FILTER_REGEX.containsMatchIn(detailUrl) && detailUrl.length < baseUrl.length + 28) return
 
                 val rawTitle = H3_REGEX.find(block)?.groupValues?.get(1)
                     ?: H2_REGEX.find(block)?.groupValues?.get(1)
+                    ?: FIGCAPTION_REGEX.find(block)?.groupValues?.get(1)
+                    ?: H4_A_REGEX.find(block)?.groupValues?.get(1)
                     ?: TITLE_ATTR_REGEX.find(block)?.groupValues?.get(1)
+                    ?: ALT_ATTR_REGEX.find(block)?.groupValues?.get(1)
                     ?: ""
                 val title = cleanHtmlText(rawTitle)
-                if (title.isBlank()) return@forEach
+                if (title.isBlank() || title.length < 2) return
 
                 val rawImg = DATA_SRC_REGEX.find(block)?.groupValues?.get(1)
                     ?: SRC_REGEX.find(block)?.groupValues?.get(1)
                     ?: ""
                 val poster = resolveAbsoluteUrl(baseUrl, unescapeHtml(rawImg)).orEmpty()
-                val ratingMatch = RATING_REGEX.find(cleanHtmlText(block))?.groupValues?.get(1).orEmpty()
+                if (!seen.add(detailUrl)) return
 
+                val ratingMatch = RATING_REGEX.find(cleanHtmlText(block))?.groupValues?.get(1).orEmpty()
                 items.add(
                     WatchItem(
                         id = "${pluginId}_${detailUrl.hashCode()}",
                         title = title,
-                        subtitle = if (pluginId == "nontondrama") "Drama" else "Film",
+                        subtitle = defaultSubtitle,
                         posterUrl = poster,
                         pluginId = pluginId,
                         category = category,
@@ -382,7 +670,94 @@ class WatchDiscoveryRepository {
                     )
                 )
             }
+
+            ARTICLE_GENERIC_REGEX.findAll(html).forEach { tryAddBlock(it.groupValues[1]) }
+            if (items.size < 3) {
+                FIGURE_GENERIC_REGEX.findAll(html).forEach { tryAddBlock(it.groupValues[1]) }
+            }
+            if (items.size < 3) {
+                CARD_DIV_REGEX.findAll(html).forEach { tryAddBlock(it.groupValues[1]) }
+            }
+            if (items.size < 3) {
+                ANCHOR_WITH_IMG_REGEX.findAll(html).forEach { match ->
+                    val attrs = match.groupValues[1]
+                    val rawHref = match.groupValues[2].trim()
+                    val inner = match.groupValues[3]
+                    val detailUrl = resolveAbsoluteUrl(baseUrl, rawHref) ?: return@forEach
+                    if (NAV_URL_FILTER_REGEX.containsMatchIn(detailUrl)) return@forEach
+                    val title = cleanHtmlText(
+                        TITLE_ATTR_REGEX.find(attrs)?.groupValues?.get(1)
+                            ?: ALT_ATTR_REGEX.find(inner)?.groupValues?.get(1)
+                            ?: H3_REGEX.find(inner)?.groupValues?.get(1)
+                            ?: ""
+                    )
+                    if (title.isBlank() || title.length < 2 || title.equals("logo", true)) return@forEach
+                    val rawImg = DATA_SRC_REGEX.find(inner)?.groupValues?.get(1)
+                        ?: SRC_REGEX.find(inner)?.groupValues?.get(1)
+                        ?: ""
+                    val poster = resolveAbsoluteUrl(baseUrl, unescapeHtml(rawImg)).orEmpty()
+                    if (poster.isBlank() || poster.contains("logo", true)) return@forEach
+                    if (!seen.add(detailUrl)) return@forEach
+                    items.add(
+                        WatchItem(
+                            id = "${pluginId}_${detailUrl.hashCode()}",
+                            title = title,
+                            subtitle = defaultSubtitle,
+                            posterUrl = poster,
+                            pluginId = pluginId,
+                            category = category,
+                            score = "",
+                            detailUrl = detailUrl
+                        )
+                    )
+                }
+            }
             return items.take(24)
+        }
+
+        private fun parseWebViewDomCards(
+            domJson: String,
+            baseUrl: String,
+            pluginId: String,
+            category: String
+        ): List<WatchItem> {
+            if (domJson.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(domJson)
+                val out = mutableListOf<WatchItem>()
+                val seen = LinkedHashSet<String>()
+                val defaultSub = when (pluginId) {
+                    "nontondrama" -> "Drama"
+                    "komiku" -> "Komik"
+                    "samehadaku" -> "Anime"
+                    else -> "Film"
+                }
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val href = resolveAbsoluteUrl(baseUrl, obj.optString("href", "")) ?: continue
+                    if (!seen.add(href)) continue
+                    val title = cleanHtmlText(obj.optString("title", ""))
+                    if (title.isBlank() || title.length < 2) continue
+                    val posterRaw = unescapeHtml(obj.optString("poster", ""))
+                    val poster = resolveAbsoluteUrl(baseUrl, posterRaw)
+                        ?.takeIf { !it.endsWith("lazy.jpg", true) }
+                        .orEmpty()
+                    val score = RATING_REGEX.find(obj.optString("score", ""))?.groupValues?.get(1).orEmpty()
+                    out.add(
+                        WatchItem(
+                            id = "${pluginId}_${href.hashCode()}",
+                            title = title,
+                            subtitle = defaultSub,
+                            posterUrl = poster,
+                            pluginId = pluginId,
+                            category = category,
+                            score = score,
+                            detailUrl = href
+                        )
+                    )
+                }
+                out.take(24)
+            }.getOrDefault(emptyList())
         }
 
         private fun resolveAbsoluteUrl(baseUrl: String, raw: String): String? {

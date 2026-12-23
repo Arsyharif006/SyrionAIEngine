@@ -291,7 +291,7 @@ fun SettingsScreen(
             )
             SettingsToggleCard(
                 title = "Mesin AI Offline",
-                subtitle = "Aktifkan asisten Qwen offline (tanpa API key)",
+                subtitle = "Aktifkan atau matikan mesin AI offline Syrion",
                 checked = prefs.aiEngineEnabled,
                 onCheckedChange = onToggleAiEngine
             )
@@ -305,7 +305,7 @@ fun SettingsScreen(
                     .clickable { onOpenAiPicker() }
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Model AI Offline (Qwen)", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
+                    Text("Model AI Offline", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = com.example.ai.findAiModelSpec(prefs.selectedAiModelId).label,

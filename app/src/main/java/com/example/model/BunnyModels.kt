@@ -202,6 +202,22 @@ data class ChatMessage(
     val attachments: List<ChatAttachment> = emptyList()
 )
 
+enum class AiModelFamily(val label: String) {
+    QWEN("Qwen"),
+    LLAMA("Llama 3.2"),
+    GEMMA("Gemma"),
+    CUSTOM("Lokal")
+}
+
+enum class AiPromptFormat {
+    CHATML,
+    QWEN3_THINKING,
+    LLAMA3,
+    GEMMA2,
+    GEMMA3,
+    GEMMA4
+}
+
 @Immutable
 data class AiModelSpec(
     val modelId: String,
@@ -212,7 +228,9 @@ data class AiModelSpec(
     val downloadUrl: String = "",
     val sizeBytes: Long = 0L,
     val isQwen3: Boolean = false,
-    val contextSize: Int = 3072
+    val contextSize: Int = 3072,
+    val family: AiModelFamily = AiModelFamily.QWEN,
+    val promptFormat: AiPromptFormat = if (isQwen3) AiPromptFormat.QWEN3_THINKING else AiPromptFormat.CHATML
 )
 
 enum class OfflineModelStatus {
@@ -302,5 +320,95 @@ enum class AppTab {
     DOWNLOADS,
     DOKUMEN,
     TONTON,
+    APP_CONTROL,
     SETTINGS
 }
+
+enum class AppControlCategory(
+    val storageKey: String,
+    val label: String,
+    val shortLabel: String
+) {
+    SOCIAL("social", "Media Sosial", "Sosial"),
+    ENTERTAINMENT("entertainment", "Hiburan & Video", "Hiburan"),
+    GAMES("games", "Game", "Game"),
+    SHOPPING("shopping", "Belanja", "Belanja"),
+    PRODUCTIVITY("productivity", "Produktivitas", "Kerja"),
+    OTHER("other", "Lainnya", "Lainnya");
+
+    companion object {
+        fun fromKey(raw: String?): AppControlCategory {
+            return entries.firstOrNull { it.storageKey.equals(raw, ignoreCase = true) } ?: OTHER
+        }
+    }
+}
+
+@Immutable
+data class CategoryLimitRule(
+    val category: AppControlCategory,
+    val dailyLimitMinutes: Int = 0,
+    val unlockHour: Int = 7,
+    val unlockMinute: Int = 0,
+    val manualLockUntilMillis: Long = 0L,
+    val limitLockUntilMillis: Long = 0L
+)
+
+@Immutable
+data class AppLimitRule(
+    val packageName: String,
+    val appLabel: String,
+    val category: AppControlCategory = AppControlCategory.OTHER,
+    val dailyLimitMinutes: Int = 0,
+    val unlockHour: Int = 7,
+    val unlockMinute: Int = 0,
+    val manualLockUntilMillis: Long = 0L,
+    val limitLockUntilMillis: Long = 0L
+)
+
+@Immutable
+data class AppUsageSummary(
+    val packageName: String,
+    val appLabel: String,
+    val category: AppControlCategory,
+    val todayUsageMillis: Long,
+    val dailyLimitMinutes: Int,
+    val categoryLimitMinutes: Int,
+    val unlockHour: Int,
+    val unlockMinute: Int,
+    val isLocked: Boolean,
+    val isManualLock: Boolean,
+    val lockReason: String,
+    val lockedUntilMillis: Long
+)
+
+@Immutable
+data class CategoryUsageSummary(
+    val category: AppControlCategory,
+    val appCount: Int,
+    val todayUsageMillis: Long,
+    val dailyLimitMinutes: Int,
+    val unlockHour: Int,
+    val unlockMinute: Int,
+    val isLocked: Boolean,
+    val lockedUntilMillis: Long
+)
+
+@Immutable
+data class DailyUsageBar(
+    val dayLabel: String,
+    val dateMillis: Long,
+    val totalMillis: Long
+)
+
+@Immutable
+data class AppBlockCheckResult(
+    val blocked: Boolean,
+    val packageName: String = "",
+    val appLabel: String = "",
+    val category: AppControlCategory = AppControlCategory.OTHER,
+    val reason: String = "",
+    val todayUsageMillis: Long = 0L,
+    val limitMinutes: Int = 0,
+    val unlockAtMillis: Long = 0L
+)
+

@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,7 +12,6 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -55,35 +53,25 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.FileOpen
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -109,17 +97,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
-import com.example.ai.CUSTOM_LOCAL_GGUF_MODEL_ID
 import com.example.ai.OfflineModelManager
 import com.example.ai.findAiModelSpec
 import com.example.audio.AudioPlaybackState
 import com.example.model.AiRecommendedTrack
 import com.example.model.BrowserPageContext
-import com.example.model.ChatAttachment
-import com.example.model.ChatAttachmentType
 import com.example.model.ChatMessage
 import com.example.model.OfflineModelState
 import com.example.model.OfflineModelStatus
+import com.example.ui.components.FormattedAiMessageText
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
@@ -133,32 +119,13 @@ import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
 import com.example.ui.theme.SyrionElectricBlue
 import com.example.ui.theme.SyrionMidnightAccent
-import java.io.File
-
-private val SUPPORTED_CHAT_DOCUMENT_MIME_TYPES = arrayOf(
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.oasis.opendocument.presentation",
-    "application/vnd.oasis.opendocument.spreadsheet",
-    "application/rtf",
-    "text/rtf",
-    "text/plain",
-    "text/csv",
-    "text/markdown"
-)
 
 @Composable
 fun ChatAiScreen(
     messages: List<ChatMessage>,
-    pendingAttachments: List<ChatAttachment> = emptyList(),
     activeModelId: String,
     activeModelState: OfflineModelState? = null,
+    aiEngineEnabled: Boolean = true,
     isGenerating: Boolean,
     errorMessage: String?,
     activePageContext: BrowserPageContext?,
@@ -168,15 +135,12 @@ fun ChatAiScreen(
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
     onCancelGeneration: () -> Unit = {},
-    onAttachPhoto: (Uri) -> Unit = {},
-    onAttachPdf: (Uri) -> Unit = {},
-    onRemoveAttachment: (String) -> Unit = {},
+    onEnableAiEngine: () -> Unit = {},
     onClearChat: () -> Unit,
     onClearPageContext: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onDownloadActiveModel: () -> Unit = {},
     onCancelModelDownload: () -> Unit = {},
-    onImportLocalGguf: (Uri) -> Unit = {},
     onPauseWakeWordForStt: (Boolean) -> Unit,
     onPlayAiTrack: (AiRecommendedTrack, List<AiRecommendedTrack>) -> Unit,
     onPlayAllAiTracks: (List<AiRecommendedTrack>) -> Unit,
@@ -414,32 +378,6 @@ fun ChatAiScreen(
         }
     }
 
-    var showAttachMenu by remember { mutableStateOf(false) }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            onAttachPhoto(uri)
-        }
-    }
-
-    val pdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onAttachPdf(uri)
-        }
-    }
-
-    val ggufPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onImportLocalGguf(uri)
-        }
-    }
-
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -570,7 +508,51 @@ fun ChatAiScreen(
 
         val activeSpec = remember(activeModelId) { findAiModelSpec(activeModelId) }
         val isModelReady = activeModelState?.status == OfflineModelStatus.READY
-        if (!isModelReady) {
+        if (!aiEngineEnabled) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = BunnySurface,
+                border = BorderStroke(1.dp, BunnyDanger.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("chat_ai_disabled_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "AI Offline Nonaktif",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BunnyWhite
+                        )
+                        Text(
+                            text = "Nyalakan kembali AI Offline untuk mulai mengirim prompt.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BunnyTextSecondary
+                        )
+                    }
+                    Button(
+                        onClick = onEnableAiEngine,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BunnyWhite,
+                            contentColor = BunnyBlack
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("chat_enable_ai_button")
+                    ) {
+                        Text("Aktifkan")
+                    }
+                }
+            }
+        } else if (!isModelReady) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = BunnySurface,
@@ -613,54 +595,33 @@ fun ChatAiScreen(
                         )
                     } else {
                         Text(
-                            text = "${activeSpec.label} (Offline Tanpa API Key)",
+                            text = "${activeSpec.label} (Offline)",
                             style = MaterialTheme.typography.titleSmall,
                             color = BunnyWhite
                         )
                         Text(
                             text = activeModelState?.errorMessage?.takeIf { activeModelState.status == OfflineModelStatus.ERROR }
-                                ?: "Unduh sekali di perangkat untuk ngobrol & ringkas dokumen 100% offline. Perintah putar lagu & buka aplikasi tetap langsung aktif.",
+                                ?: "Unduh sekali di perangkat untuk ngobrol tanpa internet. Pencarian lagu & perintah aplikasi langsung aktif.",
                             style = MaterialTheme.typography.bodySmall,
                             color = BunnyTextSecondary
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Button(
+                            onClick = onDownloadActiveModel,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BunnyWhite,
+                                contentColor = BunnyBlack
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("chat_download_model_button")
                         ) {
-                            if (activeSpec.modelId != CUSTOM_LOCAL_GGUF_MODEL_ID) {
-                                Button(
-                                    onClick = onDownloadActiveModel,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = BunnyWhite,
-                                        contentColor = BunnyBlack
-                                    ),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("chat_download_model_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Download,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text("Unduh (${OfflineModelManager.formatBytesHuman(activeSpec.sizeBytes)})")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { ggufPickerLauncher.launch(arrayOf("*/*")) },
-                                border = BorderStroke(1.dp, BunnyBorderBright),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BunnyWhite),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FileOpen,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Impor .gguf")
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Unduh (${OfflineModelManager.formatBytesHuman(activeSpec.sizeBytes)})")
                         }
                     }
                 }
@@ -729,17 +690,6 @@ fun ChatAiScreen(
                         }
                     }
 
-                    if (msg.isUser && msg.attachments.isNotEmpty()) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.widthIn(max = 316.dp)
-                        ) {
-                            items(msg.attachments, key = { it.id }) { att ->
-                                ChatSentAttachmentChip(attachment = att)
-                            }
-                        }
-                    }
-
                     Surface(
                         shape = RoundedCornerShape(
                             topStart = 18.dp,
@@ -769,10 +719,10 @@ fun ChatAiScreen(
                                     )
                                 }
                             } else {
-                                Text(
+                                FormattedAiMessageText(
                                     text = msg.text,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = if (msg.isUser) BunnyBlack else BunnyTextPrimary
+                                    textColor = if (msg.isUser) BunnyBlack else BunnyTextPrimary,
+                                    isUser = msg.isUser
                                 )
                             }
                         }
@@ -794,11 +744,16 @@ fun ChatAiScreen(
         // Quick Prompts (visible when conversation is fresh or user wants instant music/library/app actions)
         val prompts = remember(libraryCount, playback.currentTrack) {
             buildList {
+                add("Buka kontrol aplikasi")
+                add("Kunci Instagram sampai besok jam 7")
+                add("Set alarm jam 5 pagi besok label Sahur")
+                add("Set timer 15 menit buat masak mie")
+                add("Buka daftar alarm")
+                add("Arahkan ke kampus")
+                add("Cari SPBU terdekat di Maps")
+                add("Ambil screenshot layar ini")
                 add("Buka WhatsApp dan buka chat dari Ibu")
-                add("Ketikkan Halo Bro, apa kabar?")
                 add("Buka Instagram dan buka tab Reels")
-                add("Scroll Reels")
-                add("Tutup semua tab")
                 add("Setelkan lagu In Another Life")
                 add("Buka YouTube lalu search channel droomp")
                 if (libraryCount > 0) {
@@ -809,7 +764,7 @@ fun ChatAiScreen(
                 }
             }
         }
-        if (messages.size <= 2 && !isGenerating) {
+        if (aiEngineEnabled && messages.size <= 2 && !isGenerating) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -922,8 +877,8 @@ fun ChatAiScreen(
             }
         }
 
-        // Unified Single-Container Input Composer (Attach + Chat Input + Mic + Send)
-        val canSend = (input.isNotBlank() || pendingAttachments.isNotEmpty()) && !isGenerating
+        // Text-Only Input Composer (Input + Mic + Send)
+        val canSend = aiEngineEnabled && input.isNotBlank() && !isGenerating
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -936,8 +891,8 @@ fun ChatAiScreen(
                 border = BorderStroke(
                     width = 1.dp,
                     color = when {
+                        !aiEngineEnabled -> BunnyBorder.copy(alpha = 0.45f)
                         isSttListening -> SyrionElectricBlue
-                        pendingAttachments.isNotEmpty() -> BunnyBorderBright
                         else -> BunnyBorder
                     }
                 ),
@@ -946,318 +901,131 @@ fun ChatAiScreen(
                     .widthIn(max = 560.dp)
                     .testTag("chat_unified_composer")
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (pendingAttachments.isNotEmpty()) {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(pendingAttachments, key = { it.id }) { att ->
-                                PendingAttachmentChip(
-                                    attachment = att,
-                                    onRemove = { onRemoveAttachment(att.id) }
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = BunnyBorder.copy(alpha = 0.65f))
-                    }
-
-                    Row(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .weight(1f)
+                            .heightIn(min = 38.dp, max = 104.dp)
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Box {
-                            IconButton(
-                                onClick = { showAttachMenu = true },
-                                modifier = Modifier.testTag("chat_attach_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.AttachFile,
-                                    contentDescription = "Lampirkan foto atau dokumen",
-                                    tint = if (pendingAttachments.isNotEmpty()) SyrionElectricBlue else BunnyTextSecondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showAttachMenu,
-                                onDismissRequest = { showAttachMenu = false },
-                                containerColor = BunnySurfaceElevated
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Pilih Foto", color = BunnyWhite) },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Image, contentDescription = null, tint = SyrionElectricBlue)
-                                    },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text("Pilih Dokumen", color = BunnyWhite)
-                                            Text(
-                                                "PDF, Word, PPTX, Excel, TXT",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = BunnyTextSecondary
-                                            )
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Description, contentDescription = null, tint = BunnyWhite)
-                                    },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        pdfPickerLauncher.launch(SUPPORTED_CHAT_DOCUMENT_MIME_TYPES)
-                                    }
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 38.dp, max = 104.dp)
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (input.isEmpty()) {
-                                Text(
-                                    text = if (activePageContext != null) {
-                                        "Tanya halaman ini..."
-                                    } else if (pendingAttachments.isNotEmpty()) {
-                                        "Tanya soal lampiran ini..."
-                                    } else {
-                                        "Ketik atau bicara..."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = BunnyTextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            BasicTextField(
-                                value = input,
-                                onValueChange = { input = it },
-                                maxLines = 4,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = BunnyWhite),
-                                cursorBrush = SolidColor(BunnyWhite),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("chat_input_field")
+                        if (input.isEmpty()) {
+                            Text(
+                                text = when {
+                                    !aiEngineEnabled -> "AI Offline nonaktif — aktifkan untuk mengirim prompt"
+                                    activePageContext != null -> "Tanya halaman ini..."
+                                    else -> "Ketik pertanyaan atau cari lagu..."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = BunnyTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        BasicTextField(
+                            value = input,
+                            onValueChange = { if (aiEngineEnabled) input = it },
+                            enabled = aiEngineEnabled,
+                            maxLines = 4,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = if (aiEngineEnabled) BunnyWhite else BunnyTextSecondary
+                            ),
+                            cursorBrush = SolidColor(BunnyWhite),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_input_field")
+                        )
+                    }
 
-                        IconButton(
-                            onClick = {
-                                if (isSttListening) {
-                                    stopManualStt()
+                    IconButton(
+                        onClick = {
+                            if (!aiEngineEnabled) return@IconButton
+                            if (isSttListening) {
+                                stopManualStt()
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    startManualStt()
                                 } else {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) {
-                                        startManualStt()
-                                    } else {
-                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 }
-                            },
-                            modifier = Modifier.testTag("chat_mic_button")
+                            }
+                        },
+                        enabled = aiEngineEnabled,
+                        modifier = Modifier.testTag("chat_mic_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (isSttListening) BunnyDanger else BunnySurfaceElevated),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isSttListening) Icons.Filled.Stop else Icons.Outlined.Mic,
+                                contentDescription = if (isSttListening) "Hentikan suara" else "Bicara ke Chat AI",
+                                tint = if (aiEngineEnabled) BunnyWhite else BunnyTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    if (isGenerating) {
+                        IconButton(
+                            onClick = onCancelGeneration,
+                            modifier = Modifier.testTag("chat_stop_button")
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(if (isSttListening) BunnyDanger else BunnySurfaceElevated),
+                                    .background(BunnyDanger),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (isSttListening) Icons.Filled.Stop else Icons.Outlined.Mic,
-                                    contentDescription = if (isSttListening) "Hentikan suara" else "Bicara ke Chat AI",
+                                    imageVector = Icons.Filled.Stop,
+                                    contentDescription = "Hentikan jawaban AI",
                                     tint = BunnyWhite,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
-
-                        if (isGenerating) {
-                            IconButton(
-                                onClick = onCancelGeneration,
-                                modifier = Modifier.testTag("chat_stop_button")
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(BunnyDanger),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Stop,
-                                        contentDescription = "Hentikan jawaban AI",
-                                        tint = BunnyWhite,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                    } else {
+                        IconButton(
+                            onClick = {
+                                if (canSend) {
+                                    onSendMessage(input)
+                                    input = ""
                                 }
-                            }
-                        } else {
-                            IconButton(
-                                onClick = {
-                                    if (canSend) {
-                                        onSendMessage(input)
-                                        input = ""
-                                    }
-                                },
-                                enabled = canSend,
-                                modifier = Modifier.testTag("chat_send_button")
+                            },
+                            enabled = canSend,
+                            modifier = Modifier.testTag("chat_send_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (canSend) BunnyWhite else BunnySurfaceElevated),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(if (canSend) BunnyWhite else BunnySurfaceElevated),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.Send,
-                                        contentDescription = "Kirim",
-                                        tint = if (canSend) BunnyBlack else BunnyTextSecondary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                                    contentDescription = "Kirim",
+                                    tint = if (canSend) BunnyBlack else BunnyTextSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PendingAttachmentChip(
-    attachment: ChatAttachment,
-    onRemove: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = BunnySurfaceElevated,
-        border = BorderStroke(1.dp, BunnyBorderBright)
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (attachment.type == ChatAttachmentType.IMAGE) {
-                AsyncImage(
-                    model = File(attachment.localPath),
-                    contentDescription = attachment.displayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
-            } else {
-                Icon(
-                    imageVector = if (attachment.type == ChatAttachmentType.PDF) {
-                        Icons.Outlined.PictureAsPdf
-                    } else {
-                        Icons.Outlined.Description
-                    },
-                    contentDescription = null,
-                    tint = SyrionElectricBlue,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Text(
-                text = attachment.displayName,
-                style = MaterialTheme.typography.labelSmall,
-                color = BunnyWhite,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 120.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onRemove),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Hapus lampiran ${attachment.displayName}",
-                    tint = BunnyTextSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChatSentAttachmentChip(attachment: ChatAttachment) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = BunnySurfaceElevated,
-        border = BorderStroke(1.dp, BunnyBorderBright)
-    ) {
-        if (attachment.type == ChatAttachmentType.IMAGE) {
-            Row(
-                modifier = Modifier.padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                AsyncImage(
-                    model = File(attachment.localPath),
-                    contentDescription = attachment.displayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
-                Text(
-                    text = attachment.displayName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = BunnyTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp)
-                )
-            }
-        } else {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = if (attachment.type == ChatAttachmentType.PDF) {
-                        Icons.Outlined.PictureAsPdf
-                    } else {
-                        Icons.Outlined.Description
-                    },
-                    contentDescription = null,
-                    tint = SyrionElectricBlue,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = attachment.displayName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = BunnyWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 150.dp)
-                )
             }
         }
     }

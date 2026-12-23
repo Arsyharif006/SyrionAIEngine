@@ -56,6 +56,7 @@ import com.example.ui.components.CookieSwitcherPopover
 import com.example.ui.components.DownloadLinkSheet
 import com.example.ui.components.OfflineAiModelPickerDialog
 import com.example.ui.components.SyrionDynamicIsland
+import com.example.ui.screens.AppControlScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.ChatAiScreen
 import com.example.ui.screens.DocumentStudioScreen
@@ -81,12 +82,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        sanitizeStaleWebViewSeedFiles()
         enableEdgeToEdge()
         handleIncomingShareIntent(intent)
 
         setContent {
             BunnyTLTheme {
                 BunnyRootApp(viewModel = viewModel)
+            }
+        }
+    }
+
+    private fun sanitizeStaleWebViewSeedFiles() {
+        runCatching {
+            val dataDirPath = applicationInfo?.dataDir ?: return
+            val webViewDir = java.io.File(dataDirPath, "app_webview")
+            if (!webViewDir.isDirectory) return
+            listOf("variations_seed", "variations_seed_new").forEach { name ->
+                val f = java.io.File(webViewDir, name)
+                if (f.exists() && f.isFile && f.length() == 0L) {
+                    f.delete()
+                }
             }
         }
     }
@@ -115,6 +131,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent?.getStringExtra(AppLockBlockedActivity.EXTRA_OPEN_TAB) == "APP_CONTROL") {
+            viewModel.refreshAppControlAnalytics()
+            viewModel.navigateTo(AppTab.APP_CONTROL)
+        }
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             val urlRegex = Regex("""https?://\S+""")
@@ -172,11 +192,16 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
 
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val offlineModelStates by viewModel.offlineModelStates.collectAsStateWithLifecycle()
-    val pendingChatAttachments by viewModel.pendingChatAttachments.collectAsStateWithLifecycle()
     val isChatGenerating by viewModel.isChatGenerating.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val voiceAssistantState by viewModel.voiceAssistantState.collectAsStateWithLifecycle()
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
+    val appUsageSummaries by viewModel.appUsageSummaries.collectAsStateWithLifecycle()
+    val categoryUsageSummaries by viewModel.categoryUsageSummaries.collectAsStateWithLifecycle()
+    val weeklyUsageBars by viewModel.weeklyUsageBars.collectAsStateWithLifecycle()
+    val totalTodayUsageMillis by viewModel.totalTodayUsageMillis.collectAsStateWithLifecycle()
+    val defaultAppUnlockTime by viewModel.defaultAppUnlockTime.collectAsStateWithLifecycle()
+    val hasUsagePermission by viewModel.hasUsagePermission.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
     var showBrowserUrlBar by remember { mutableStateOf(false) }
@@ -234,14 +259,16 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
                 onNextTrack = { viewModel.audioPlayer.playNext() },
                 onStopPlayback = { viewModel.stopMusicPlayback() },
-                onOpenDocumentStudio = { subTab -> viewModel.openDocumentStudio(subTab) }
+                onOpenDocumentStudio = { subTab -> viewModel.openDocumentStudio(subTab) },
+                lockedAppsCount = appUsageSummaries.count { it.isLocked },
+                todayAppUsageMillis = totalTodayUsageMillis
             )
 
             AppTab.CHAT_AI -> ChatAiScreen(
                 messages = chatMessages,
-                pendingAttachments = pendingChatAttachments,
                 activeModelId = prefs.selectedAiModelId,
                 activeModelState = offlineModelStates[prefs.selectedAiModelId],
+                aiEngineEnabled = prefs.aiEngineEnabled,
                 isGenerating = isChatGenerating,
                 errorMessage = chatError,
                 activePageContext = activePageContext,
@@ -251,15 +278,12 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onBack = { viewModel.navigateBack() },
                 onSendMessage = { viewModel.sendChatMessage(it) },
                 onCancelGeneration = { viewModel.cancelChatGeneration() },
-                onAttachPhoto = { viewModel.attachChatPhoto(it) },
-                onAttachPdf = { viewModel.attachChatPdf(it) },
-                onRemoveAttachment = { viewModel.removePendingChatAttachment(it) },
+                onEnableAiEngine = { viewModel.setAiEngineEnabled(true) },
                 onClearChat = { viewModel.clearChatHistory() },
                 onClearPageContext = { viewModel.clearActivePageContext() },
                 onOpenModelPicker = { viewModel.openAiModelPicker(true) },
                 onDownloadActiveModel = { viewModel.downloadOfflineAiModel(prefs.selectedAiModelId) },
                 onCancelModelDownload = { viewModel.cancelOfflineAiModelDownload(prefs.selectedAiModelId) },
-                onImportLocalGguf = { uri -> viewModel.importLocalGgufModel(uri) },
                 onPauseWakeWordForStt = { viewModel.pauseWakeWordForStt(it) },
                 onPlayAiTrack = { rec, list -> viewModel.playAiRecommendedTrack(rec, list) },
                 onPlayAllAiTracks = { list -> viewModel.playAllAiRecommendedTracks(list) },
@@ -467,6 +491,28 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                     viewModel.openAiModelPicker(true)
                 }
             )
+
+            AppTab.APP_CONTROL -> AppControlScreen(
+                appSummaries = appUsageSummaries,
+                categorySummaries = categoryUsageSummaries,
+                weeklyUsageBars = weeklyUsageBars,
+                totalTodayUsageMillis = totalTodayUsageMillis,
+                defaultUnlockTime = defaultAppUnlockTime,
+                hasUsagePermission = hasUsagePermission,
+                isAccessibilityEnabled = isAccessibilityEnabled,
+                onBack = { viewModel.navigateBack() },
+                onRefresh = { viewModel.refreshAppControlAnalytics() },
+                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
+                onSetGlobalUnlockTime = { h, m -> viewModel.setGlobalAppUnlockTime(h, m) },
+                onAssignAppCategory = { pkg, lbl, cat -> viewModel.assignAppCategory(pkg, lbl, cat) },
+                onSetAppDailyLimit = { pkg, lbl, lim, h, m -> viewModel.setAppDailyLimit(pkg, lbl, lim, h, m) },
+                onLockAppUntilTomorrow = { pkg, lbl, h, m -> viewModel.lockAppUntilTomorrow(pkg, lbl, h, m) },
+                onLockAppForHours = { pkg, lbl, hrs, mins -> viewModel.lockAppForHours(pkg, lbl, hrs, mins) },
+                onUnlockApp = { pkg -> viewModel.unlockAppControl(pkg) },
+                onSetCategoryRule = { cat, lim, h, m -> viewModel.setCategoryLimitRule(cat, lim, h, m) },
+                onLockCategoryUntilTomorrow = { cat, h, m -> viewModel.lockCategoryUntilTomorrow(cat, h, m) },
+                onUnlockCategory = { cat -> viewModel.unlockCategoryControl(cat) }
+            )
             }
         }
 
@@ -568,8 +614,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onSelectModel = { viewModel.setSelectedAiModel(it) },
                 onDownloadModel = { viewModel.downloadOfflineAiModel(it) },
                 onCancelDownload = { viewModel.cancelOfflineAiModelDownload(it) },
-                onDeleteModel = { viewModel.deleteOfflineAiModel(it) },
-                onImportLocalGguf = { uri -> viewModel.importLocalGgufModel(uri) }
+                onDeleteModel = { viewModel.deleteOfflineAiModel(it) }
             )
         }
 

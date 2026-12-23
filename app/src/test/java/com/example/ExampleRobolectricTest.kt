@@ -10,12 +10,16 @@ import com.example.data.OnlineMusicRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.example.assistant.VoiceAssistantUiState
 import com.example.data.MusicStreamProviders
 import com.example.ui.components.SyrionDynamicIsland
@@ -1087,7 +1091,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `files hub tab, browser tab switching, and chat pdf photo attachment prompt work accurately`() {
+  fun `files hub tab, browser tab switching, and chat contextual prompt work accurately`() {
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
     val vm = com.example.viewmodel.BunnyViewModel(app)
 
@@ -1109,38 +1113,29 @@ class ExampleRobolectricTest {
     assertEquals(tab1Id, vm.activeBrowserTabId.value)
     assertEquals("chatgpt", vm.activeSite.value?.id)
 
-    // 3. Multimodal chat attachment context formatting
+    // 3. Text-only contextual prompt includes browser page & music context cleanly
     val aiRepo = com.example.ai.ChatAiRepository()
-    val attachments = listOf(
-      com.example.model.ChatAttachment(
-        id = "att_pdf",
-        displayName = "laporan_tugas.pdf",
-        mimeType = "application/pdf",
-        localPath = "/tmp/laporan_tugas.pdf",
-        sizeBytes = 1024L,
-        type = com.example.model.ChatAttachmentType.PDF
-      ),
-      com.example.model.ChatAttachment(
-        id = "att_img",
-        displayName = "catatan.jpg",
-        mimeType = "image/jpeg",
-        localPath = "/tmp/catatan.jpg",
-        sizeBytes = 2048L,
-        type = com.example.model.ChatAttachmentType.IMAGE
-      )
-    )
     val builtPrompt = aiRepo.buildContextualPrompt(
-      userPrompt = "Tolong jelaskan isi lampiran ini",
-      libraryTracks = emptyList(),
+      userPrompt = "Carikan lagu chill yang mirip",
+      libraryTracks = listOf(
+        com.example.model.MusicTrack(
+          id = "lib_1",
+          title = "Mangu",
+          artist = "Fourtwnty",
+          genre = "Indie"
+        )
+      ),
       playlists = emptyList(),
       currentTrack = null,
-      pageContext = null,
-      attachments = attachments
+      pageContext = com.example.model.BrowserPageContext(
+        title = "Syrion Docs",
+        url = "https://syrion.id/docs",
+        textSnippet = "Dokumentasi resmi aplikasi Syrion."
+      )
     )
-    assertTrue(builtPrompt.contains("laporan_tugas.pdf"))
-    assertTrue(builtPrompt.contains("catatan.jpg"))
-    assertTrue(builtPrompt.contains("PDF"))
-    assertTrue(builtPrompt.contains("Foto"))
+    assertTrue(builtPrompt.contains("Syrion Docs"))
+    assertTrue(builtPrompt.contains("Mangu - Fourtwnty"))
+    assertTrue(builtPrompt.contains("Carikan lagu chill yang mirip"))
   }
 
   @Test
@@ -1383,36 +1378,46 @@ class ExampleRobolectricTest {
     assertTrue(pptxText.contains("[Slide 2]"))
     assertTrue(pptxText.contains("Poin Kedua Analisis"))
 
-    // 3. Verify ChatAiRepository contextual prompt includes DOCUMENT attachments cleanly
+    // 3. Verify ChatAiRepository contextual prompt handles text prompt cleanly
     val aiRepo = com.example.ai.ChatAiRepository()
     val prompt = aiRepo.buildContextualPrompt(
-      userPrompt = "Ringkas dokumen ini",
+      userPrompt = "Ringkas materi algoritma",
       libraryTracks = emptyList(),
       playlists = emptyList(),
       currentTrack = null,
-      pageContext = null,
-      attachments = listOf(
-        com.example.model.ChatAttachment(
-          id = "att_doc",
-          displayName = "materi_kuliah.docx",
-          mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          localPath = docxFile.absolutePath,
-          sizeBytes = docxFile.length(),
-          type = com.example.model.ChatAttachmentType.DOCUMENT
-        )
+      pageContext = com.example.model.BrowserPageContext(
+        title = "materi_kuliah.docx",
+        url = "https://local/materi",
+        textSnippet = docxText
       )
     )
-    assertTrue(prompt.contains("Dokumen: materi_kuliah.docx"))
+    assertTrue(prompt.contains("materi_kuliah.docx"))
+    assertTrue(prompt.contains("Ringkas materi algoritma"))
   }
 
   @Test
-  fun `offline qwen model manager, chatml prompt builder, pdf extractor, and chat banner work accurately`(): Unit = runBlocking {
+  fun `unified syrion offline models, gemma4 gemma3 formats, personalization, music search, toggle off, and markdown tables work accurately`(): Unit = runBlocking {
     val context = ApplicationProvider.getApplicationContext<Context>()
 
-    // 1. Legacy Gemini model IDs migrate cleanly to offline Qwen default
+    // 1. Unified 6 Syrion offline models replace all legacy model IDs cleanly
+    assertEquals(6, com.example.ai.SUPPORTED_AI_MODELS.size)
+    assertEquals(
+      listOf(
+        "syrion-q-3.5-0.8b",
+        "syrion-g-3-1b",
+        "syrion-l-3.2-1b",
+        "syrion-l-3.2-3b",
+        "syrion-q-3.5-4b",
+        "syrion-g-4-e2b"
+      ),
+      com.example.ai.SUPPORTED_AI_MODELS.map { it.modelId }
+    )
+    assertTrue(com.example.ai.SUPPORTED_AI_MODELS.all { it.label.startsWith("Syrion ") && !it.label.contains("Instruct", ignoreCase = true) })
+
     assertEquals(com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID, com.example.ai.normalizeAiModelId("gemini-4-hydrogen"))
+    assertEquals(com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID, com.example.ai.normalizeAiModelId("qwen2.5-0.5b-instruct-q4_k_m"))
     assertEquals(com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID, com.example.ai.normalizeAiModelId(null))
-    assertEquals("qwen3-1.7b-q4_k_m", com.example.ai.normalizeAiModelId("qwen3-1.7b-q4_k_m"))
+    assertEquals("syrion-g-4-e2b", com.example.ai.normalizeAiModelId("syrion-g-4-e2b"))
 
     val prefsRepo = AppPreferencesRepository(context)
     prefsRepo.setSelectedAiModel("gemini-3.5-flash-lite")
@@ -1420,60 +1425,124 @@ class ExampleRobolectricTest {
 
     // 2. OfflineModelManager validates GGUF magic header & deletes cleanly
     val manager = com.example.ai.OfflineModelManager(context)
-    val modelFile = manager.modelFileFor("qwen2.5-0.5b-instruct-q4_k_m")
+    val modelFile = manager.modelFileFor("syrion-q-3.5-0.8b")
     modelFile.parentFile?.mkdirs()
     modelFile.writeText("NOT_A_GGUF_FILE_JUST_HTML_404_PAGE_PADDING_FOR_LENGTH_CHECK_1234567890")
     assertTrue(!com.example.ai.OfflineModelManager.isValidGgufFile(modelFile))
-    assertNull(manager.resolveReadyModelFile("qwen2.5-0.5b-instruct-q4_k_m"))
+    assertNull(manager.resolveReadyModelFile("syrion-q-3.5-0.8b"))
 
     com.example.ai.OfflineModelManager.writeMockGgufHeaderForTest(modelFile)
     assertTrue(com.example.ai.OfflineModelManager.isValidGgufFile(modelFile))
     manager.refreshStates()
     assertEquals(
       com.example.model.OfflineModelStatus.READY,
-      manager.modelStates.value["qwen2.5-0.5b-instruct-q4_k_m"]?.status
+      manager.modelStates.value["syrion-q-3.5-0.8b"]?.status
     )
 
-    assertTrue(manager.deleteModel("qwen2.5-0.5b-instruct-q4_k_m"))
-    assertNull(manager.resolveReadyModelFile("qwen2.5-0.5b-instruct-q4_k_m"))
+    assertTrue(manager.deleteModel("syrion-q-3.5-0.8b"))
+    assertNull(manager.resolveReadyModelFile("syrion-q-3.5-0.8b"))
 
-    // 3. LlamaConfig library class loads cleanly & ChatML / Qwen3 think stripping work accurately
+    // 3. Prompt formats: Qwen 3.5, Llama 3.2, Gemma 3, and Gemma 4 + special token stripping
     val llamaCfg = org.codeshipping.llamakotlin.LlamaConfig(contextSize = 3072, maxTokens = 512)
     assertEquals(3072, llamaCfg.contextSize)
-    val qwen3Spec = com.example.ai.findAiModelSpec("qwen3-0.6b-q4_k_m")
-    val chatMl = com.example.ai.ChatAiRepository.buildQwenChatMlPrompt(
-      spec = qwen3Spec,
-      systemPrompt = "System Syrion",
+    val repo = com.example.ai.ChatAiRepository(manager)
+
+    val qwen35Spec = com.example.ai.findAiModelSpec("syrion-q-3.5-0.8b")
+    val qwenPrompt = com.example.ai.ChatAiRepository.buildPromptForSpec(
+      spec = qwen35Spec,
+      systemPrompt = repo.systemPromptForModel(qwen35Spec.modelId),
       history = listOf(com.example.model.ChatMessage(id = "u1", isUser = true, text = "Halo")),
       currentUserTurn = "Rekomen lagu chill"
     )
-    assertTrue(chatMl.contains("<|im_start|>system"))
-    assertTrue(chatMl.contains("<|im_start|>user\nRekomen lagu chill /no_think"))
-    assertTrue(chatMl.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+    assertTrue(qwenPrompt.contains("<|im_start|>system"))
+    assertTrue(qwenPrompt.contains("<|im_start|>user\nRekomen lagu chill /no_think"))
+    assertTrue(qwenPrompt.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
 
-    val repo = com.example.ai.ChatAiRepository(manager)
+    val llamaSpec = com.example.ai.findAiModelSpec("syrion-l-3.2-3b")
+    val llamaPrompt = com.example.ai.ChatAiRepository.buildPromptForSpec(
+      spec = llamaSpec,
+      systemPrompt = repo.systemPromptForModel(llamaSpec.modelId),
+      history = listOf(com.example.model.ChatMessage(id = "u1", isUser = true, text = "Halo")),
+      currentUserTurn = "Jelaskan AI"
+    )
+    assertTrue(llamaPrompt.startsWith("<|start_header_id|>system<|end_header_id|>"))
+    assertTrue(llamaPrompt.contains("<|start_header_id|>user<|end_header_id|>\n\nJelaskan AI<|eot_id|>"))
+    assertTrue(llamaPrompt.endsWith("<|start_header_id|>assistant<|end_header_id|>\n\n"))
+
+    val gemma3Spec = com.example.ai.findAiModelSpec("syrion-g-3-1b")
+    val gemma3Prompt = com.example.ai.ChatAiRepository.buildPromptForSpec(
+      spec = gemma3Spec,
+      systemPrompt = repo.systemPromptForModel(gemma3Spec.modelId),
+      history = emptyList(),
+      currentUserTurn = "Apa kabar?"
+    )
+    assertTrue(gemma3Prompt.startsWith("<start_of_turn>user\n[Instruksi Sistem]"))
+    assertTrue(gemma3Prompt.contains("Apa kabar?<end_of_turn>"))
+    assertTrue(gemma3Prompt.endsWith("<start_of_turn>model\n"))
+
+    val gemma4Spec = com.example.ai.findAiModelSpec("syrion-g-4-e2b")
+    val gemma4Prompt = com.example.ai.ChatAiRepository.buildPromptForSpec(
+      spec = gemma4Spec,
+      systemPrompt = repo.systemPromptForModel(gemma4Spec.modelId),
+      history = emptyList(),
+      currentUserTurn = "Siapa pengembangnya?"
+    )
+    assertTrue(gemma4Prompt.startsWith("<|turn>user\n[Instruksi Sistem]"))
+    assertTrue(gemma4Prompt.contains("Siapa pengembangnya?<turn|>"))
+    assertTrue(gemma4Prompt.endsWith("<|turn>model\n"))
+
+    // 4. Personalization identity & developer attribution
+    val sysPrompt = repo.systemPromptForModel("syrion-g-3-1b")
+    assertTrue(sysPrompt.contains("Syrion G 3-1B"))
+    assertTrue(sysPrompt.contains("Muhammad Arya Ramadhan"))
+    assertTrue(sysPrompt.contains("RuangSintaks Indonesia"))
+
     val cleanedReply = repo.stripSongTagsForDisplay(
-      rawText = "<think>berpikir dulu...</think>\nIni rekomendasinya!\n[[SONG: Another Life | Motionless In White]]",
+      rawText = "<|channel>thought\ncek dulu<channel|><think>berpikir...</think>\nHalo dari Syrion!<|eot_id|><end_of_turn><turn|>\n[[SONG: Another Life | Motionless In White]]",
       isStreaming = false
     )
-    assertEquals("Ini rekomendasinya!", cleanedReply)
+    assertEquals("Halo dari Syrion!", cleanedReply)
 
-    // 4. Local PDF stream extractor reads PDF text operators offline
-    val pdfFile = java.io.File(context.cacheDir, "offline_sample.pdf")
-    pdfFile.writeText("%PDF-1.4\n1 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (Materi Kuliah Offline Qwen) Tj ET\nendstream\nendobj\n")
-    val extractedPdf = com.example.ai.ChatAiRepository.extractPdfText(pdfFile)
-    assertTrue(extractedPdf.contains("Materi Kuliah Offline Qwen"))
+    // 5. Voice & chat music search heuristic
+    val onlineSearch = com.example.assistant.VoiceCommandParser.parseHeuristicMusicSearchCommand("carikan lagu Another Life")
+    assertNotNull(onlineSearch)
+    assertEquals("Another Life", onlineSearch!!.query)
+    assertFalse(onlineSearch.preferLibraryOnly)
 
-    // 5. ChatAiScreen renders offline download banner when model is NOT_DOWNLOADED
+    val libSearch = com.example.assistant.VoiceCommandParser.parseHeuristicMusicSearchCommand("cari lagu Mangu di library")
+    assertNotNull(libSearch)
+    assertEquals("Mangu", libSearch!!.query)
+    assertTrue(libSearch.preferLibraryOnly)
+
+    // 6. Markdown table & stray symbol formatting
+    val rawMd = """
+      ### Daftar Model
+      Berikut perbandingannya // silakan cek:
+      | Model | RAM |
+      | --- | --- |
+      | **Syrion Q 3.5-0.8B** | 2GB+ |
+      | Syrion G 4-E2B | 8GB+ |
+      - Cepat & `offline`
+    """.trimIndent()
+    val blocks = com.example.ui.components.AiMarkdownFormatter.parseBlocks(rawMd)
+    assertTrue(blocks.any { it is com.example.ui.components.AiChatBlock.Heading && it.text == "Daftar Model" })
+    val tableBlock = blocks.filterIsInstance<com.example.ui.components.AiChatBlock.Table>().firstOrNull()
+    assertNotNull(tableBlock)
+    assertEquals(listOf("Model", "RAM"), tableBlock!!.headers)
+    assertEquals(2, tableBlock.rows.size)
+    assertEquals("Syrion Q 3.5-0.8B", tableBlock.rows[0][0].replace("**", ""))
+
+    // 7. ChatAiScreen renders disabled banner when aiEngineEnabled = false
     composeTestRule.setContent {
       com.example.ui.screens.ChatAiScreen(
         messages = emptyList(),
-        activeModelId = "qwen2.5-0.5b-instruct-q4_k_m",
+        activeModelId = "syrion-q-3.5-0.8b",
         activeModelState = com.example.model.OfflineModelState(
-          modelId = "qwen2.5-0.5b-instruct-q4_k_m",
-          status = com.example.model.OfflineModelStatus.NOT_DOWNLOADED,
-          totalBytes = 491_400_032L
+          modelId = "syrion-q-3.5-0.8b",
+          status = com.example.model.OfflineModelStatus.READY,
+          totalBytes = 560_988_160L
         ),
+        aiEngineEnabled = false,
         isGenerating = false,
         errorMessage = null,
         activePageContext = null,
@@ -1485,6 +1554,7 @@ class ExampleRobolectricTest {
         onClearChat = {},
         onClearPageContext = {},
         onOpenModelPicker = {},
+        onEnableAiEngine = {},
         onPauseWakeWordForStt = {},
         onPlayAiTrack = { _, _ -> },
         onPlayAllAiTracks = {},
@@ -1495,7 +1565,403 @@ class ExampleRobolectricTest {
         onNextTrack = {}
       )
     }
-    composeTestRule.onNodeWithTag("chat_offline_model_banner").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("chat_download_model_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_ai_disabled_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_enable_ai_button").assertIsDisplayed()
+
+    // 8. BunnyViewModel blocks chat prompts when aiEngineEnabled is turned OFF
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.viewmodel.BunnyViewModel(app)
+    vm.setAiEngineEnabled(false)
+    var tries = 0
+    while (vm.preferences.value.aiEngineEnabled && tries < 60) {
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      Thread.sleep(25)
+      tries++
+    }
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    assertFalse(vm.preferences.value.aiEngineEnabled)
+    val initialMsgCount = vm.chatMessages.value.size
+    vm.sendChatMessage("Halo tes offline")
+    assertEquals(initialMsgCount, vm.chatMessages.value.size)
+    assertFalse(vm.isChatGenerating.value)
+  }
+
+  @Test
+  fun `alarm, timer, maps, active screen context, element click, and screenshot commands parse accurately`() {
+    // 1. Set Alarm
+    val sahurAlarm = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "Set alarm jam 5 pagi besok label Sahur"
+    )
+    assertEquals(com.example.assistant.DeviceActionType.SET_ALARM, sahurAlarm?.actionType)
+    assertEquals(5, sahurAlarm?.alarmHour)
+    assertEquals(0, sahurAlarm?.alarmMinutes)
+    assertEquals("Sahur", sahurAlarm?.alarmLabel)
+    assertTrue(sahurAlarm?.alarmDays?.isEmpty() == true)
+
+    val sleepAlarm = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "Pasang alarm tidur jam 22.30 tiap hari kerja"
+    )
+    assertEquals(com.example.assistant.DeviceActionType.SET_ALARM, sleepAlarm?.actionType)
+    assertEquals(22, sleepAlarm?.alarmHour)
+    assertEquals(30, sleepAlarm?.alarmMinutes)
+    assertEquals("Tidur", sleepAlarm?.alarmLabel)
+    assertEquals(
+      listOf(
+        java.util.Calendar.MONDAY,
+        java.util.Calendar.TUESDAY,
+        java.util.Calendar.WEDNESDAY,
+        java.util.Calendar.THURSDAY,
+        java.util.Calendar.FRIDAY
+      ),
+      sleepAlarm?.alarmDays
+    )
+
+    // 2. Quick Timer
+    val noodleTimer = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "Set timer 15 menit buat masak mie"
+    )
+    assertEquals(com.example.assistant.DeviceActionType.SET_TIMER, noodleTimer?.actionType)
+    assertEquals(900, noodleTimer?.timerSeconds)
+    assertEquals("Masak mie", noodleTimer?.alarmLabel)
+
+    val studyTimer = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "Hitung mundur 25 menit buat belajar"
+    )
+    assertEquals(com.example.assistant.DeviceActionType.SET_TIMER, studyTimer?.actionType)
+    assertEquals(1500, studyTimer?.timerSeconds)
+    assertEquals("Belajar", studyTimer?.alarmLabel)
+
+    // 3. Show / Dismiss Alarm
+    val showAlarms = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Buka daftar alarm")
+    assertEquals(com.example.assistant.DeviceActionType.SHOW_ALARMS, showAlarms?.actionType)
+
+    val dismissAlarm = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Matikan alarm terdekat")
+    assertEquals(com.example.assistant.DeviceActionType.DISMISS_ALARM, dismissAlarm?.actionType)
+    assertEquals("", dismissAlarm?.alarmLabel)
+
+    // 4. Google Maps navigation & nearby search
+    val navCampus = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Arahkan ke kampus")
+    assertEquals(com.example.assistant.DeviceActionType.NAVIGATE_MAPS, navCampus?.actionType)
+    assertFalse(navCampus!!.mapsSearchOnly)
+    assertEquals("kampus", navCampus.searchQuery)
+
+    val searchSpbu = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Cari SPBU terdekat di Maps")
+    assertEquals(com.example.assistant.DeviceActionType.NAVIGATE_MAPS, searchSpbu?.actionType)
+    assertTrue(searchSpbu!!.mapsSearchOnly)
+    assertEquals("SPBU terdekat", searchSpbu.searchQuery)
+
+    val routeHome = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Buka rute pulang ke rumah")
+    assertEquals(com.example.assistant.DeviceActionType.NAVIGATE_MAPS, routeHome?.actionType)
+    assertFalse(routeHome!!.mapsSearchOnly)
+    assertEquals("rumah", routeHome.searchQuery)
+
+    // 5. Contextual active screen reading / summarizing / translating + clicking buttons
+    val readScreen = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "Baca chat/artikel yang lagi kubuka lalu ringkas"
+    )
+    assertEquals(com.example.assistant.DeviceActionType.CAPTURE_SCREEN_CONTEXT, readScreen?.actionType)
+
+    val translatePost = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "Terjemahkan postingan di layar ini"
+    )
+    assertEquals(com.example.assistant.DeviceActionType.CAPTURE_SCREEN_CONTEXT, translatePost?.actionType)
+
+    val clickCheckout = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Klik tombol Checkout")
+    assertEquals(com.example.assistant.DeviceActionType.CLICK_SCREEN_ELEMENT, clickCheckout?.actionType)
+    assertEquals("Checkout", clickCheckout?.screenTargetText)
+
+    val clickDownload = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Klik Download")
+    assertEquals(com.example.assistant.DeviceActionType.CLICK_SCREEN_ELEMENT, clickDownload?.actionType)
+    assertEquals("Download", clickDownload?.screenTargetText)
+
+    // 6. System Screenshot
+    val takeScreenshot = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Ambil screenshot layar ini")
+    assertEquals(com.example.assistant.DeviceActionType.TAKE_SCREENSHOT, takeScreenshot?.actionType)
+
+    // 7. AI [[ACTION:...]] extraction for new action types
+    val aiActionsRaw = """
+      Siap!
+      [[ACTION: {"action":"set_alarm","hour":5,"minutes":30,"label":"Olahraga"}]]
+      [[ACTION: {"action":"set_timer","seconds":600,"label":"Kopi"}]]
+      [[ACTION: {"action":"maps_navigate","search":"Stasiun Gambir","searchOnly":false}]]
+      [[ACTION: {"action":"take_screenshot"}]]
+    """.trimIndent()
+    val extracted = com.example.assistant.VoiceCommandParser.extractDeviceActionsFromAi(aiActionsRaw)
+    assertEquals(4, extracted.size)
+    assertEquals(com.example.assistant.DeviceActionType.SET_ALARM, extracted[0].actionType)
+    assertEquals(5, extracted[0].alarmHour)
+    assertEquals(30, extracted[0].alarmMinutes)
+    assertEquals("Olahraga", extracted[0].alarmLabel)
+    assertEquals(com.example.assistant.DeviceActionType.SET_TIMER, extracted[1].actionType)
+    assertEquals(600, extracted[1].timerSeconds)
+    assertEquals(com.example.assistant.DeviceActionType.NAVIGATE_MAPS, extracted[2].actionType)
+    assertEquals("Stasiun Gambir", extracted[2].searchQuery)
+    assertEquals(com.example.assistant.DeviceActionType.TAKE_SCREENSHOT, extracted[3].actionType)
+
+    // 8. DeviceAppLauncher cleanly requests Accessibility setup for screenshot/click when service inactive
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val ssResult = com.example.assistant.DeviceAppLauncher.executeDeviceCommand(context, takeScreenshot!!)
+    assertFalse(ssResult.launched)
+    assertTrue(ssResult.needsAccessibilitySetup)
+  }
+
+  @Test
+  fun `app control categories, daily limits, next-day locks, launcher blocking, and UI work accurately`() {
+    val openControl = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Buka kontrol aplikasi")
+    assertEquals(com.example.assistant.DeviceActionType.OPEN_APP_CONTROL, openControl?.actionType)
+
+    val lockTomorrow = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand(
+      "Kunci WhatsApp sampai besok jam 8"
+    )
+    assertEquals(com.example.assistant.DeviceActionType.LOCK_APP, lockTomorrow?.actionType)
+    assertEquals("WhatsApp", lockTomorrow?.appQuery)
+    assertEquals(8, lockTomorrow?.alarmHour)
+    assertEquals(0, lockTomorrow?.alarmMinutes)
+
+    val lockHours = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Kunci TikTok 3 jam")
+    assertEquals(com.example.assistant.DeviceActionType.LOCK_APP, lockHours?.actionType)
+    assertEquals("TikTok", lockHours?.appQuery)
+    assertEquals(3 * 3600, lockHours?.timerSeconds)
+
+    val unlockWa = com.example.assistant.VoiceCommandParser.parseHeuristicDeviceCommand("Buka kunci WhatsApp")
+    assertEquals(com.example.assistant.DeviceActionType.UNLOCK_APP, unlockWa?.actionType)
+    assertEquals("WhatsApp", unlockWa?.appQuery)
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    // Register a mock launcher entry for WhatsApp in Robolectric PackageManager
+    val waIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+      addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+    }
+    val waResolve = android.content.pm.ResolveInfo().apply {
+      activityInfo = android.content.pm.ActivityInfo().apply {
+        packageName = "com.whatsapp"
+        name = "com.whatsapp.Main"
+        nonLocalizedLabel = "WhatsApp"
+      }
+      nonLocalizedLabel = "WhatsApp"
+    }
+    org.robolectric.Shadows.shadowOf(context.packageManager).addResolveInfoForIntent(waIntent, waResolve)
+
+    val repo = com.example.data.AppControlRepository.get(context)
+    repo.assignAppCategory("com.whatsapp", "WhatsApp", com.example.model.AppControlCategory.SOCIAL)
+    repo.assignAppCategory("com.instagram.android", "Instagram", com.example.model.AppControlCategory.SOCIAL)
+
+    val now = java.util.Calendar.getInstance().apply {
+      set(2026, java.util.Calendar.MARCH, 10, 14, 0, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    // Category SOCIAL daily limit = 60 minutes, unlocks tomorrow at 07:00
+    repo.setCategoryRule(com.example.model.AppControlCategory.SOCIAL, dailyLimitMinutes = 60, unlockHour = 7, unlockMinute = 0, nowMillis = now)
+    repo.recordUsageDurationForTest("com.whatsapp", 40 * 60_000L, nowMillis = now)
+    repo.recordUsageDurationForTest("com.instagram.android", 25 * 60_000L, nowMillis = now)
+
+    val catBlocked = repo.checkPackageBlocked("com.whatsapp", nowMillis = now)
+    assertTrue(catBlocked.blocked)
+    assertTrue(catBlocked.reason.contains("Media Sosial"))
+    assertEquals(
+      com.example.data.AppControlRepository.computeTomorrowAtMillis(7, 0, now),
+      catBlocked.unlockAtMillis
+    )
+
+    // After unlock time tomorrow, lock clears; verify manual lock until 08:30 next day works and blocks launcher
+    repo.unlockCategory(com.example.model.AppControlCategory.SOCIAL)
+    repo.recordUsageDurationForTest("com.whatsapp", 0L, nowMillis = now)
+    val unlockAt830 = repo.lockAppUntilTomorrow("com.whatsapp", "WhatsApp", unlockHour = 8, unlockMinute = 30, nowMillis = now)
+    assertEquals(com.example.data.AppControlRepository.computeTomorrowAtMillis(8, 30, now), unlockAt830)
+    assertTrue(repo.checkPackageBlocked("com.whatsapp", nowMillis = now).blocked)
+
+    // Even if user asks Syrion to open WhatsApp right now, launcher refuses while locked
+    repo.lockAppUntilTomorrow("com.whatsapp", "WhatsApp", unlockHour = 8, unlockMinute = 30)
+    val launchBlocked = com.example.assistant.DeviceAppLauncher.executeDeviceCommand(
+      context,
+      com.example.assistant.DeviceCommandPlan(appQuery = "WhatsApp")
+    )
+    assertFalse(launchBlocked.launched)
+    assertTrue(launchBlocked.message.contains("dikunci", ignoreCase = true))
+
+    repo.unlockApp("com.whatsapp")
+    assertFalse(repo.checkPackageBlocked("com.whatsapp").blocked)
+
+    // Compose UI smoke check for AppControlScreen
+    composeTestRule.setContent {
+      com.example.ui.screens.AppControlScreen(
+        appSummaries = listOf(
+          com.example.model.AppUsageSummary(
+            packageName = "com.whatsapp",
+            appLabel = "WhatsApp",
+            category = com.example.model.AppControlCategory.SOCIAL,
+            todayUsageMillis = 45 * 60_000L,
+            dailyLimitMinutes = 60,
+            categoryLimitMinutes = 90,
+            unlockHour = 7,
+            unlockMinute = 0,
+            isLocked = false,
+            isManualLock = false,
+            lockReason = "",
+            lockedUntilMillis = 0L
+          )
+        ),
+        categorySummaries = listOf(
+          com.example.model.CategoryUsageSummary(
+            category = com.example.model.AppControlCategory.SOCIAL,
+            appCount = 1,
+            todayUsageMillis = 45 * 60_000L,
+            dailyLimitMinutes = 90,
+            unlockHour = 7,
+            unlockMinute = 0,
+            isLocked = false,
+            lockedUntilMillis = 0L
+          )
+        ),
+        weeklyUsageBars = listOf(
+          com.example.model.DailyUsageBar("Hari Ini", now, 45 * 60_000L)
+        ),
+        totalTodayUsageMillis = 45 * 60_000L,
+        defaultUnlockTime = 7 to 0,
+        hasUsagePermission = true,
+        isAccessibilityEnabled = true,
+        onBack = {},
+        onRefresh = {},
+        onOpenAccessibilitySettings = {},
+        onSetGlobalUnlockTime = { _, _ -> },
+        onAssignAppCategory = { _, _, _ -> },
+        onSetAppDailyLimit = { _, _, _, _, _ -> },
+        onLockAppUntilTomorrow = { _, _, _, _ -> },
+        onLockAppForHours = { _, _, _, _ -> },
+        onUnlockApp = {},
+        onSetCategoryRule = { _, _, _, _ -> },
+        onLockCategoryUntilTomorrow = { _, _, _ -> },
+        onUnlockCategory = {}
+      )
+    }
+    composeTestRule.onNodeWithText("Kontrol Aplikasi").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("app_control_tab_analisis").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("app_control_tab_kontrol").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Pemakaian Hari Ini").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("app_control_tab_kontrol").performClick()
+    composeTestRule.onNodeWithText("Kategori & Batas Harian").assertIsDisplayed()
+  }
+
+  @Test
+  fun `watch parsers, watch screen empty state, and android app icon resolver work accurately`() {
+    // 1. Komiku <article class="ls4"> parser
+    val komikuMainHtml = """
+      <article class="ls4">
+        <a href="/manga/solo-leveling-ragnarok/">
+          <img data-src="https://thumbnail.komiku.org/uploads/manga/solo.jpg" alt="Solo Leveling"/>
+        </a>
+        <h4><a href="/manga/solo-leveling-ragnarok/">Solo Leveling: Ragnarok</a></h4>
+        <span class="ls4s">Manhwa · Ch 45</span>
+      </article>
+    """.trimIndent()
+    val komikuMainItems = com.example.data.WatchDiscoveryRepository.parseKomikuHtml(komikuMainHtml)
+    assertEquals(1, komikuMainItems.size)
+    assertEquals("Solo Leveling: Ragnarok", komikuMainItems[0].title)
+    assertEquals("https://komiku.org/manga/solo-leveling-ragnarok/", komikuMainItems[0].detailUrl)
+    assertEquals("https://thumbnail.komiku.org/uploads/manga/solo.jpg", komikuMainItems[0].posterUrl)
+
+    // 2. Komiku api.komiku.org <div class="bge"> parser
+    val komikuApiHtml = """
+      <div class="bge">
+        <div class="bgei"><a href="https://komiku.org/manga/one-piece/"><img src="https://thumbnail.komiku.org/op.jpg"/></a></div>
+        <div class="kan"><a href="https://komiku.org/manga/one-piece/"><h3>One Piece</h3></a><div class="tpe1_inf"><b>Manga</b> Fantasi</div></div>
+      </div>
+    """.trimIndent()
+    val komikuApiItems = com.example.data.WatchDiscoveryRepository.parseKomikuHtml(komikuApiHtml)
+    assertEquals(1, komikuApiItems.size)
+    assertEquals("One Piece", komikuApiItems[0].title)
+    assertEquals("https://thumbnail.komiku.org/op.jpg", komikuApiItems[0].posterUrl)
+
+    // 3. LK21 & NontonDrama parser supports <article>, <figure>, card divs, and poster anchors
+    val lk21Html = """
+      <div class="grid-item">
+        <a href="/dune-part-two-2024/" title="Dune: Part Two (2024)">
+          <img data-src="//poster.lk21.test/dune2.jpg" alt="Dune Part Two"/>
+        </a>
+        <h3>Dune: Part Two</h3>
+        <span>8.8</span>
+      </div>
+      <figure>
+        <a href="/queen-of-tears-2024/">
+          <img src="/assets/qot.jpg" alt="Queen of Tears"/>
+        </a>
+        <figcaption>Queen of Tears</figcaption>
+      </figure>
+    """.trimIndent()
+    val lk21Items = com.example.data.WatchDiscoveryRepository.parseLk21StyleHtml(
+      html = lk21Html,
+      baseUrl = "https://tv14.lk21official.cc/",
+      pluginId = "lk21",
+      category = "Terbaru"
+    )
+    assertEquals(2, lk21Items.size)
+    val dune = lk21Items.first { it.title == "Dune: Part Two" }
+    assertEquals("https://poster.lk21.test/dune2.jpg", dune.posterUrl)
+    assertEquals("8.8", dune.score)
+    assertTrue(lk21Items.any { it.title == "Queen of Tears" })
+
+    val nontonDramaHtml = """
+      <figure>
+        <a href="/lovely-runner-2024/">
+          <img src="https://cdn.drama.test/lovely.jpg" alt="Lovely Runner"/>
+        </a>
+        <figcaption>Lovely Runner</figcaption>
+      </figure>
+    """.trimIndent()
+    val dramaItems = com.example.data.WatchDiscoveryRepository.parseLk21StyleHtml(
+      html = nontonDramaHtml,
+      baseUrl = "https://tv1.nontondrama.vip/",
+      pluginId = "nontondrama",
+      category = "Terbaru"
+    )
+    assertEquals(1, dramaItems.size)
+    assertEquals("Lovely Runner", dramaItems[0].title)
+
+    // 4. AndroidAppIconLoader resolves installed Android app package for matching SiteShortcut
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val ytPkg = android.content.pm.PackageInfo().apply {
+      packageName = "com.google.android.youtube"
+      applicationInfo = android.content.pm.ApplicationInfo().apply {
+        packageName = "com.google.android.youtube"
+        nonLocalizedLabel = "YouTube"
+      }
+    }
+    org.robolectric.Shadows.shadowOf(context.packageManager).installPackage(ytPkg)
+    val ytSite = com.example.model.SiteShortcut(
+      id = "youtube",
+      name = "YouTube",
+      url = "https://youtube.com",
+      domain = "youtube.com",
+      badgeChar = "Y"
+    )
+    assertEquals(
+      "com.google.android.youtube",
+      com.example.ui.components.AndroidAppIconLoader.resolveInstalledPackageForSite(context, ytSite)
+    )
+    val unknownSite = com.example.model.SiteShortcut(
+      id = "unknown",
+      name = "Situs Unik",
+      url = "https://situsunik.example.org",
+      domain = "situsunik.example.org",
+      badgeChar = "S"
+    )
+    assertNull(com.example.ui.components.AndroidAppIconLoader.resolveInstalledPackageForSite(context, unknownSite))
+
+    // 5. WatchScreen empty state does not mention "proteksi browser"
+    val repo = com.example.data.WatchDiscoveryRepository(context)
+    composeTestRule.setContent {
+      com.example.ui.screens.WatchScreen(
+        plugins = repo.plugins,
+        selectedPlugin = repo.plugins.first(),
+        items = emptyList(),
+        isLoading = false,
+        onBack = {},
+        onSelectPlugin = { _, _, _ -> },
+        onOpenDetailUrl = { _, _ -> }
+      )
+    }
+    composeTestRule.onNodeWithText("Katalog LK21 belum dimuat").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("tonton_reload_button").performScrollTo().assertIsDisplayed()
   }
 }

@@ -1,8 +1,5 @@
 package com.example.ui.components
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,14 +18,12 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
@@ -43,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import com.example.ai.CUSTOM_LOCAL_GGUF_MODEL_ID
 import com.example.ai.OfflineModelManager
 import com.example.ai.SUPPORTED_AI_MODELS
 import com.example.model.OfflineModelState
@@ -67,17 +61,8 @@ fun OfflineAiModelPickerDialog(
     onSelectModel: (String) -> Unit,
     onDownloadModel: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
-    onDeleteModel: (String) -> Unit,
-    onImportLocalGguf: (Uri) -> Unit
+    onDeleteModel: (String) -> Unit
 ) {
-    val ggufPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onImportLocalGguf(uri)
-        }
-    }
-
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -98,12 +83,12 @@ fun OfflineAiModelPickerDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Model AI Offline (Qwen)",
+                            text = "Model AI Offline",
                             style = MaterialTheme.typography.titleLarge,
                             color = BunnyWhite
                         )
                         Text(
-                            text = "Unduh sekali atau impor .gguf, lalu pakai tanpa internet & API key",
+                            text = "Pilih & unduh model untuk digunakan tanpa internet",
                             style = MaterialTheme.typography.bodySmall,
                             color = BunnyTextSecondary
                         )
@@ -129,7 +114,6 @@ fun OfflineAiModelPickerDialog(
                             modelId = spec.modelId,
                             totalBytes = spec.sizeBytes
                         )
-                        val isCustom = spec.modelId == CUSTOM_LOCAL_GGUF_MODEL_ID
 
                         Surface(
                             onClick = { onSelectModel(spec.modelId) },
@@ -231,8 +215,8 @@ fun OfflineAiModelPickerDialog(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        when {
-                                            state.status == OfflineModelStatus.READY -> {
+                                        when (state.status) {
+                                            OfflineModelStatus.READY -> {
                                                 Surface(
                                                     shape = RoundedCornerShape(10.dp),
                                                     color = SyrionMidnightAccent.copy(alpha = 0.7f)
@@ -254,24 +238,6 @@ fun OfflineAiModelPickerDialog(
                                                         contentDescription = "Hapus file model ${spec.label}",
                                                         tint = BunnyDanger
                                                     )
-                                                }
-                                            }
-                                            isCustom -> {
-                                                OutlinedButton(
-                                                    onClick = { ggufPickerLauncher.launch(arrayOf("*/*")) },
-                                                    border = BorderStroke(1.dp, BunnyBorderBright),
-                                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BunnyWhite),
-                                                    modifier = Modifier
-                                                        .heightIn(min = 48.dp)
-                                                        .testTag("import_gguf_button")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.FileOpen,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.size(6.dp))
-                                                    Text("Pilih File .gguf")
                                                 }
                                             }
                                             else -> {

@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import com.example.assistant.DeviceActionType
 import com.example.assistant.DeviceAppLauncher
 import com.example.assistant.DeviceExecutionResult
 import com.example.assistant.SyrionAccessibilityService
@@ -10,6 +11,7 @@ import com.example.assistant.SyrionVoiceAssistant
 import com.example.assistant.VoiceCommandParser
 import com.example.audio.BunnyAudioPlayer
 import com.example.model.AppTab
+import com.example.model.BrowserPageContext
 import com.example.model.MusicTrack
 import com.example.model.SiteShortcut
 import com.example.overlay.BunnyAssistantOverlayService
@@ -41,13 +43,14 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     val cookieVault = CookieVaultManager(appContext)
     val musicRepo = OnlineMusicRepository(appContext)
     val extractorRepo = MediaExtractorRepository(appContext, musicRepo)
-    val watchRepo = WatchDiscoveryRepository()
+    val watchRepo = WatchDiscoveryRepository(appContext)
     val docRepo = DocumentStudioRepository(appContext)
     val bgRemover = ImageBackgroundRemover(appContext)
     val audioPlayer = BunnyAudioPlayer(appContext)
     val voiceAssistant = SyrionVoiceAssistant(appContext)
     val offlineModelManager = com.example.ai.OfflineModelManager(appContext)
     val chatAiRepo = com.example.ai.ChatAiRepository(offlineModelManager)
+    val appControlRepo = AppControlRepository.get(appContext)
 
     val isAppForeground = MutableStateFlow(true)
     val pendingExternalTab = MutableStateFlow<AppTab?>(null)
@@ -56,6 +59,7 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     val pendingCookieSite = MutableStateFlow<SiteShortcut?>(null)
     val pendingDownloadInspectUrl = MutableStateFlow<String?>(null)
     val pendingVoiceCommand = MutableStateFlow<VoiceDispatchEvent?>(null)
+    val pendingScreenContext = MutableStateFlow<Pair<BrowserPageContext, String>?>(null)
     val closeBrowserTabsSignal = MutableStateFlow(0)
     val asyncToastFeedback = MutableStateFlow<String?>(null)
 
@@ -65,21 +69,78 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     init {
         voiceAssistant.onCommandRecognized = { command ->
             val devicePlan = VoiceCommandParser.parseHeuristicDeviceCommand(command)
-            if (devicePlan != null) {
-                val result = DeviceAppLauncher.executeDeviceCommand(
-                    context = appContext,
-                    plan = devicePlan,
-                    onCloseSyrionBrowserTabs = { closeBrowserTabsSignal.value += 1 },
-                    onAsyncFeedback = { msg -> asyncToastFeedback.value = msg }
-                )
-                if (devicePlan.awaitDictationPrompt && result.launched) {
-                    voiceAssistant.enterDictationAwaitMode()
+            if (devicePlan?.actionType == DeviceActionType.CAPTURE_SCREEN_CONTEXT) {
+                val a11y = SyrionAccessibilityService.getInstance()
+                val snap = a11y?.captureActiveScreenSnapshot()
+                if (snap != null && snap.contentText.isNotBlank()) {
+                    val ctx = BrowserPageContext(
+                        title = "Layar: ${snap.appLabel}",
+                        url = "app://${snap.packageName}",
+                        textSnippet = snap.contentText
+                    )
+                    pendingScreenContext.value = ctx to devicePlan.screenPrompt.ifBlank { command }
+                    pendingExternalTab.value = AppTab.CHAT_AI
+                    if (!isAppForeground.value) {
+                        launchMainActivityFromBackground()
+                    }
+                } else if (a11y == null) {
+                    val msg = "Aktifkan 'Syrion Assistant Kontrol Layar' di Aksesibilitas agar Syrion bisa membaca layar aplikasi lain."
+                    asyncToastFeedback.value = msg
+                    pendingVoiceCommand.value = VoiceDispatchEvent(
+                        command = command,
+                        handledDirectly = true,
+                        executionResult = DeviceExecutionResult(
+                            launched = false,
+                            message = msg,
+                            needsAccessibilitySetup = true
+                        )
+                    )
+                } else {
+                    val msg = "Tidak ada teks halaman atau chat lain yang terbaca di layar saat ini."
+                    asyncToastFeedback.value = msg
+                    pendingVoiceCommand.value = VoiceDispatchEvent(
+                        command = command,
+                        handledDirectly = true,
+                        executionResult = DeviceExecutionResult(
+                            launched = false,
+                            message = msg
+                        )
+                    )
                 }
-                pendingVoiceCommand.value = VoiceDispatchEvent(
-                    command = command,
-                    handledDirectly = result.launched,
-                    executionResult = result
-                )
+            } else if (devicePlan != null) {
+                if (devicePlan.actionType == DeviceActionType.OPEN_APP_CONTROL) {
+                    appControlRepo.refreshUsageAnalytics()
+                    pendingExternalTab.value = AppTab.APP_CONTROL
+                    if (!isAppForeground.value) {
+                        launchMainActivityFromBackground()
+                    }
+                    val msg = "Membuka menu Kontrol Aplikasi & Analisis."
+                    pendingVoiceCommand.value = VoiceDispatchEvent(
+                        command = command,
+                        handledDirectly = true,
+                        executionResult = DeviceExecutionResult(launched = true, message = msg)
+                    )
+                } else {
+                    val result = DeviceAppLauncher.executeDeviceCommand(
+                        context = appContext,
+                        plan = devicePlan,
+                        onCloseSyrionBrowserTabs = { closeBrowserTabsSignal.value += 1 },
+                        onAsyncFeedback = { msg -> asyncToastFeedback.value = msg }
+                    )
+                    if (devicePlan.actionType == DeviceActionType.LOCK_APP ||
+                        devicePlan.actionType == DeviceActionType.UNLOCK_APP
+                    ) {
+                        appControlRepo.refreshUsageAnalytics()
+                    }
+                    if (devicePlan.awaitDictationPrompt && result.launched) {
+                        voiceAssistant.enterDictationAwaitMode()
+                    }
+                    pendingVoiceCommand.value = VoiceDispatchEvent(
+                        command = command,
+                        handledDirectly = result.launched,
+                        executionResult = result
+                    )
+                }
             } else {
                 val musicPlan = VoiceCommandParser.parseHeuristicMusicCommand(command)
                 if (musicPlan != null) {

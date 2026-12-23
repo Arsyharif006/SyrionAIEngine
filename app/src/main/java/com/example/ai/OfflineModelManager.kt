@@ -1,9 +1,9 @@
 package com.example.ai
 
 import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
+import com.example.model.AiModelFamily
 import com.example.model.AiModelSpec
+import com.example.model.AiPromptFormat
 import com.example.model.OfflineModelState
 import com.example.model.OfflineModelStatus
 import kotlinx.coroutines.CancellationException
@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -25,75 +24,86 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
-const val DEFAULT_OFFLINE_QWEN_MODEL_ID = "qwen2.5-0.5b-instruct-q4_k_m"
-const val CUSTOM_LOCAL_GGUF_MODEL_ID = "custom-local-qwen-gguf"
+const val DEFAULT_OFFLINE_QWEN_MODEL_ID = "syrion-q-3.5-0.8b"
 
 val SUPPORTED_AI_MODELS = listOf(
     AiModelSpec(
-        modelId = "qwen2.5-0.5b-instruct-q4_k_m",
-        label = "Qwen 2.5 0.5B Instruct",
-        subtitle = "Ringan & cepat untuk semua perangkat (Default)",
-        badge = "469 MB · Offline",
-        fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        sizeBytes = 491_400_032L,
-        isQwen3 = false,
-        contextSize = 3072
-    ),
-    AiModelSpec(
-        modelId = "qwen3-0.6b-q4_k_m",
-        label = "Qwen 3 0.6B",
-        subtitle = "Generasi Qwen3 paling hemat memori & instan",
-        badge = "378 MB · Offline",
-        fileName = "Qwen3-0.6B-Q4_K_M.gguf",
-        downloadUrl = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
-        sizeBytes = 396_705_472L,
+        modelId = "syrion-q-3.5-0.8b",
+        label = "Syrion Q 3.5-0.8B",
+        subtitle = "Ringan & cepat untuk chat harian",
+        badge = "535 MB · RAM 2GB+",
+        fileName = "Qwen3.5-0.8B-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf",
+        sizeBytes = 560_988_160L,
         isQwen3 = true,
-        contextSize = 3072
+        contextSize = 3072,
+        family = AiModelFamily.QWEN,
+        promptFormat = AiPromptFormat.QWEN3_THINKING
     ),
     AiModelSpec(
-        modelId = "qwen2.5-1.5b-instruct-q4_k_m",
-        label = "Qwen 2.5 1.5B Instruct",
-        subtitle = "Bahasa Indonesia lebih alami & ringkasan lebih akurat",
-        badge = "1.07 GB · RAM 3GB+",
-        fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        sizeBytes = 1_117_320_736L,
+        modelId = "syrion-g-3-1b",
+        label = "Syrion G 3-1B",
+        subtitle = "Ringkas & responsif untuk HP",
+        badge = "806 MB · RAM 2GB+",
+        fileName = "gemma-3-1b-it-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
+        sizeBytes = 806_058_240L,
         isQwen3 = false,
-        contextSize = 3072
+        contextSize = 3072,
+        family = AiModelFamily.GEMMA,
+        promptFormat = AiPromptFormat.GEMMA3
     ),
     AiModelSpec(
-        modelId = "qwen3-1.7b-q4_k_m",
-        label = "Qwen 3 1.7B",
-        subtitle = "Penalaran Qwen3 seimbang untuk tugas harian",
-        badge = "1.06 GB · RAM 3GB+",
-        fileName = "Qwen3-1.7B-Q4_K_M.gguf",
-        downloadUrl = "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
-        sizeBytes = 1_107_409_472L,
+        modelId = "syrion-l-3.2-1b",
+        label = "Syrion L 3.2-1B",
+        subtitle = "Gesit & hemat memori",
+        badge = "808 MB · RAM 2GB+",
+        fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        sizeBytes = 807_694_464L,
+        isQwen3 = false,
+        contextSize = 3072,
+        family = AiModelFamily.LLAMA,
+        promptFormat = AiPromptFormat.LLAMA3
+    ),
+    AiModelSpec(
+        modelId = "syrion-l-3.2-3b",
+        label = "Syrion L 3.2-3B",
+        subtitle = "Penalaran seimbang untuk RAM 4GB+",
+        badge = "2.02 GB · RAM 4GB+",
+        fileName = "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        sizeBytes = 2_019_377_696L,
+        isQwen3 = false,
+        contextSize = 4096,
+        family = AiModelFamily.LLAMA,
+        promptFormat = AiPromptFormat.LLAMA3
+    ),
+    AiModelSpec(
+        modelId = "syrion-q-3.5-4b",
+        label = "Syrion Q 3.5-4B",
+        subtitle = "Jawaban lebih tajam & akurat",
+        badge = "2.78 GB · RAM 6GB+",
+        fileName = "Qwen3.5-4B-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+        sizeBytes = 2_985_000_000L,
         isQwen3 = true,
-        contextSize = 3072
+        contextSize = 4096,
+        family = AiModelFamily.QWEN,
+        promptFormat = AiPromptFormat.QWEN3_THINKING
     ),
     AiModelSpec(
-        modelId = "qwen2.5-3b-instruct-q4_k_m",
-        label = "Qwen 2.5 3B Instruct",
-        subtitle = "Kualitas jawaban & dokumen terbaik (butuh RAM besar)",
-        badge = "2.01 GB · RAM 6GB+",
-        fileName = "qwen2.5-3b-instruct-q4_k_m.gguf",
-        downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
-        sizeBytes = 2_104_932_768L,
+        modelId = "syrion-g-4-e2b",
+        label = "Syrion G 4-E2B",
+        subtitle = "Analisis mendalam untuk RAM 8GB+",
+        badge = "3.11 GB · RAM 8GB+",
+        fileName = "gemma-4-E2B-it-Q4_K_M.gguf",
+        downloadUrl = "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+        sizeBytes = 3_339_337_728L,
         isQwen3 = false,
-        contextSize = 3072
-    ),
-    AiModelSpec(
-        modelId = CUSTOM_LOCAL_GGUF_MODEL_ID,
-        label = "Impor File Qwen (.gguf)",
-        subtitle = "Pakai file model .gguf lokal dari memori HP (tanpa internet)",
-        badge = "Lokal .gguf",
-        fileName = "custom_local_model.gguf",
-        downloadUrl = "",
-        sizeBytes = 0L,
-        isQwen3 = false,
-        contextSize = 3072
+        contextSize = 4096,
+        family = AiModelFamily.GEMMA,
+        promptFormat = AiPromptFormat.GEMMA4
     )
 )
 
@@ -144,6 +154,8 @@ class OfflineModelManager(private val context: Context) {
         return File(target.parentFile, "${target.name}.part")
     }
 
+    fun resolvePromptFormat(spec: AiModelSpec): AiPromptFormat = spec.promptFormat
+
     fun resolveReadyModelFile(modelId: String): File? {
         val exact = modelFileFor(modelId)
         if (isValidGgufFile(exact)) return exact
@@ -191,7 +203,7 @@ class OfflineModelManager(private val context: Context) {
     fun startDownload(modelId: String, onFinished: ((Result<File>) -> Unit)? = null) {
         val spec = findAiModelSpec(modelId)
         if (spec.downloadUrl.isBlank()) {
-            onFinished?.invoke(Result.failure(IllegalArgumentException("Model ini memakai impor file .gguf lokal.")))
+            onFinished?.invoke(Result.failure(IllegalArgumentException("URL unduhan model tidak tersedia.")))
             return
         }
         if (downloadJobs[spec.modelId]?.isActive == true) return
@@ -209,8 +221,7 @@ class OfflineModelManager(private val context: Context) {
             try {
                 destFile.parentFile?.mkdirs()
                 var existingBytes = if (partFile.exists()) partFile.length() else 0L
-                // If partial file exceeded known size (stale/corrupt), reset it
-                if (spec.sizeBytes > 0L && existingBytes > spec.sizeBytes) {
+                if (spec.sizeBytes > 0L && existingBytes > spec.sizeBytes + 50_000_000L) {
                     partFile.delete()
                     existingBytes = 0L
                 }
@@ -319,7 +330,7 @@ class OfflineModelManager(private val context: Context) {
                         status = OfflineModelStatus.ERROR,
                         downloadedBytes = if (partFile.exists()) partFile.length() else 0L,
                         totalBytes = spec.sizeBytes,
-                        errorMessage = e.localizedMessage ?: "Gagal mengunduh model Qwen"
+                        errorMessage = e.localizedMessage ?: "Gagal mengunduh model"
                     )
                 )
                 onFinished?.invoke(Result.failure(e))
@@ -352,58 +363,6 @@ class OfflineModelManager(private val context: Context) {
         return deletedMain
     }
 
-    suspend fun importLocalGguf(
-        uri: Uri,
-        targetModelId: String = CUSTOM_LOCAL_GGUF_MODEL_ID
-    ): Result<AiModelSpec> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resolver = context.contentResolver
-            var displayName = ""
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) displayName = c.getString(idx).orEmpty()
-                }
-            }
-            val matchedSlot = if (targetModelId == CUSTOM_LOCAL_GGUF_MODEL_ID && displayName.isNotBlank()) {
-                inferSpecFromFileName(displayName)?.modelId ?: CUSTOM_LOCAL_GGUF_MODEL_ID
-            } else {
-                normalizeAiModelId(targetModelId)
-            }
-            val spec = findAiModelSpec(matchedSlot)
-            cancelDownload(spec.modelId)
-
-            val destFile = modelFileFor(spec.modelId)
-            val tempFile = File(modelsDir, "${spec.modelId}_import.tmp")
-            destFile.parentFile?.mkdirs()
-
-            resolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                    }
-                }
-            } ?: throw IllegalStateException("Tidak bisa membaca file .gguf terpilih")
-
-            if (!isValidGgufFile(tempFile)) {
-                tempFile.delete()
-                throw IllegalArgumentException("File bukan format GGUF yang valid (header GGUF tidak cocok).")
-            }
-
-            if (destFile.exists()) destFile.delete()
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
-            }
-
-            refreshStates()
-            spec
-        }
-    }
-
     private fun updateState(state: OfflineModelState) {
         _modelStates.value = _modelStates.value.toMutableMap().apply {
             put(state.modelId, state)
@@ -430,18 +389,6 @@ class OfflineModelManager(private val context: Context) {
                 raf.setLength(0L)
                 raf.write(GGUF_MAGIC)
                 raf.write(ByteArray(payloadSizeBytes))
-            }
-        }
-
-        fun inferSpecFromFileName(fileName: String): AiModelSpec? {
-            val lower = fileName.lowercase()
-            return when {
-                "0.5b" in lower -> SUPPORTED_AI_MODELS.firstOrNull { it.modelId == "qwen2.5-0.5b-instruct-q4_k_m" }
-                "0.6b" in lower -> SUPPORTED_AI_MODELS.firstOrNull { it.modelId == "qwen3-0.6b-q4_k_m" }
-                "1.5b" in lower -> SUPPORTED_AI_MODELS.firstOrNull { it.modelId == "qwen2.5-1.5b-instruct-q4_k_m" }
-                "1.7b" in lower -> SUPPORTED_AI_MODELS.firstOrNull { it.modelId == "qwen3-1.7b-q4_k_m" }
-                "3b" in lower -> SUPPORTED_AI_MODELS.firstOrNull { it.modelId == "qwen2.5-3b-instruct-q4_k_m" }
-                else -> null
             }
         }
 

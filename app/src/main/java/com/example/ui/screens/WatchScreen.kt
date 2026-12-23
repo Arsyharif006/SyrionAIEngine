@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -215,11 +217,30 @@ fun WatchScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = plugin.badge,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = BunnyWhite
-                        )
+                        var iconFailed by remember(plugin.id) { mutableStateOf(false) }
+                        var iconLoaded by remember(plugin.id) { mutableStateOf(false) }
+                        val host = remember(plugin.baseUrl) {
+                            runCatching { android.net.Uri.parse(plugin.baseUrl).host.orEmpty() }.getOrDefault("")
+                        }
+                        if (!iconLoaded) {
+                            Text(
+                                text = plugin.badge,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = BunnyWhite
+                            )
+                        }
+                        if (host.isNotBlank() && !iconFailed) {
+                            AsyncImage(
+                                model = "https://www.google.com/s2/favicons?domain=$host&sz=128",
+                                contentDescription = plugin.name,
+                                contentScale = ContentScale.Crop,
+                                onSuccess = { iconLoaded = true },
+                                onError = { iconFailed = true },
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
                     }
                     Text(
                         text = plugin.name,
@@ -273,7 +294,8 @@ fun WatchScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
@@ -294,13 +316,13 @@ fun WatchScreen(
                             modifier = Modifier.size(34.dp)
                         )
                         Text(
-                            text = "Buka ${selectedPlugin.name} di Browser Syrion",
+                            text = "Katalog ${selectedPlugin.name} belum dimuat",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = BunnyWhite,
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "Situs ${selectedPlugin.name} menggunakan proteksi browser atau belum dimuat. Buka langsung di Browser Syrion atau muat ulang katalog.",
+                            text = "Ketuk Muat Ulang untuk mengambil daftar terbaru atau buka ${selectedPlugin.name} langsung di Browser Syrion.",
                             style = MaterialTheme.typography.bodySmall,
                             color = BunnyTextSecondary,
                             textAlign = TextAlign.Center

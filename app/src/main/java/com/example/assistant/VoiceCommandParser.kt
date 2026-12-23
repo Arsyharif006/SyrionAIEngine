@@ -13,7 +13,18 @@ enum class DeviceActionType {
     CLOSE_APP,
     TYPE_IN_CHAT,
     OPEN_REELS,
-    SCROLL_SHORT_VIDEO
+    SCROLL_SHORT_VIDEO,
+    SET_ALARM,
+    SET_TIMER,
+    SHOW_ALARMS,
+    DISMISS_ALARM,
+    NAVIGATE_MAPS,
+    CLICK_SCREEN_ELEMENT,
+    CAPTURE_SCREEN_CONTEXT,
+    TAKE_SCREENSHOT,
+    OPEN_APP_CONTROL,
+    LOCK_APP,
+    UNLOCK_APP
 }
 
 data class DeviceCommandPlan(
@@ -25,7 +36,15 @@ data class DeviceCommandPlan(
     val actionType: DeviceActionType = DeviceActionType.LAUNCH_OR_NAVIGATE,
     val typeText: String = "",
     val scrollDirection: Int = 1,
-    val awaitDictationPrompt: Boolean = false
+    val awaitDictationPrompt: Boolean = false,
+    val alarmHour: Int = -1,
+    val alarmMinutes: Int = 0,
+    val alarmDays: List<Int> = emptyList(),
+    val alarmLabel: String = "",
+    val timerSeconds: Int = 0,
+    val mapsSearchOnly: Boolean = false,
+    val screenTargetText: String = "",
+    val screenPrompt: String = ""
 )
 
 data class MusicCommandPlan(
@@ -84,11 +103,28 @@ object VoiceCommandParser {
                     "type_in_chat", "type", "dictate" -> DeviceActionType.TYPE_IN_CHAT
                     "open_reels", "reels", "shorts" -> DeviceActionType.OPEN_REELS
                     "scroll", "scroll_short_video" -> DeviceActionType.SCROLL_SHORT_VIDEO
+                    "set_alarm", "alarm" -> DeviceActionType.SET_ALARM
+                    "set_timer", "timer" -> DeviceActionType.SET_TIMER
+                    "show_alarms", "list_alarms" -> DeviceActionType.SHOW_ALARMS
+                    "dismiss_alarm", "stop_alarm" -> DeviceActionType.DISMISS_ALARM
+                    "maps_navigate", "maps", "navigate" -> DeviceActionType.NAVIGATE_MAPS
+                    "click_element", "click", "tap" -> DeviceActionType.CLICK_SCREEN_ELEMENT
+                    "take_screenshot", "screenshot" -> DeviceActionType.TAKE_SCREENSHOT
+                    "open_app_control", "app_control" -> DeviceActionType.OPEN_APP_CONTROL
+                    "lock_app", "lock" -> DeviceActionType.LOCK_APP
+                    "unlock_app", "unlock" -> DeviceActionType.UNLOCK_APP
                     else -> when {
                         typeText.isNotBlank() && app.isBlank() && chat.isBlank() -> DeviceActionType.TYPE_IN_CHAT
                         else -> DeviceActionType.LAUNCH_OR_NAVIGATE
                     }
                 }
+
+                val alarmHour = obj.optInt("hour", -1)
+                val alarmMinutes = obj.optInt("minutes", 0).coerceIn(0, 59)
+                val alarmLabel = obj.optString("label", "").trim()
+                val timerSeconds = obj.optInt("seconds", 0).coerceAtLeast(0)
+                val mapsSearchOnly = obj.optBoolean("searchOnly", false)
+                val targetText = obj.optString("target", obj.optString("element", "")).trim()
 
                 if (actionType != DeviceActionType.LAUNCH_OR_NAVIGATE ||
                     app.isNotBlank() || search.isNotBlank() || chat.isNotBlank() || tab.isNotBlank()
@@ -102,7 +138,13 @@ object VoiceCommandParser {
                             preferChannel = preferChannel,
                             actionType = actionType,
                             typeText = typeText,
-                            scrollDirection = scrollDir
+                            scrollDirection = scrollDir,
+                            alarmHour = alarmHour,
+                            alarmMinutes = alarmMinutes,
+                            alarmLabel = alarmLabel,
+                            timerSeconds = timerSeconds,
+                            mapsSearchOnly = mapsSearchOnly,
+                            screenTargetText = targetText
                         )
                     )
                 }
@@ -156,9 +198,41 @@ object VoiceCommandParser {
         )
     }
 
+    fun parseHeuristicMusicSearchCommand(rawInput: String): MusicCommandPlan? {
+        val normalized = stripLeadingPoliteFillers(rawInput)
+        if (normalized.isBlank()) return null
+
+        val searchMatch = Regex(
+            """^(?:cari(?:kan|in)?|temukan|search|find)\s+(?:lagu|musik|song|track|audio)(?:\s+(?:berjudul|judul))?\s+(.+)""",
+            RegexOption.IGNORE_CASE
+        ).find(normalized) ?: return null
+
+        var body = searchMatch.groupValues[1].trim()
+        if (body.isBlank()) return null
+
+        val preferLibraryOnly = Regex("""\b(?:di|dari)\s+(?:library|koleksi|musik saya)\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(body)
+
+        body = body
+            .replace(Regex("""\s+(?:di|dari)\s+(?:library(?:\s+aplikasi)?(?:\s+syrion)?|aplikasi\s+syrion|syrion|koleksi(?:\s+saya)?|online)\b.*$""", RegexOption.IGNORE_CASE), "")
+            .let { cleanTrailingFillers(it) }
+
+        if (body.length < 2) return null
+        return MusicCommandPlan(
+            query = body,
+            preferLibraryOnly = preferLibraryOnly
+        )
+    }
+
     fun parseHeuristicDeviceCommand(rawInput: String): DeviceCommandPlan? {
         val normalized = stripLeadingPoliteFillers(rawInput)
         if (normalized.isBlank()) return null
+
+        // 0. Specialized daily commands: Alarm/Timer, Google Maps, Screenshot, Screen Context & App Control
+        AssistantParsers.parseAlarmAndTimerCommand(normalized)?.let { return it }
+        AssistantParsers.parseMapsCommand(normalized)?.let { return it }
+        AssistantParsers.parseAppControlCommand(normalized)?.let { return it }
+        AssistantParsers.parseScreenAndScreenshotCommand(normalized, rawInput)?.let { return it }
 
         // 1. Close all tabs / recents
         val closeAllTabsRegex = Regex(
