@@ -98,6 +98,7 @@ class ShareDownloadActivity : ComponentActivity() {
                             onDescriptionChange = { graph.docRepo.updateDraftDescription(it) },
                             onSelectFormat = { graph.docRepo.setDraftFormat(it) },
                             onRotatePage = { id, delta -> graph.docRepo.rotateDraftPage(id, delta) },
+                            onReorderPage = { from, to -> graph.docRepo.reorderDraftPage(from, to) },
                             onRemovePage = { id -> graph.docRepo.removeDraftPage(id) },
                             onCreateDocument = {
                                 scope.launch {

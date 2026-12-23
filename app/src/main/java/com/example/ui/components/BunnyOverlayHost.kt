@@ -187,8 +187,8 @@ fun BunnyOverlayHost(
     val scaleFactor = bubbleScale.coerceIn(0.70f, 1.35f)
     val scaledDiscDp = (54f * scaleFactor).dp
     val scaledLogoDp = (58f * scaleFactor).dp
-    val scaledHubDiscDp = (56f * scaleFactor).dp
-    val scaledHubLogoDp = (58f * scaleFactor).dp
+    val scaledHubDiscDp = (68f * scaleFactor).dp
+    val scaledHubLogoDp = (84f * scaleFactor).dp
 
     var anchoredLeft by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
@@ -433,7 +433,7 @@ fun BunnyOverlayHost(
 
                     Column(
                         horizontalAlignment = if (isBubbleOnLeft) Alignment.Start else Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier
                             .pointerInput(railSites) {
                                 awaitPointerEventScope {
@@ -997,23 +997,29 @@ fun MonochromeRailActionRow(
     val circleButton: @Composable () -> Unit = {
         Box(
             modifier = Modifier
-                .size(50.dp)
-                .graphicsLayer {
-                    scaleX = circleScale
-                    scaleY = circleScale
-                }
-                .clip(CircleShape)
-                .background(circleBg)
-                .border(
-                    width = if (isHovered) 2.dp else 1.6.dp,
-                    color = BunnyWhite.copy(alpha = if (isHovered) 1f else 0.9f),
-                    shape = CircleShape
-                )
+                .size(48.dp)
                 .clickable(onClick = onClick)
                 .testTag(testTag),
             contentAlignment = Alignment.Center
         ) {
-            iconContent(iconTint)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .graphicsLayer {
+                        scaleX = circleScale
+                        scaleY = circleScale
+                    }
+                    .clip(CircleShape)
+                    .background(circleBg)
+                    .border(
+                        width = if (isHovered) 1.8.dp else 1.4.dp,
+                        color = BunnyWhite.copy(alpha = if (isHovered) 1f else 0.9f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                iconContent(iconTint)
+            }
         }
     }
 
@@ -1114,10 +1120,10 @@ fun MonochromeRailSiteCircle(
     isHighlighted: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    sizeDp: Int = 50
+    sizeDp: Int = 36
 ) {
     val circleScale by animateFloatAsState(
-        targetValue = if (isHighlighted) 1.10f else 1f,
+        targetValue = if (isHighlighted) 1.12f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "rail_site_scale"
     )
@@ -1134,18 +1140,7 @@ fun MonochromeRailSiteCircle(
 
     Box(
         modifier = Modifier
-            .size(sizeDp.dp)
-            .graphicsLayer {
-                scaleX = circleScale
-                scaleY = circleScale
-            }
-            .clip(CircleShape)
-            .background(circleBg)
-            .border(
-                width = if (isHighlighted) 2.dp else 1.6.dp,
-                color = BunnyWhite.copy(alpha = if (isHighlighted) 1f else 0.9f),
-                shape = CircleShape
-            )
+            .size(48.dp)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -1153,11 +1148,28 @@ fun MonochromeRailSiteCircle(
             .testTag("rail_site_${site.name}"),
         contentAlignment = Alignment.Center
     ) {
-        SiteVectorGlyph(
-            site = site,
-            tint = iconTint,
-            modifier = Modifier.size((sizeDp * 0.46f).dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .graphicsLayer {
+                    scaleX = circleScale
+                    scaleY = circleScale
+                }
+                .clip(CircleShape)
+                .background(circleBg)
+                .border(
+                    width = if (isHighlighted) 1.8.dp else 1.4.dp,
+                    color = BunnyWhite.copy(alpha = if (isHighlighted) 1f else 0.9f),
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            SiteVectorGlyph(
+                site = site,
+                tint = iconTint,
+                modifier = Modifier.size((sizeDp * 0.48f).dp)
+            )
+        }
     }
 }
 

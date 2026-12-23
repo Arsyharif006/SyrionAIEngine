@@ -194,12 +194,23 @@ fun BrowserScreen(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var hostFrameRef by remember { mutableStateOf<android.widget.FrameLayout?>(null) }
+    val tabWebViews = remember { mutableMapOf<String, WebView>() }
     var loadProgress by remember { mutableIntStateOf(0) }
     var urlInput by remember(url, activeTabId) { mutableStateOf(url) }
     var renderResetKey by remember { mutableIntStateOf(0) }
     var useSoftwareLayer by remember { mutableStateOf(false) }
-    var lastLoadedNavSeq by remember(activeTabId, renderResetKey) { mutableIntStateOf(navigationSeq) }
+    var lastLoadedNavSeq by remember { mutableIntStateOf(navigationSeq) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
+
+    val latestActiveTabId by androidx.compose.runtime.rememberUpdatedState(activeTabId)
+    val latestActiveSite by androidx.compose.runtime.rememberUpdatedState(activeSite)
+    val latestDesktopMode by androidx.compose.runtime.rememberUpdatedState(desktopMode)
+    val latestAdBlockEnabled by androidx.compose.runtime.rememberUpdatedState(adBlockEnabled)
+    val latestOnPageUpdated by androidx.compose.runtime.rememberUpdatedState(onPageUpdated)
+    val latestOnPopupPageUpdated by androidx.compose.runtime.rememberUpdatedState(onPopupPageUpdated)
+    val latestOnAccountIdentityDetected by androidx.compose.runtime.rememberUpdatedState(onAccountIdentityDetected)
+    val latestOnVideoDetected by androidx.compose.runtime.rememberUpdatedState(onVideoDetected)
 
     var showAiPageSheet by remember { mutableStateOf(false) }
     var extractedPageSnippet by remember { mutableStateOf("") }
@@ -216,10 +227,10 @@ fun BrowserScreen(
         popupWebView = null
     }
 
-    DisposableEffect(activeTabId, renderResetKey) {
+    DisposableEffect(Unit) {
         onDispose {
             closePopupWebView()
-            webViewRef?.let { wv ->
+            tabWebViews.values.forEach { wv ->
                 runCatching {
                     wv.stopLoading()
                     wv.onPause()
@@ -228,7 +239,9 @@ fun BrowserScreen(
                     wv.destroy()
                 }
             }
+            tabWebViews.clear()
             webViewRef = null
+            hostFrameRef = null
         }
     }
 
@@ -267,7 +280,7 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(navigationSeq, activeTabId) {
-        val wv = webViewRef ?: return@LaunchedEffect
+        val wv = tabWebViews[activeTabId] ?: return@LaunchedEffect
         if (navigationSeq != lastLoadedNavSeq) {
             lastLoadedNavSeq = navigationSeq
             if (lastCommand == "RESET_SESSION") {
@@ -278,10 +291,13 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(desktopMode) {
-        webViewRef?.settings?.apply {
-            userAgentString = resolveUserAgent(context, desktopMode)
-            useWideViewPort = true
-            loadWithOverviewMode = desktopMode
+        val ua = resolveUserAgent(context, desktopMode)
+        tabWebViews.values.forEach { wv ->
+            wv.settings.apply {
+                userAgentString = ua
+                useWideViewPort = true
+                loadWithOverviewMode = desktopMode
+            }
         }
     }
 
@@ -511,363 +527,430 @@ fun BrowserScreen(
                 )
             }
 
-            // Embedded Chromium WebView keyed per activeTabId so multi-tab isolation stays clean
-            key(activeTabId, renderResetKey) {
-                AndroidView(
-                    factory = { context ->
-                        WebView(context).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            setBackgroundColor(android.graphics.Color.WHITE)
-                            if (useSoftwareLayer) {
-                                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            fun createWebViewForTab(tabId: String, initialUrl: String): WebView {
+                return WebView(context).apply {
+                    layoutParams = android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(android.graphics.Color.WHITE)
+                    if (useSoftwareLayer) {
+                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
+                    configureAuthWebView(
+                        webView = this,
+                        desktopMode = latestDesktopMode
+                    )
+
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onVideoElementFound(src: String) {
+                                post {
+                                    if (tabId == latestActiveTabId) {
+                                        latestOnVideoDetected(src)
+                                    }
+                                }
                             }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+
+                            @JavascriptInterface
+                            fun onAccountIdentityDetected(identifier: String, displayName: String, pageUrl: String) {
+                                post {
+                                    latestOnAccountIdentityDetected(pageUrl, identifier, displayName, false)
+                                }
                             }
-                            configureAuthWebView(
-                                webView = this,
-                                desktopMode = desktopMode
-                            )
 
-                            addJavascriptInterface(
-                                object {
-                                    @JavascriptInterface
-                                    fun onVideoElementFound(src: String) {
-                                        post { onVideoDetected(src) }
+                            @JavascriptInterface
+                            fun onAccountHintTyped(identifier: String, pageUrl: String) {
+                                post {
+                                    latestOnAccountIdentityDetected(pageUrl, identifier, "", true)
+                                }
+                            }
+                        },
+                        "BunnyBridge"
+                    )
+
+                    lateinit var attachPopupHandlers: (WebView) -> Unit
+                    attachPopupHandlers = { targetPopup ->
+                        targetPopup.addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun onAccountIdentityDetected(identifier: String, displayName: String, pageUrl: String) {
+                                    targetPopup.post {
+                                        latestOnAccountIdentityDetected(pageUrl, identifier, displayName, false)
                                     }
+                                }
 
-                                    @JavascriptInterface
-                                    fun onAccountIdentityDetected(identifier: String, displayName: String, pageUrl: String) {
-                                        post {
-                                            onAccountIdentityDetected(pageUrl, identifier, displayName, false)
-                                        }
+                                @JavascriptInterface
+                                fun onAccountHintTyped(identifier: String, pageUrl: String) {
+                                    targetPopup.post {
+                                        latestOnAccountIdentityDetected(pageUrl, identifier, "", true)
                                     }
-
-                                    @JavascriptInterface
-                                    fun onAccountHintTyped(identifier: String, pageUrl: String) {
-                                        post {
-                                            onAccountIdentityDetected(pageUrl, identifier, "", true)
-                                        }
-                                    }
-                                },
-                                "BunnyBridge"
-                            )
-
-                            lateinit var attachPopupHandlers: (WebView) -> Unit
-                            attachPopupHandlers = { targetPopup ->
-                                targetPopup.addJavascriptInterface(
-                                    object {
-                                        @JavascriptInterface
-                                        fun onAccountIdentityDetected(identifier: String, displayName: String, pageUrl: String) {
-                                            targetPopup.post {
-                                                onAccountIdentityDetected(pageUrl, identifier, displayName, false)
-                                            }
-                                        }
-
-                                        @JavascriptInterface
-                                        fun onAccountHintTyped(identifier: String, pageUrl: String) {
-                                            targetPopup.post {
-                                                onAccountIdentityDetected(pageUrl, identifier, "", true)
-                                            }
-                                        }
-                                    },
-                                    "BunnyBridge"
-                                )
-                                targetPopup.webChromeClient = object : WebChromeClient() {
-                                    override fun onCloseWindow(window: WebView?) {
-                                        post {
+                                }
+                            },
+                            "BunnyBridge"
+                        )
+                        targetPopup.webChromeClient = object : WebChromeClient() {
+                            override fun onCloseWindow(window: WebView?) {
+                                post {
+                                    CookieManager.getInstance().flush()
+                                    val parentUrlBeforeClose = webViewRef?.url.orEmpty()
+                                    closePopupWebView()
+                                    val wv = webViewRef ?: return@post
+                                    wv.onResume()
+                                    wv.requestLayout()
+                                    wv.invalidate()
+                                    wv.postDelayed({
+                                        val current = wv.url.orEmpty().lowercase()
+                                        if (current == parentUrlBeforeClose.lowercase() &&
+                                            (current.contains("/login") ||
+                                                current.contains("/signin") ||
+                                                current.contains("/auth") ||
+                                                current.contains("/oauth"))
+                                        ) {
                                             CookieManager.getInstance().flush()
-                                            val parentUrlBeforeClose = webViewRef?.url.orEmpty()
-                                            closePopupWebView()
-                                            val wv = webViewRef ?: return@post
-                                            wv.onResume()
-                                            wv.requestLayout()
-                                            wv.invalidate()
-                                            wv.postDelayed({
-                                                val current = wv.url.orEmpty().lowercase()
-                                                if (current == parentUrlBeforeClose.lowercase() &&
-                                                    (current.contains("/login") ||
-                                                        current.contains("/signin") ||
-                                                        current.contains("/auth") ||
-                                                        current.contains("/oauth"))
-                                                ) {
-                                                    CookieManager.getInstance().flush()
-                                                    val resetTarget = activeSite?.url ?: wv.url
-                                                    if (!resetTarget.isNullOrBlank()) {
-                                                        wv.loadUrl(resetTarget)
-                                                    } else {
-                                                        wv.reload()
-                                                    }
-                                                }
-                                            }, 350L)
-                                        }
-                                    }
-
-                                    override fun onCreateWindow(
-                                        view: WebView?,
-                                        isDialog: Boolean,
-                                        isUserGesture: Boolean,
-                                        resultMsg: Message?
-                                    ): Boolean {
-                                        val child = WebView(context).apply {
-                                            layoutParams = ViewGroup.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                            )
-                                            setBackgroundColor(android.graphics.Color.WHITE)
-                                            configureAuthWebView(this, desktopMode)
-                                        }
-                                        closePopupWebView()
-                                        attachPopupHandlers(child)
-                                        popupWebView = child
-                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                        transport.webView = child
-                                        resultMsg.sendToTarget()
-                                        return true
-                                    }
-                                }
-                                targetPopup.webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean {
-                                        CookieManager.getInstance().flush()
-                                        return handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
-                                    }
-
-                                    override fun onPageStarted(view: WebView?, newUrl: String?, favicon: Bitmap?) {
-                                        CookieManager.getInstance().flush()
-                                        if (!newUrl.isNullOrBlank()) {
-                                            onPopupPageUpdated(newUrl)
-                                        }
-                                    }
-
-                                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                        CookieManager.getInstance().flush()
-                                        if (!url.isNullOrBlank()) {
-                                            onPopupPageUpdated(url)
-                                        }
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, newUrl: String?) {
-                                        CookieManager.getInstance().flush()
-                                        if (!newUrl.isNullOrBlank()) {
-                                            onPopupPageUpdated(newUrl)
-                                            view?.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
-                                            // If an OAuth popup lands directly on the main site home without calling window.close()
-                                            val siteDomain = activeSite?.domain
-                                            val lower = newUrl.lowercase()
-                                            if (siteDomain != null &&
-                                                lower.contains(siteDomain, ignoreCase = true) &&
-                                                !lower.contains("/api/auth") &&
-                                                !lower.contains("/oauth") &&
-                                                !lower.contains("/login") &&
-                                                !lower.contains("/signin") &&
-                                                !lower.contains("/callback") &&
-                                                !lower.contains("accounts.google.com")
-                                            ) {
-                                                view?.postDelayed({
-                                                    if (popupWebView == targetPopup) {
-                                                        CookieManager.getInstance().flush()
-                                                        closePopupWebView()
-                                                        val wv = webViewRef
-                                                        if (wv != null) {
-                                                            wv.onResume()
-                                                            wv.requestLayout()
-                                                            wv.invalidate()
-                                                            if (wv.url != newUrl) {
-                                                                wv.loadUrl(newUrl)
-                                                            }
-                                                        }
-                                                    }
-                                                }, 250L)
+                                            val resetTarget = latestActiveSite?.url ?: wv.url
+                                            if (!resetTarget.isNullOrBlank()) {
+                                                wv.loadUrl(resetTarget)
+                                            } else {
+                                                wv.reload()
                                             }
                                         }
-                                    }
-
-                                    override fun shouldInterceptRequest(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): WebResourceResponse? {
-                                        val reqUrl = request?.url?.toString().orEmpty()
-                                        val isAuthPath = AUTH_ALLOWLIST_HOSTS.any { reqUrl.contains(it, ignoreCase = true) }
-                                        if (adBlockEnabled && !isAuthPath && AD_DOMAINS.any { reqUrl.contains(it, ignoreCase = true) }) {
-                                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                        }
-                                        return super.shouldInterceptRequest(view, request)
-                                    }
+                                    }, 350L)
                                 }
                             }
 
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
-                                }
-
-                                override fun onCreateWindow(
-                                    view: WebView?,
-                                    isDialog: Boolean,
-                                    isUserGesture: Boolean,
-                                    resultMsg: Message?
-                                ): Boolean {
-                                    val popup = WebView(context).apply {
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                        setBackgroundColor(android.graphics.Color.WHITE)
-                                        configureAuthWebView(this, desktopMode)
-                                    }
-                                    closePopupWebView()
-                                    attachPopupHandlers(popup)
-                                    popupWebView = popup
-                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                    transport.webView = popup
-                                    resultMsg.sendToTarget()
-                                    return true
-                                }
-
-                                override fun onCloseWindow(window: WebView?) {
-                                    closePopupWebView()
-                                }
-                            }
-
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    CookieManager.getInstance().flush()
-                                    return handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
-                                }
-
-                                override fun onPageStarted(view: WebView?, newUrl: String?, favicon: Bitmap?) {
-                                    CookieManager.getInstance().flush()
-                                    if (!newUrl.isNullOrBlank()) {
-                                        onPageUpdated(newUrl, view?.title.orEmpty())
-                                    }
-                                }
-
-                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                    CookieManager.getInstance().flush()
-                                    if (!url.isNullOrBlank()) {
-                                        onPageUpdated(url, view?.title.orEmpty())
-                                    }
-                                }
-
-                                override fun onPageFinished(view: WebView?, newUrl: String?) {
-                                    CookieManager.getInstance().flush()
-                                    if (!newUrl.isNullOrBlank()) {
-                                        onPageUpdated(newUrl, view?.title.orEmpty())
-                                    }
-                                    view?.evaluateJavascript(
-                                        """
-                                        (function(){
-                                          try {
-                                            var vids = document.querySelectorAll('video');
-                                            for (var i = 0; i < vids.length; i++) {
-                                              var s = vids[i].currentSrc || vids[i].src;
-                                              if (s && s.indexOf('http') === 0) {
-                                                BunnyBridge.onVideoElementFound(s);
-                                                break;
-                                              }
-                                            }
-                                          } catch(e) {}
-                                        })();
-                                        """.trimIndent(),
-                                        null
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val child = WebView(context).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
                                     )
+                                    setBackgroundColor(android.graphics.Color.WHITE)
+                                    configureAuthWebView(this, latestDesktopMode)
+                                }
+                                closePopupWebView()
+                                attachPopupHandlers(child)
+                                popupWebView = child
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                transport.webView = child
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+                        }
+                        targetPopup.webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                CookieManager.getInstance().flush()
+                                return handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
+                            }
+
+                            override fun onPageStarted(view: WebView?, newUrl: String?, favicon: Bitmap?) {
+                                CookieManager.getInstance().flush()
+                                if (!newUrl.isNullOrBlank()) {
+                                    latestOnPopupPageUpdated(newUrl)
+                                }
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                CookieManager.getInstance().flush()
+                                if (!url.isNullOrBlank()) {
+                                    latestOnPopupPageUpdated(url)
+                                }
+                            }
+
+                            override fun onPageFinished(view: WebView?, newUrl: String?) {
+                                CookieManager.getInstance().flush()
+                                if (!newUrl.isNullOrBlank()) {
+                                    latestOnPopupPageUpdated(newUrl)
                                     view?.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
-                                    view?.postDelayed({
-                                        if (webViewRef == view) {
-                                            view.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
-                                        }
-                                    }, 1600L)
-                                    if (newUrl?.contains("claude.ai", ignoreCase = true) == true &&
-                                        !newUrl.contains("/login", ignoreCase = true)
+                                    val siteDomain = latestActiveSite?.domain
+                                    val lower = newUrl.lowercase()
+                                    if (siteDomain != null &&
+                                        lower.contains(siteDomain, ignoreCase = true) &&
+                                        !lower.contains("/api/auth") &&
+                                        !lower.contains("/oauth") &&
+                                        !lower.contains("/login") &&
+                                        !lower.contains("/signin") &&
+                                        !lower.contains("/callback") &&
+                                        !lower.contains("accounts.google.com")
                                     ) {
                                         view?.postDelayed({
-                                            if (webViewRef == view && view.url?.contains("claude.ai", ignoreCase = true) == true) {
-                                                view.evaluateJavascript(
-                                                    """
-                                                    (function(){
-                                                      try {
-                                                        var b = document.body;
-                                                        var txt = (b && b.innerText) ? b.innerText.trim().length : 0;
-                                                        var interactive = document.querySelectorAll('button,textarea,input,[contenteditable],main,form').length;
-                                                        if (txt === 0 && interactive === 0 && !sessionStorage.getItem('__syrion_claude_recover')) {
-                                                          sessionStorage.setItem('__syrion_claude_recover', '1');
-                                                          return 'BLANK';
-                                                        }
-                                                        return 'OK';
-                                                      } catch(e) { return 'ERR'; }
-                                                    })();
-                                                    """.trimIndent()
-                                                ) { res ->
-                                                    if (decodeJsString(res) == "BLANK") {
-                                                        CookieManager.getInstance().flush()
-                                                        view.requestLayout()
-                                                        view.invalidate()
-                                                        view.loadUrl(newUrl)
+                                            if (popupWebView == targetPopup) {
+                                                CookieManager.getInstance().flush()
+                                                closePopupWebView()
+                                                val wv = webViewRef
+                                                if (wv != null) {
+                                                    wv.onResume()
+                                                    wv.requestLayout()
+                                                    wv.invalidate()
+                                                    if (wv.url != newUrl) {
+                                                        wv.loadUrl(newUrl)
                                                     }
                                                 }
                                             }
-                                        }, 2400L)
+                                        }, 250L)
                                     }
-                                }
-
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): WebResourceResponse? {
-                                    val reqUrl = request?.url?.toString().orEmpty()
-                                    val isAuthPath = AUTH_ALLOWLIST_HOSTS.any { reqUrl.contains(it, ignoreCase = true) }
-                                    if (adBlockEnabled && !isAuthPath && AD_DOMAINS.any { reqUrl.contains(it, ignoreCase = true) }) {
-                                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                    }
-                                    if (reqUrl.contains(".mp4", true) || reqUrl.contains(".m3u8", true)) {
-                                        post { onVideoDetected(reqUrl) }
-                                    }
-                                    return super.shouldInterceptRequest(view, request)
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?
-                                ): Boolean {
-                                    val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                        detail?.didCrash()
-                                    } else {
-                                        null
-                                    }
-                                    Log.w("BunnyBrowser", "WebView renderer gone didCrash=$crashed")
-                                    view?.post {
-                                        runCatching {
-                                            (view.parent as? ViewGroup)?.removeView(view)
-                                            view.destroy()
-                                        }
-                                        webViewRef = null
-                                        useSoftwareLayer = true
-                                        renderResetKey++
-                                    }
-                                    return true
                                 }
                             }
 
-                            CookieManager.getInstance().flush()
-                            lastLoadedNavSeq = navigationSeq
-                            loadUrl(url)
-                            webViewRef = this
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val reqUrl = request?.url?.toString().orEmpty()
+                                val isAuthPath = AUTH_ALLOWLIST_HOSTS.any { reqUrl.contains(it, ignoreCase = true) }
+                                if (latestAdBlockEnabled && !isAuthPath && AD_DOMAINS.any { reqUrl.contains(it, ignoreCase = true) }) {
+                                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
+                    }
+
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            if (tabId == latestActiveTabId) {
+                                loadProgress = newProgress
+                            }
+                        }
+
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: Message?
+                        ): Boolean {
+                            val popup = WebView(context).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                setBackgroundColor(android.graphics.Color.WHITE)
+                                configureAuthWebView(this, latestDesktopMode)
+                            }
+                            closePopupWebView()
+                            attachPopupHandlers(popup)
+                            popupWebView = popup
+                            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                            transport.webView = popup
+                            resultMsg.sendToTarget()
+                            return true
+                        }
+
+                        override fun onCloseWindow(window: WebView?) {
+                            closePopupWebView()
+                        }
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            CookieManager.getInstance().flush()
+                            return handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
+                        }
+
+                        override fun onPageStarted(view: WebView?, newUrl: String?, favicon: Bitmap?) {
+                            CookieManager.getInstance().flush()
+                            if (tabId == latestActiveTabId && !newUrl.isNullOrBlank()) {
+                                latestOnPageUpdated(newUrl, view?.title.orEmpty())
+                            }
+                        }
+
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            CookieManager.getInstance().flush()
+                            if (tabId == latestActiveTabId && !url.isNullOrBlank()) {
+                                latestOnPageUpdated(url, view?.title.orEmpty())
+                            }
+                        }
+
+                        override fun onPageFinished(view: WebView?, newUrl: String?) {
+                            CookieManager.getInstance().flush()
+                            if (tabId == latestActiveTabId && !newUrl.isNullOrBlank()) {
+                                latestOnPageUpdated(newUrl, view?.title.orEmpty())
+                            }
+                            view?.evaluateJavascript(
+                                """
+                                (function(){
+                                  try {
+                                    var vids = document.querySelectorAll('video');
+                                    for (var i = 0; i < vids.length; i++) {
+                                      var s = vids[i].currentSrc || vids[i].src;
+                                      if (s && s.indexOf('http') === 0) {
+                                        BunnyBridge.onVideoElementFound(s);
+                                        break;
+                                      }
+                                    }
+                                  } catch(e) {}
+                                })();
+                                """.trimIndent(),
+                                null
+                            )
+                            view?.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
+                            view?.postDelayed({
+                                if (webViewRef == view) {
+                                    view.evaluateJavascript(ACCOUNT_IDENTITY_PROBE_JS, null)
+                                }
+                            }, 1600L)
+                            if (newUrl?.contains("claude.ai", ignoreCase = true) == true &&
+                                !newUrl.contains("/login", ignoreCase = true)
+                            ) {
+                                view?.postDelayed({
+                                    if (webViewRef == view && view.url?.contains("claude.ai", ignoreCase = true) == true) {
+                                        view.evaluateJavascript(
+                                            """
+                                            (function(){
+                                              try {
+                                                var b = document.body;
+                                                var txt = (b && b.innerText) ? b.innerText.trim().length : 0;
+                                                var interactive = document.querySelectorAll('button,textarea,input,[contenteditable],main,form').length;
+                                                if (txt === 0 && interactive === 0 && !sessionStorage.getItem('__syrion_claude_recover')) {
+                                                  sessionStorage.setItem('__syrion_claude_recover', '1');
+                                                  return 'BLANK';
+                                                }
+                                                return 'OK';
+                                              } catch(e) { return 'ERR'; }
+                                            })();
+                                            """.trimIndent()
+                                        ) { res ->
+                                            if (decodeJsString(res) == "BLANK") {
+                                                CookieManager.getInstance().flush()
+                                                view.requestLayout()
+                                                view.invalidate()
+                                                view.loadUrl(newUrl)
+                                            }
+                                        }
+                                    }
+                                }, 2400L)
+                            }
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            val isAuthPath = AUTH_ALLOWLIST_HOSTS.any { reqUrl.contains(it, ignoreCase = true) }
+                            if (latestAdBlockEnabled && !isAuthPath && AD_DOMAINS.any { reqUrl.contains(it, ignoreCase = true) }) {
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                            if (tabId == latestActiveTabId && (reqUrl.contains(".mp4", true) || reqUrl.contains(".m3u8", true))) {
+                                post { latestOnVideoDetected(reqUrl) }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?
+                        ): Boolean {
+                            val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                detail?.didCrash()
+                            } else {
+                                null
+                            }
+                            Log.w("BunnyBrowser", "WebView renderer gone didCrash=$crashed")
+                            view?.post {
+                                runCatching {
+                                    (view.parent as? ViewGroup)?.removeView(view)
+                                    view.destroy()
+                                }
+                                if (tabWebViews[tabId] === view) {
+                                    tabWebViews.remove(tabId)
+                                }
+                                if (webViewRef === view) {
+                                    webViewRef = null
+                                }
+                                useSoftwareLayer = true
+                                renderResetKey++
+                            }
+                            return true
+                        }
+                    }
+
+                    CookieManager.getInstance().flush()
+                    loadUrl(initialUrl)
+                }
             }
+
+            // Persistent multi-tab WebView container: keeps each tab's Chromium surface alive so tab switches never go black
+            AndroidView(
+                factory = { ctx ->
+                    android.widget.FrameLayout(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        hostFrameRef = this
+                    }
+                },
+                update = { container ->
+                    hostFrameRef = container
+                    val validIds = tabs.map { it.id }.toSet()
+                    val removedIds = tabWebViews.keys.filterNot { it in validIds }
+                    removedIds.forEach { oldId ->
+                        tabWebViews.remove(oldId)?.let { oldWv ->
+                            runCatching {
+                                oldWv.stopLoading()
+                                (oldWv.parent as? ViewGroup)?.removeView(oldWv)
+                                oldWv.removeAllViews()
+                                oldWv.destroy()
+                            }
+                        }
+                    }
+
+                    val activeTab = tabs.firstOrNull { it.id == activeTabId }
+                    val targetUrl = activeTab?.url ?: url
+                    var activeWv = tabWebViews[activeTabId]
+                    if (activeWv == null) {
+                        lastLoadedNavSeq = navigationSeq
+                        activeWv = createWebViewForTab(activeTabId, targetUrl)
+                        tabWebViews[activeTabId] = activeWv
+                        container.addView(activeWv)
+                    } else if (activeWv.parent !== container) {
+                        (activeWv.parent as? ViewGroup)?.removeView(activeWv)
+                        container.addView(activeWv)
+                    }
+
+                    tabWebViews.forEach { (id, wv) ->
+                        if (id == activeTabId) {
+                            if (wv.visibility != View.VISIBLE) {
+                                wv.visibility = View.VISIBLE
+                            }
+                        } else {
+                            if (wv.visibility != View.INVISIBLE) {
+                                wv.visibility = View.INVISIBLE
+                            }
+                        }
+                    }
+
+                    activeWv.bringToFront()
+                    activeWv.onResume()
+                    activeWv.resumeTimers()
+                    activeWv.requestLayout()
+                    activeWv.invalidate()
+                    webViewRef = activeWv
+                    loadProgress = activeWv.progress.takeIf { it in 1..99 } ?: 100
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+            val unusedResetRead = renderResetKey
+            if (unusedResetRead < 0) Unit
         }
 
         // Top Floating Pill: "Video terdeteksi. Tekan Unduh"

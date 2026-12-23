@@ -18,13 +18,13 @@ enum class VoiceWakeMode(
 ) {
     SMART_MEDIA_SAFE(
         storageKey = "smart_media_safe",
-        title = "Mode Pintar (Anti-Pause Video)",
-        subtitle = "Auto-detect \"Hello Syrion\" saat hening. Saat nonton YouTube/musik, mic standby otomatis agar video tidak berhenti — tetap bisa dipanggil dengan tekan tahan Bubble Mengambang."
+        title = "Mode Video Aman",
+        subtitle = "Dengar saat hening. Saat video/musik main, tahan Bubble."
     ),
     ALWAYS_HANDS_FREE(
         storageKey = "always_hands_free",
-        title = "Mode Hands-Free Penuh (VAD Terkalibrasi)",
-        subtitle = "Tetap siaga mendengarkan \"Hello Syrion\" termasuk saat memutar media dengan deteksi suara terkalibrasi tanpa crash."
+        title = "Hands-Free Penuh",
+        subtitle = "Tetap siaga mendengar \"Hello Syrion\" saat media main."
     );
 
     companion object {

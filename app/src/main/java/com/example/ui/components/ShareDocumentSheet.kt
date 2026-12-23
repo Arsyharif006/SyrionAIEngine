@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
@@ -46,20 +50,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.example.model.DocumentImagePage
 import com.example.model.DocumentOutputFormat
 import com.example.model.GeneratedDocumentItem
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
 import com.example.ui.theme.BunnyBorderBright
@@ -87,6 +104,7 @@ fun ShareDocumentSheet(
     onDescriptionChange: (String) -> Unit,
     onSelectFormat: (DocumentOutputFormat) -> Unit,
     onRotatePage: (String, Int) -> Unit,
+    onReorderPage: (Int, Int) -> Unit = { _, _ -> },
     onRemovePage: (String) -> Unit,
     onCreateDocument: () -> Unit,
     onOpenInDocumentMenu: () -> Unit,
@@ -300,23 +318,146 @@ fun ShareDocumentSheet(
                         .testTag("share_doc_desc_input")
                 )
 
-                // Rotatable photo strip
+                // Draggable & rotatable photo strip
                 if (pages.isNotEmpty()) {
+                    val lazyListState = rememberLazyListState()
+                    val haptic = LocalHapticFeedback.current
+                    val latestReorder by rememberUpdatedState(onReorderPage)
+                    var draggingPageId by remember { mutableStateOf<String?>(null) }
+                    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+
+                    LaunchedEffect(draggingPageId) {
+                        val activeId = draggingPageId ?: return@LaunchedEffect
+                        while (isActive && draggingPageId == activeId) {
+                            val visible = lazyListState.layoutInfo.visibleItemsInfo
+                            val info = visible.firstOrNull { it.key == activeId }
+                            if (info != null) {
+                                val left = info.offset + dragOffsetX
+                                val right = left + info.size
+                                val vpStart = lazyListState.layoutInfo.viewportStartOffset
+                                val vpEnd = lazyListState.layoutInfo.viewportEndOffset
+                                val step = when {
+                                    right > vpEnd - 44 -> 16f
+                                    left < vpStart + 44 -> -16f
+                                    else -> 0f
+                                }
+                                if (step != 0f) {
+                                    val consumed = lazyListState.scrollBy(step)
+                                    if (consumed != 0f) {
+                                        dragOffsetX += consumed
+                                        val refreshedVisible = lazyListState.layoutInfo.visibleItemsInfo
+                                        val refreshed = refreshedVisible.firstOrNull { it.key == activeId }
+                                        if (refreshed != null) {
+                                            val curIdx = refreshed.index
+                                            val center = refreshed.offset + dragOffsetX + refreshed.size / 2f
+                                            if (consumed > 0f) {
+                                                val next = refreshedVisible.firstOrNull { it.index == curIdx + 1 }
+                                                if (next != null && center > next.offset + next.size / 2f) {
+                                                    latestReorder(curIdx, curIdx + 1)
+                                                    dragOffsetX -= (next.offset - refreshed.offset)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            } else {
+                                                val prev = refreshedVisible.firstOrNull { it.index == curIdx - 1 }
+                                                if (prev != null && center < prev.offset + prev.size / 2f) {
+                                                    latestReorder(curIdx, curIdx - 1)
+                                                    dragOffsetX += (refreshed.offset - prev.offset)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            delay(16L)
+                        }
+                    }
+
                     Text(
-                        text = "Foto Terpilih (${pages.size}) · Putar jika miring",
+                        text = if (pages.size > 1) {
+                            "Foto Terpilih (${pages.size}) · Tahan & geser untuk urutkan"
+                        } else {
+                            "Foto Terpilih (${pages.size}) · Putar jika miring"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = BunnyWhite
                     )
                     LazyRow(
+                        state = lazyListState,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(vertical = 2.dp)
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        modifier = Modifier.testTag("share_doc_photo_strip")
                     ) {
                         itemsIndexed(pages, key = { _, p -> p.id }) { index, page ->
+                            val isDragged = draggingPageId == page.id
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = BunnySurfaceElevated,
-                                border = BorderStroke(1.dp, BunnyBorder),
-                                modifier = Modifier.width(156.dp)
+                                border = BorderStroke(
+                                    width = if (isDragged) 2.dp else 1.dp,
+                                    color = if (isDragged) SyrionBlueGlow else BunnyBorder
+                                ),
+                                shadowElevation = if (isDragged) 14.dp else 0.dp,
+                                modifier = Modifier
+                                    .width(156.dp)
+                                    .zIndex(if (isDragged) 10f else 0f)
+                                    .then(if (!isDragged) Modifier.animateItem() else Modifier)
+                                    .graphicsLayer {
+                                        if (isDragged) {
+                                            translationX = dragOffsetX
+                                            scaleX = 1.04f
+                                            scaleY = 1.04f
+                                        }
+                                    }
+                                    .pointerInput(page.id) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                draggingPageId = page.id
+                                                dragOffsetX = 0f
+                                            },
+                                            onDragEnd = {
+                                                if (draggingPageId == page.id) {
+                                                    draggingPageId = null
+                                                    dragOffsetX = 0f
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                if (draggingPageId == page.id) {
+                                                    draggingPageId = null
+                                                    dragOffsetX = 0f
+                                                }
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                if (draggingPageId != page.id) return@detectDragGesturesAfterLongPress
+                                                change.consume()
+                                                dragOffsetX += dragAmount.x
+                                                val visible = lazyListState.layoutInfo.visibleItemsInfo
+                                                val info = visible.firstOrNull { it.key == page.id }
+                                                    ?: return@detectDragGesturesAfterLongPress
+                                                val curIdx = info.index
+                                                val center = info.offset + dragOffsetX + info.size / 2f
+                                                if (dragAmount.x > 0f || dragOffsetX > 0f) {
+                                                    val next = visible.firstOrNull { it.index == curIdx + 1 }
+                                                    if (next != null && center > next.offset + next.size / 2f) {
+                                                        latestReorder(curIdx, curIdx + 1)
+                                                        dragOffsetX -= (next.offset - info.offset)
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        return@detectDragGesturesAfterLongPress
+                                                    }
+                                                }
+                                                if (dragAmount.x < 0f || dragOffsetX < 0f) {
+                                                    val prev = visible.firstOrNull { it.index == curIdx - 1 }
+                                                    if (prev != null && center < prev.offset + prev.size / 2f) {
+                                                        latestReorder(curIdx, curIdx - 1)
+                                                        dragOffsetX += (info.offset - prev.offset)
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    .testTag("share_doc_photo_card_$index")
                             ) {
                                 Column(
                                     modifier = Modifier.padding(8.dp),
@@ -340,7 +481,7 @@ fun ShareDocumentSheet(
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = Color(0xAA000000),
+                                            color = if (isDragged) SyrionElectricBlue else Color(0xAA000000),
                                             modifier = Modifier
                                                 .align(Alignment.TopStart)
                                                 .padding(6.dp)
@@ -351,6 +492,24 @@ fun ShareDocumentSheet(
                                                 color = BunnyWhite,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
+                                        }
+                                        if (pages.size > 1) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color(0xAA000000),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DragIndicator,
+                                                    contentDescription = "Tahan dan geser posisi foto",
+                                                    tint = if (isDragged) SyrionBlueGlow else BunnyWhite,
+                                                    modifier = Modifier
+                                                        .padding(3.dp)
+                                                        .size(14.dp)
+                                                )
+                                            }
                                         }
                                     }
 

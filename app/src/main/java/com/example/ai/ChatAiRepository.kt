@@ -1,10 +1,14 @@
 package com.example.ai
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import com.example.assistant.VoiceCommandParser
 import com.example.model.AiModelSpec
 import com.example.model.AiRecommendedTrack
 import com.example.model.BrowserPageContext
+import com.example.model.ChatAttachment
+import com.example.model.ChatAttachmentType
 import com.example.model.ChatMessage
 import com.example.model.MusicPlaylist
 import com.example.model.MusicTrack
@@ -20,10 +24,14 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 private const val TAG = "ChatAiRepository"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -87,7 +95,7 @@ class ChatAiRepository {
                 "tulis konfirmasi singkat lalu sertakan di baris baru dengan format persis: " +
                 "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"kata_cari\",\"tab\":\"nama_tab\",\"chat\":\"nama_chat_atau_grup\",\"typeText\":\"\",\"direction\":\"down\"}]] " +
                 "(nilai \"action\" bisa \"launch\", \"close_all_tabs\", \"close_app\", \"type_in_chat\", \"open_reels\", atau \"scroll\"; isi field yang relevan saja dan kosongkan \"\" sisanya). " +
-                "Jika pengguna menyertakan konteks halaman web dari Browser Syrion, gunakan isi halaman tersebut secara langsung untuk menjawab atau meringkas dengan akurat."
+                "Jika pengguna menyertakan konteks halaman web dari Browser Syrion, foto, atau dokumen PDF, baca dan analisis isinya secara langsung untuk menjawab atau meringkas dengan akurat."
         )
     }
 
@@ -133,7 +141,8 @@ class ChatAiRepository {
         currentTrack: MusicTrack?,
         pageContext: BrowserPageContext?,
         installedAppNames: List<String> = emptyList(),
-        isAccessibilityReady: Boolean = false
+        isAccessibilityReady: Boolean = false,
+        attachments: List<ChatAttachment> = emptyList()
     ): String {
         val sb = StringBuilder()
         if (pageContext != null) {
@@ -142,6 +151,14 @@ class ChatAiRepository {
             sb.appendLine("URL: ${pageContext.url}")
             if (pageContext.textSnippet.isNotBlank()) {
                 sb.appendLine("Cuplikan isi halaman:\n${pageContext.textSnippet.take(2800)}")
+            }
+            sb.appendLine()
+        }
+        if (attachments.isNotEmpty()) {
+            sb.appendLine("[LAMPIRAN PENGGUNA]")
+            attachments.forEach { att ->
+                val kind = if (att.type == ChatAttachmentType.PDF) "PDF" else "Foto"
+                sb.appendLine("- $kind: ${att.displayName} (${att.mimeType})")
             }
             sb.appendLine()
         }
@@ -258,28 +275,64 @@ class ChatAiRepository {
         selectedModelId: String,
         history: List<ChatMessage>,
         contextualPrompt: String,
+        attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit
     ): String {
         val primary = createModel(selectedModelId)
         val sdkHistory: List<Content> = history
-            .filter { it.text.isNotBlank() && !it.isStreaming }
+            .filter { (it.text.isNotBlank() || it.attachments.isNotEmpty()) && !it.isStreaming }
             .takeLast(14)
             .map { msg ->
+                val attachmentNote = if (msg.isUser && msg.attachments.isNotEmpty()) {
+                    val names = msg.attachments.joinToString(", ") { it.displayName }
+                    "[Lampiran: $names]\n"
+                } else ""
                 val msgText = if (!msg.isUser && msg.recommendedTracks.isNotEmpty()) {
                     val tags = msg.recommendedTracks.joinToString("\n") { "[[SONG: ${it.title} | ${it.artist}]]" }
                     "${msg.text}\n$tags".trim()
                 } else {
-                    msg.text
+                    (attachmentNote + msg.text).trim()
                 }
                 content(if (msg.isUser) "user" else "model") {
                     text(msgText)
                 }
             }
 
+        val userTurnContent: Content = withContext(Dispatchers.IO) {
+            content("user") {
+                attachments.forEach { att ->
+                    val file = File(att.localPath)
+                    if (file.exists() && file.length() in 1L..18_000_000L) {
+                        when (att.type) {
+                            ChatAttachmentType.PDF -> {
+                                val pdfBytes = runCatching { file.readBytes() }.getOrNull()
+                                if (pdfBytes != null && pdfBytes.isNotEmpty()) {
+                                    inlineData(pdfBytes, "application/pdf")
+                                }
+                            }
+                            ChatAttachmentType.IMAGE -> {
+                                val bmp = decodeScaledBitmap(file, maxDimension = 1600)
+                                if (bmp != null) {
+                                    val baos = ByteArrayOutputStream()
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+                                    bmp.recycle()
+                                    val jpegBytes = baos.toByteArray()
+                                    if (jpegBytes.isNotEmpty()) {
+                                        inlineData(jpegBytes, "image/jpeg")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                text(contextualPrompt)
+            }
+        }
+
         suspend fun execute(model: GenerativeModel): String {
             val chat = model.startChat(history = sdkHistory)
             val buffer = StringBuilder()
-            chat.sendMessageStream(contextualPrompt).collect { chunk ->
+            chat.sendMessageStream(userTurnContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)
@@ -304,5 +357,27 @@ class ChatAiRepository {
             Log.w(TAG, "Primary model hit transient error; failing over to gemini-3.5-flash-lite", e)
             withTimeout(FALLBACK_TIMEOUT_MS) { execute(fallbackModel) }
         }
+    }
+
+    private fun decodeScaledBitmap(file: File, maxDimension: Int): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        val rawW = boundsOpts.outWidth
+        val rawH = boundsOpts.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+        var sampleSize = 1
+        while (rawW / sampleSize > maxDimension * 2 || rawH / sampleSize > maxDimension * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+        val maxSide = maxOf(decoded.width, decoded.height)
+        if (maxSide <= maxDimension) return decoded
+        val scale = maxDimension.toFloat() / maxSide.toFloat()
+        val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        if (scaled !== decoded) decoded.recycle()
+        return scaled
     }
 }

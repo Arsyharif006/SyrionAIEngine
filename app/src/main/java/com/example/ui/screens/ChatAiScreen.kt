@@ -4,7 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +13,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -37,7 +37,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,6 +45,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
@@ -54,25 +54,28 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -88,6 +91,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -97,11 +101,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
-import com.example.assistant.VoiceAssistantUiState
 import com.example.audio.AudioPlaybackState
-import com.example.data.VoiceWakeMode
 import com.example.model.AiRecommendedTrack
 import com.example.model.BrowserPageContext
+import com.example.model.ChatAttachment
+import com.example.model.ChatAttachmentType
 import com.example.model.ChatMessage
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.theme.BunnyBlack
@@ -116,10 +120,12 @@ import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
 import com.example.ui.theme.SyrionElectricBlue
 import com.example.ui.theme.SyrionMidnightAccent
+import java.io.File
 
 @Composable
 fun ChatAiScreen(
     messages: List<ChatMessage>,
+    pendingAttachments: List<ChatAttachment> = emptyList(),
     activeModelId: String,
     isGenerating: Boolean,
     errorMessage: String?,
@@ -127,17 +133,15 @@ fun ChatAiScreen(
     playback: AudioPlaybackState,
     libraryCount: Int,
     wakeWordEnabled: Boolean,
-    voiceWakeMode: VoiceWakeMode = VoiceWakeMode.SMART_MEDIA_SAFE,
-    voiceState: VoiceAssistantUiState,
-    isAccessibilityEnabled: Boolean,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onAttachPhoto: (Uri) -> Unit = {},
+    onAttachPdf: (Uri) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
     onClearChat: () -> Unit,
     onClearPageContext: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    onToggleWakeWord: (Boolean) -> Unit,
     onPauseWakeWordForStt: (Boolean) -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
     onPlayAiTrack: (AiRecommendedTrack, List<AiRecommendedTrack>) -> Unit,
     onPlayAllAiTracks: (List<AiRecommendedTrack>) -> Unit,
     onAddAiTrackToLibrary: (AiRecommendedTrack) -> Unit,
@@ -374,24 +378,33 @@ fun ChatAiScreen(
         }
     }
 
-    var pendingActionAfterMic by remember { mutableStateOf<String?>(null) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onAttachPhoto(uri)
+        }
+    }
+
+    val pdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onAttachPdf(uri)
+        }
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            when (pendingActionAfterMic) {
-                "wake" -> onToggleWakeWord(true)
-                "stt" -> startManualStt()
-            }
+            startManualStt()
         } else {
             sttErrorText = "Izin mikrofon diperlukan untuk perintah suara"
         }
-        pendingActionAfterMic = null
     }
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { }
-    )
 
     DisposableEffect(Unit) {
         onDispose {
@@ -499,104 +512,6 @@ fun ChatAiScreen(
             }
         }
 
-        // Integrated Voice Wake ("Hai Syrion") + App Control status strip
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                val micGranted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                val isWakeActive = wakeWordEnabled && micGranted
-                Surface(
-                    onClick = {
-                        if (isWakeActive) {
-                            onToggleWakeWord(false)
-                        } else {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                            if (micGranted) {
-                                onToggleWakeWord(true)
-                            } else {
-                                pendingActionAfterMic = "wake"
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isWakeActive) SyrionMidnightAccent else BunnySurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (voiceState.isAwaitingCommand) SyrionBlueGlow else if (isWakeActive) SyrionElectricBlue else BunnyBorder
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("chat_wake_word_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.GraphicEq,
-                            contentDescription = null,
-                            tint = if (voiceState.isAwaitingCommand) SyrionBlueGlow else if (isWakeActive) SyrionElectricBlue else BunnyTextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = when {
-                                voiceState.isAwaitingCommand -> "Katakan perintah..."
-                                isWakeActive && voiceState.isMediaStandby -> "Mode Video Aman (Tahan Bubble)"
-                                isWakeActive -> "\"Hello Syrion\" Aktif"
-                                else -> "Aktifkan \"Hello Syrion\""
-                            },
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = BunnyWhite
-                        )
-                    }
-                }
-            }
-
-            item {
-                Surface(
-                    onClick = onOpenAccessibilitySettings,
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isAccessibilityEnabled) SyrionBlueGlow.copy(alpha = 0.14f) else BunnySurface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isAccessibilityEnabled) SyrionBlueGlow.copy(alpha = 0.55f) else BunnyBorder
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("chat_accessibility_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AccessibilityNew,
-                            contentDescription = null,
-                            tint = if (isAccessibilityEnabled) SyrionBlueGlow else BunnyTextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (isAccessibilityEnabled) "Kontrol App Aktif" else "Izin Kontrol Layar",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                            color = if (isAccessibilityEnabled) SyrionBlueGlow else BunnyTextSecondary
-                        )
-                    }
-                }
-            }
-        }
-
         val bannerError = sttErrorText ?: errorMessage
         if (!bannerError.isNullOrBlank()) {
             Surface(
@@ -655,6 +570,17 @@ fun ChatAiScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.widthIn(max = 240.dp)
                                 )
+                            }
+                        }
+                    }
+
+                    if (msg.isUser && msg.attachments.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.widthIn(max = 316.dp)
+                        ) {
+                            items(msg.attachments, key = { it.id }) { att ->
+                                ChatSentAttachmentChip(attachment = att)
                             }
                         }
                     }
@@ -841,93 +767,303 @@ fun ChatAiScreen(
             }
         }
 
-        // Input Composer
-        Row(
+        // Unified Single-Container Input Composer (Attach + Chat Input + Mic + Send)
+        val canSend = (input.isNotBlank() || pendingAttachments.isNotEmpty()) && !isGenerating
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
         ) {
             Surface(
-                onClick = {
-                    if (isSttListening) {
-                        stopManualStt()
-                    } else {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
-                            startManualStt()
-                        } else {
-                            pendingActionAfterMic = "stt"
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                    }
-                },
-                shape = CircleShape,
-                color = if (isSttListening) BunnyDanger else BunnySurfaceElevated,
-                border = BorderStroke(1.dp, if (isSttListening) BunnyDanger else BunnyBorder),
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("chat_mic_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isSttListening) Icons.Filled.Stop else Icons.Outlined.Mic,
-                        contentDescription = if (isSttListening) "Hentikan rekaman suara" else "Bicara ke Chat AI",
-                        tint = BunnyWhite,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                placeholder = {
-                    Text(
-                        text = if (activePageContext != null) "Tanya tentang halaman ini..." else "Ketik atau bicara perintah / lagu...",
-                        color = BunnyTextSecondary
-                    )
-                },
-                maxLines = 4,
                 shape = RoundedCornerShape(24.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = BunnySurface,
-                    unfocusedContainerColor = BunnySurface,
-                    focusedBorderColor = BunnyBorderBright,
-                    unfocusedBorderColor = BunnyBorder,
-                    focusedTextColor = BunnyWhite,
-                    unfocusedTextColor = BunnyWhite
+                color = BunnySurface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = when {
+                        isSttListening -> SyrionElectricBlue
+                        pendingAttachments.isNotEmpty() -> BunnyBorderBright
+                        else -> BunnyBorder
+                    }
                 ),
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("chat_input_field")
-            )
-
-            Surface(
-                onClick = {
-                    if (input.isNotBlank() && !isGenerating) {
-                        onSendMessage(input)
-                        input = ""
-                    }
-                },
-                shape = CircleShape,
-                color = if (input.isNotBlank() && !isGenerating) BunnyWhite else BunnySurfaceElevated,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("chat_send_button")
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .testTag("chat_unified_composer")
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = "Kirim",
-                        tint = if (input.isNotBlank() && !isGenerating) BunnyBlack else BunnyTextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (pendingAttachments.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(pendingAttachments, key = { it.id }) { att ->
+                                PendingAttachmentChip(
+                                    attachment = att,
+                                    onRemove = { onRemoveAttachment(att.id) }
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = BunnyBorder.copy(alpha = 0.65f))
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box {
+                            IconButton(
+                                onClick = { showAttachMenu = true },
+                                modifier = Modifier.testTag("chat_attach_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AttachFile,
+                                    contentDescription = "Lampirkan foto atau PDF",
+                                    tint = if (pendingAttachments.isNotEmpty()) SyrionElectricBlue else BunnyTextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false },
+                                containerColor = BunnySurfaceElevated
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Pilih Foto", color = BunnyWhite) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Image, contentDescription = null, tint = SyrionElectricBlue)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Pilih File PDF", color = BunnyWhite) },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, tint = BunnyWhite)
+                                    },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                                    }
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp, max = 104.dp)
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (input.isEmpty()) {
+                                Text(
+                                    text = if (activePageContext != null) {
+                                        "Tanya halaman ini..."
+                                    } else if (pendingAttachments.isNotEmpty()) {
+                                        "Tanya soal lampiran ini..."
+                                    } else {
+                                        "Ketik atau bicara..."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = BunnyTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = input,
+                                onValueChange = { input = it },
+                                maxLines = 4,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = BunnyWhite),
+                                cursorBrush = SolidColor(BunnyWhite),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat_input_field")
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                if (isSttListening) {
+                                    stopManualStt()
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        startManualStt()
+                                    } else {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("chat_mic_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSttListening) BunnyDanger else BunnySurfaceElevated),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isSttListening) Icons.Filled.Stop else Icons.Outlined.Mic,
+                                    contentDescription = if (isSttListening) "Hentikan suara" else "Bicara ke Chat AI",
+                                    tint = BunnyWhite,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                if (canSend) {
+                                    onSendMessage(input)
+                                    input = ""
+                                }
+                            },
+                            enabled = canSend,
+                            modifier = Modifier.testTag("chat_send_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(if (canSend) BunnyWhite else BunnySurfaceElevated),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                                    contentDescription = "Kirim",
+                                    tint = if (canSend) BunnyBlack else BunnyTextSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAttachmentChip(
+    attachment: ChatAttachment,
+    onRemove: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = BunnySurfaceElevated,
+        border = BorderStroke(1.dp, BunnyBorderBright)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (attachment.type == ChatAttachmentType.IMAGE) {
+                AsyncImage(
+                    model = File(attachment.localPath),
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.PictureAsPdf,
+                    contentDescription = null,
+                    tint = SyrionElectricBlue,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Text(
+                text = attachment.displayName,
+                style = MaterialTheme.typography.labelSmall,
+                color = BunnyWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 120.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Hapus lampiran ${attachment.displayName}",
+                    tint = BunnyTextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatSentAttachmentChip(attachment: ChatAttachment) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = BunnySurfaceElevated,
+        border = BorderStroke(1.dp, BunnyBorderBright)
+    ) {
+        if (attachment.type == ChatAttachmentType.IMAGE) {
+            Row(
+                modifier = Modifier.padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AsyncImage(
+                    model = File(attachment.localPath),
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BunnyTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp)
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PictureAsPdf,
+                    contentDescription = null,
+                    tint = SyrionElectricBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BunnyWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp)
+                )
             }
         }
     }

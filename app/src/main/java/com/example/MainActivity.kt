@@ -61,12 +61,12 @@ import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.ChatAiScreen
 import com.example.ui.screens.DocumentStudioScreen
 import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.FileHubScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MusicLibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.OnlineMusicScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.VideosScreen
 import com.example.ui.screens.WatchScreen
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorderBright
@@ -175,6 +175,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val isWatchLoading by viewModel.isWatchLoading.collectAsStateWithLifecycle()
 
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val pendingChatAttachments by viewModel.pendingChatAttachments.collectAsStateWithLifecycle()
     val isChatGenerating by viewModel.isChatGenerating.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val voiceAssistantState by viewModel.voiceAssistantState.collectAsStateWithLifecycle()
@@ -243,6 +244,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
 
             AppTab.CHAT_AI -> ChatAiScreen(
                 messages = chatMessages,
+                pendingAttachments = pendingChatAttachments,
                 activeModelId = prefs.selectedAiModelId,
                 isGenerating = isChatGenerating,
                 errorMessage = chatError,
@@ -250,20 +252,18 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 playback = playback,
                 libraryCount = libraryTracks.size,
                 wakeWordEnabled = prefs.wakeWordEnabled,
-                voiceWakeMode = prefs.voiceWakeMode,
-                voiceState = voiceAssistantState,
-                isAccessibilityEnabled = isAccessibilityEnabled,
                 onBack = { viewModel.navigateBack() },
                 onSendMessage = { viewModel.sendChatMessage(it) },
+                onAttachPhoto = { viewModel.attachChatPhoto(it) },
+                onAttachPdf = { viewModel.attachChatPdf(it) },
+                onRemoveAttachment = { viewModel.removePendingChatAttachment(it) },
                 onClearChat = { viewModel.clearChatHistory() },
                 onClearPageContext = { viewModel.clearActivePageContext() },
                 onOpenModelPicker = {
                     viewModel.navigateTo(AppTab.HOME)
                     viewModel.openAiModelPicker(true)
                 },
-                onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
                 onPauseWakeWordForStt = { viewModel.pauseWakeWordForStt(it) },
-                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
                 onPlayAiTrack = { rec, list -> viewModel.playAiRecommendedTrack(rec, list) },
                 onPlayAllAiTracks = { list -> viewModel.playAllAiRecommendedTracks(list) },
                 onAddAiTrackToLibrary = { rec -> viewModel.addAiTrackToLibrary(rec) },
@@ -380,13 +380,23 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onInspectLink = { viewModel.inspectUrlForDownload(it, null) },
                 onDeleteDownload = { viewModel.extractorRepo.deleteDownload(it) },
                 onRetryDownload = { viewModel.retryDownload(it) },
-                onExportDownload = { viewModel.exportDownloadToGalleryOrMusic(it) },
-                onPlayVideoItem = { viewModel.navigateTo(AppTab.VIDEOS) }
+                onExportDownload = { viewModel.exportDownloadToGalleryOrMusic(it) }
             )
 
-            AppTab.VIDEOS -> VideosScreen(
+            AppTab.FILES -> FileHubScreen(
+                documents = documents,
+                bgHistory = bgHistory,
                 downloads = downloads,
                 onBack = { viewModel.navigateBack() },
+                onOpenDocumentStudio = { subTab -> viewModel.openDocumentStudio(subTab) },
+                onOpenDocument = { viewModel.openGeneratedDocument(it) },
+                onShareDocument = { viewModel.shareGeneratedDocument(it) },
+                onSaveDocumentToDownloads = { viewModel.saveDocumentToDownloads(it) },
+                onDeleteDocument = { viewModel.docRepo.deleteDocument(it) },
+                onSaveBgToGallery = { viewModel.saveBgResultToGallery(it) },
+                onShareBgResult = { viewModel.shareBgResult(it) },
+                onDeleteBgHistoryItem = { viewModel.deleteBgHistoryItem(it) },
+                onRetryDownload = { viewModel.retryDownload(it) },
                 onExportDownload = { viewModel.exportDownloadToGalleryOrMusic(it) },
                 onDeleteDownload = { viewModel.extractorRepo.deleteDownload(it) }
             )
@@ -407,6 +417,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onSelectFormat = { viewModel.docRepo.setDraftFormat(it) },
                 onRotatePage = { id, deg -> viewModel.rotateDocumentPage(id, deg) },
                 onMovePage = { id, dir -> viewModel.moveDocumentPage(id, dir) },
+                onReorderPage = { from, to -> viewModel.reorderDocumentPage(from, to) },
                 onRemovePage = { id -> viewModel.removeDocumentPage(id) },
                 onClearDraft = { viewModel.docRepo.clearDraft() },
                 onGenerateDocument = { viewModel.generateCurrentDocument() },

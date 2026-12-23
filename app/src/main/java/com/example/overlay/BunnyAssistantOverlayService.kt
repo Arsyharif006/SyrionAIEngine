@@ -791,10 +791,11 @@ class BunnyAssistantOverlayService : Service() {
         // Center Hub: clean Vinyl Disc when track active, or Syrion Logo when idle (no extra music bar)
         val playback = graph.audioPlayer.state.value
         val isTrackActive = playback.currentTrack != null
-        val hubSizePx = dp((58f * currentBubbleScale).roundToInt()).coerceAtLeast(dp(48))
+        val hubSizePx = dp(((if (isTrackActive) 70f else 84f) * currentBubbleScale).roundToInt()).coerceAtLeast(dp(56))
         val centerHub = UnifiedBubbleCanvasView(this).apply {
             hasTrack = isTrackActive
             showDottedHandle = false
+            isMenuCenterHub = true
             isPlaying = playback.isPlaying
             bubbleScale = currentBubbleScale
             rotationAngle = spinAngleDeg
@@ -803,7 +804,7 @@ class BunnyAssistantOverlayService : Service() {
             albumArt = cachedArtBitmap
             isBubbleOnLeft = this@BunnyAssistantOverlayService.isBubbleOnLeft
             layoutParams = LinearLayout.LayoutParams(hubSizePx, hubSizePx).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(4)
             }
             setOnClickListener {
                 if (isTrackActive) {
@@ -855,7 +856,7 @@ class BunnyAssistantOverlayService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(2)
             }
         }
 
@@ -879,7 +880,7 @@ class BunnyAssistantOverlayService : Service() {
         }
 
         val glyphView = MonochromeSiteGlyphView(this, site).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             setOnClickListener {
                 container.clearHover()
                 dismissQuickMenu(immediate = true)
@@ -992,6 +993,7 @@ class BunnyAssistantOverlayService : Service() {
 private class UnifiedBubbleCanvasView(context: Context) : View(context) {
     var hasTrack: Boolean = false
     var showDottedHandle: Boolean = true
+    var isMenuCenterHub: Boolean = false
     var isPlaying: Boolean = false
     var bubbleScale: Float = 1.00f
     var rotationAngle: Float = 0f
@@ -1032,11 +1034,12 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val s = bubbleScale.coerceIn(0.70f, 1.35f)
-        val discSize = 54f * density * s
+        val discBaseDp = if (isMenuCenterHub) 68f else 54f
+        val discSize = discBaseDp * density * s
         val r = discSize * 0.48f
         val cx = when {
+            isMenuCenterHub || !showDottedHandle -> width / 2f
             !hasTrack -> if (isBubbleOnLeft) discSize * 0.50f else width - discSize * 0.50f
-            !showDottedHandle -> width / 2f
             isBubbleOnLeft -> width - discSize * 0.50f
             else -> discSize * 0.50f
         }
@@ -1127,14 +1130,21 @@ private class UnifiedBubbleCanvasView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, r, borderPaint)
             canvas.restore()
         } else {
-            val logoSize = 56f * density * s
+            val logoBaseDp = if (isMenuCenterHub) 84f else 56f
+            val logoSize = logoBaseDp * density * s
             val scale = minOf(
                 logoSize / bunnyFallbackBitmap.width.coerceAtLeast(1),
                 logoSize / bunnyFallbackBitmap.height.coerceAtLeast(1)
             )
             val drawW = bunnyFallbackBitmap.width * scale
             val drawH = bunnyFallbackBitmap.height * scale
-            val logoCx = if (isBubbleOnLeft) drawW * 0.50f else width - drawW * 0.50f
+            val logoCx = if (isMenuCenterHub || !showDottedHandle) {
+                width / 2f
+            } else if (isBubbleOnLeft) {
+                drawW * 0.50f
+            } else {
+                width - drawW * 0.50f
+            }
             val logoCy = height / 2f
             reusableDstRect.set(
                 logoCx - drawW / 2f,
@@ -1289,14 +1299,14 @@ private class MonochromeSiteGlyphView(
         style = Paint.Style.FILL
     }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#244394")
+        color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
+        strokeWidth = 1.4f * density
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 1.8f * density
+        strokeWidth = 1.5f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -1313,10 +1323,11 @@ private class MonochromeSiteGlyphView(
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val r = minOf(cx, cy) - 1.5f * density
+        val r = minOf(cx, cy, 18f * density) - 1.5f * density
 
-        bgPaint.color = if (isRailHighlighted) Color.WHITE else Color.parseColor("#F2030408")
+        bgPaint.color = if (isRailHighlighted) Color.WHITE else Color.parseColor("#F0050507")
         val glyphColor = if (isRailHighlighted) Color.BLACK else Color.WHITE
+        ringPaint.color = if (isRailHighlighted) Color.WHITE else Color.argb(230, 255, 255, 255)
         strokePaint.color = glyphColor
         fillPaint.color = glyphColor
 
@@ -1328,7 +1339,7 @@ private class MonochromeSiteGlyphView(
         when {
             id.contains("youtube") -> {
                 glyphRect.set(cx - g * 0.92f, cy - g * 0.65f, cx + g * 0.92f, cy + g * 0.65f)
-                canvas.drawRoundRect(glyphRect, 4f * density, 4f * density, strokePaint)
+                canvas.drawRoundRect(glyphRect, 3.2f * density, 3.2f * density, strokePaint)
                 glyphPath.reset()
                 glyphPath.moveTo(cx - g * 0.24f, cy - g * 0.30f)
                 glyphPath.lineTo(cx + g * 0.38f, cy)
@@ -1337,7 +1348,7 @@ private class MonochromeSiteGlyphView(
                 canvas.drawPath(glyphPath, fillPaint)
             }
             id.contains("facebook") -> {
-                fillPaint.textSize = 20f * density
+                fillPaint.textSize = 15.5f * density
                 val fm = fillPaint.fontMetrics
                 val baseline = cy - (fm.ascent + fm.descent) / 2f
                 canvas.drawText("f", cx, baseline, fillPaint)
@@ -1352,9 +1363,9 @@ private class MonochromeSiteGlyphView(
             }
             id.contains("instagram") -> {
                 glyphRect.set(cx - g * 0.78f, cy - g * 0.78f, cx + g * 0.78f, cy + g * 0.78f)
-                canvas.drawRoundRect(glyphRect, 5f * density, 5f * density, strokePaint)
+                canvas.drawRoundRect(glyphRect, 4f * density, 4f * density, strokePaint)
                 canvas.drawCircle(cx, cy, g * 0.36f, strokePaint)
-                canvas.drawCircle(cx + g * 0.44f, cy - g * 0.44f, 1.4f * density, fillPaint)
+                canvas.drawCircle(cx + g * 0.44f, cy - g * 0.44f, 1.2f * density, fillPaint)
             }
             id.contains("pinterest") -> {
                 canvas.drawCircle(cx, cy, g * 0.80f, strokePaint)
@@ -1371,13 +1382,13 @@ private class MonochromeSiteGlyphView(
                 canvas.drawPath(glyphPath, strokePaint)
             }
             id.contains("tiktok") -> {
-                fillPaint.textSize = 18f * density
+                fillPaint.textSize = 14f * density
                 val fm = fillPaint.fontMetrics
                 val baseline = cy - (fm.ascent + fm.descent) / 2f
                 canvas.drawText("♪", cx, baseline, fillPaint)
             }
             id == "x" || id.contains("twitter") -> {
-                fillPaint.textSize = 18f * density
+                fillPaint.textSize = 14f * density
                 val fm = fillPaint.fontMetrics
                 val baseline = cy - (fm.ascent + fm.descent) / 2f
                 canvas.drawText("𝕏", cx, baseline, fillPaint)
@@ -1392,7 +1403,7 @@ private class MonochromeSiteGlyphView(
             }
             else -> {
                 val letter = if (id.contains("kick")) "K" else site.badgeChar.take(1)
-                fillPaint.textSize = 16.5f * density
+                fillPaint.textSize = 13.5f * density
                 val fm = fillPaint.fontMetrics
                 val baseline = cy - (fm.ascent + fm.descent) / 2f
                 canvas.drawText(letter, cx, baseline, fillPaint)

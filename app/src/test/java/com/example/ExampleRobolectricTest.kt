@@ -1073,4 +1073,90 @@ class ExampleRobolectricTest {
     assertEquals("https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/a.m4s", ordered.first())
     assertEquals("https://upos-hz-mirrorakam.akamaized.net/upgcxcode/a.m4s", ordered.last())
   }
+
+  @Test
+  fun `files hub tab, browser tab switching, and chat pdf photo attachment prompt work accurately`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val vm = com.example.viewmodel.BunnyViewModel(app)
+
+    // 1. File hub navigation
+    vm.navigateTo(com.example.model.AppTab.FILES)
+    assertEquals(com.example.model.AppTab.FILES, vm.currentTab.value)
+    vm.navigateBack()
+    assertEquals(com.example.model.AppTab.HOME, vm.currentTab.value)
+
+    // 2. Multi-tab switching keeps previous site tab intact
+    val chatGpt = vm.sites.value.first { it.id == "chatgpt" }
+    vm.openSiteInBrowser(chatGpt)
+    val tab1Id = vm.activeBrowserTabId.value
+    vm.openNewBrowserTab()
+    val tab2Id = vm.activeBrowserTabId.value
+    assertTrue(tab1Id != tab2Id)
+    assertEquals(3, vm.browserTabs.value.size)
+    vm.switchBrowserTab(tab1Id)
+    assertEquals(tab1Id, vm.activeBrowserTabId.value)
+    assertEquals("chatgpt", vm.activeSite.value?.id)
+
+    // 3. Multimodal chat attachment context formatting
+    val aiRepo = com.example.ai.ChatAiRepository()
+    val attachments = listOf(
+      com.example.model.ChatAttachment(
+        id = "att_pdf",
+        displayName = "laporan_tugas.pdf",
+        mimeType = "application/pdf",
+        localPath = "/tmp/laporan_tugas.pdf",
+        sizeBytes = 1024L,
+        type = com.example.model.ChatAttachmentType.PDF
+      ),
+      com.example.model.ChatAttachment(
+        id = "att_img",
+        displayName = "catatan.jpg",
+        mimeType = "image/jpeg",
+        localPath = "/tmp/catatan.jpg",
+        sizeBytes = 2048L,
+        type = com.example.model.ChatAttachmentType.IMAGE
+      )
+    )
+    val builtPrompt = aiRepo.buildContextualPrompt(
+      userPrompt = "Tolong jelaskan isi lampiran ini",
+      libraryTracks = emptyList(),
+      playlists = emptyList(),
+      currentTrack = null,
+      pageContext = null,
+      attachments = attachments
+    )
+    assertTrue(builtPrompt.contains("laporan_tugas.pdf"))
+    assertTrue(builtPrompt.contains("catatan.jpg"))
+    assertTrue(builtPrompt.contains("PDF"))
+    assertTrue(builtPrompt.contains("Foto"))
+  }
+
+  @Test
+  fun `document studio reorderDraftPage rearranges shared photo order cleanly`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.DocumentStudioRepository(context)
+    val bmp = android.graphics.Bitmap.createBitmap(40, 40, android.graphics.Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(android.graphics.Color.BLUE)
+
+    val img1 = java.io.File(context.cacheDir, "order_1.png")
+    val img2 = java.io.File(context.cacheDir, "order_2.png")
+    val img3 = java.io.File(context.cacheDir, "order_3.png")
+    listOf(img1, img2, img3).forEach { f ->
+      java.io.FileOutputStream(f).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
+    }
+
+    val p1 = repo.appendLocalImageFile(img1.absolutePath, "Satu")!!
+    val p2 = repo.appendLocalImageFile(img2.absolutePath, "Dua")!!
+    val p3 = repo.appendLocalImageFile(img3.absolutePath, "Tiga")!!
+    assertEquals(listOf(p1.id, p2.id, p3.id), repo.draft.value.pages.map { it.id })
+
+    // Move photo #3 (index 2) into position #1 (index 0)
+    repo.reorderDraftPage(2, 0)
+    assertEquals(listOf(p3.id, p1.id, p2.id), repo.draft.value.pages.map { it.id })
+
+    // Out-of-bounds reorder is safely ignored
+    repo.reorderDraftPage(-1, 2)
+    repo.reorderDraftPage(0, 99)
+    assertEquals(listOf(p3.id, p1.id, p2.id), repo.draft.value.pages.map { it.id })
+  }
 }

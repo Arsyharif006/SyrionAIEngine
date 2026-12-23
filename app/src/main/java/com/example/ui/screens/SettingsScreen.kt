@@ -203,11 +203,11 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SettingsToggleCard(
-                title = "Panggil \"Hello Syrion\" (Voice Wake)",
+                title = "Suara \"Hello Syrion\"",
                 subtitle = if (hasRecordAudio && prefs.wakeWordEnabled) {
-                    "Aktif (${prefs.voiceWakeMode.title}) · Tekan tahan Bubble Syrion kapan saja untuk bicara"
+                    "Aktif (${prefs.voiceWakeMode.title})"
                 } else {
-                    "Aktifkan asisten suara terintegrasi agar Syrion bisa dipanggil kapan saja"
+                    "Panggil asisten Syrion lewat suara"
                 },
                 checked = prefs.wakeWordEnabled && hasRecordAudio,
                 onCheckedChange = handleWakeWordToggle
@@ -228,9 +228,9 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = if (isAccessibilityEnabled) {
-                            "Kontrol Layar Otomatis: Aktif"
+                            "Kontrol Layar: Aktif"
                         } else {
-                            "Kontrol Layar Otomatis (Aksesibilitas)"
+                            "Kontrol Layar (Aksesibilitas)"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = BunnyWhite
@@ -238,9 +238,9 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = if (isAccessibilityEnabled) {
-                            "Siap membuka tab Reels, mencari channel YouTube, atau membuka chat/grup WhatsApp otomatis."
+                            "AI bisa buka Reels, YouTube, dan chat WhatsApp."
                         } else {
-                            "Ketuk untuk mengaktifkan 'Syrion Assistant Kontrol Layar' agar AI bisa navigasi di dalam WhatsApp, Instagram, & YouTube."
+                            "Ketuk untuk izinkan kontrol otomatis antar aplikasi."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (isAccessibilityEnabled) SyrionElectricBlue else BunnyTextSecondary
@@ -248,17 +248,17 @@ fun SettingsScreen(
                 }
             }
             SettingsToggleCard(
-                title = "Floating Overlay Bubble",
-                subtitle = "Idle: 1x menu, 2x Beranda, 3x Musik, tahan bicara. Saat musik: 1x jeda/putar, 2x lirik, 3x menu situs, tahan bicara.",
+                title = "Overlay Bubble",
+                subtitle = "Tombol mengambang untuk menu, musik, & suara",
                 checked = prefs.overlayEnabled,
                 onCheckedChange = onToggleOverlay
             )
             SettingsToggleCard(
-                title = "Overlay di Luar Aplikasi (Asisten)",
+                title = "Overlay di Semua App",
                 subtitle = if (canDrawOverlay) {
-                    "Izin tampil di atas app lain aktif — mengambang di Chrome, YouTube, dll."
+                    "Tampil di atas YouTube, Chrome, dan app lain"
                 } else {
-                    "Ketuk untuk aktifkan & beri izin 'Tampilkan di atas aplikasi lain'"
+                    "Ketuk untuk beri izin tampil di atas app lain"
                 },
                 checked = prefs.systemOverlayEnabled && canDrawOverlay,
                 onCheckedChange = handleSystemOverlayToggle
@@ -268,8 +268,8 @@ fun SettingsScreen(
                 onChangeScale = onChangeBubbleScale
             )
             SettingsToggleCard(
-                title = "Tampilkan Bubble Lirik",
-                subtitle = "Pil lirik sinkron di samping bubble musik (ketuk 2x saat musik aktif)",
+                title = "Bubble Lirik",
+                subtitle = "Tampilkan lirik sinkron di sebelah disc musik",
                 checked = prefs.lyricBubbleEnabled,
                 onCheckedChange = onToggleLyricBubble
             )
@@ -278,20 +278,20 @@ fun SettingsScreen(
                 onChangeScale = onChangeLyricScale
             )
             SettingsToggleCard(
-                title = "Mode Desktop Default",
-                subtitle = "Gunakan User-Agent desktop di browser internal",
+                title = "Mode Desktop Browser",
+                subtitle = "Buka situs dengan tampilan desktop",
                 checked = prefs.desktopUserAgent,
                 onCheckedChange = { onToggleDesktopUa() }
             )
             SettingsToggleCard(
-                title = "Pemblokir Iklan Web",
-                subtitle = "Saring domain iklan umum saat membuka situs",
+                title = "Blokir Iklan",
+                subtitle = "Saring domain iklan saat browsing",
                 checked = prefs.adBlockEnabled,
                 onCheckedChange = { onToggleAdBlock() }
             )
             SettingsToggleCard(
-                title = "Mesin AI Aktif",
-                subtitle = "Aktifkan Chat AI bertenaga Gemini",
+                title = "Mesin AI",
+                subtitle = "Aktifkan asisten Gemini AI",
                 checked = prefs.aiEngineEnabled,
                 onCheckedChange = onToggleAiEngine
             )
@@ -305,28 +305,9 @@ fun SettingsScreen(
                     .clickable { onOpenAiPicker() }
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Model Chat AI", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
+                    Text("Model AI", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(prefs.selectedAiModelId, style = MaterialTheme.typography.labelMedium, color = BunnyTextSecondary)
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = BunnySurface,
-                border = BorderStroke(1.dp, BunnyBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text("Integrasi API Publik", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
-                    Text(
-                        text = "• Musik & Metadata: JioSaavn Native (openspot), Invidious, Audius, LRCLIB\n• Ekstraktor Video: InnerTube, Clipto, Piped, TikWM, FxTwitter, Cobalt\n• Katalog Tonton: Jikan v4 & TVMaze\n• Cookie Switcher: Android WebKit CookieManager",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BunnyTextSecondary
-                    )
                 }
             }
         }
@@ -351,12 +332,12 @@ private fun VoiceWakeModeSelectorCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Alternatif Mode Panggil Syrion",
+                text = "Mode Panggil Suara",
                 style = MaterialTheme.typography.titleSmall,
                 color = BunnyWhite
             )
             Text(
-                text = "Pilih cara kerja mikrofon agar nyaman saat nonton YouTube atau putar musik.",
+                text = "Atur sensitivitas mic saat video atau musik main.",
                 style = MaterialTheme.typography.bodySmall,
                 color = BunnyTextSecondary
             )
@@ -469,10 +450,10 @@ private fun LyricSizeSettingCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Ukuran Box & Teks Lirik", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
+                    Text("Ukuran Lirik Bubble", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Atur ukuran kotak dan teks lirik mengambang",
+                        text = "Atur ukuran kotak & teks lirik",
                         style = MaterialTheme.typography.bodySmall,
                         color = BunnyTextSecondary
                     )
@@ -608,10 +589,10 @@ private fun BubbleSizeSettingCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Ukuran Bubble Syrion", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
+                    Text("Ukuran Bubble", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Atur ukuran bubble logo & disc pemutar musik",
+                        text = "Atur ukuran ikon Syrion & disc musik",
                         style = MaterialTheme.typography.bodySmall,
                         color = BunnyTextSecondary
                     )

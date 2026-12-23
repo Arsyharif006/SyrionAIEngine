@@ -3,6 +3,7 @@ package com.example.viewmodel
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -25,6 +26,8 @@ import com.example.model.BgRemovalMode
 import com.example.model.BgRemovedImageItem
 import com.example.model.BrowserPageContext
 import com.example.model.BrowserTab
+import com.example.model.ChatAttachment
+import com.example.model.ChatAttachmentType
 import com.example.model.ChatMessage
 import com.example.model.DocumentDraftState
 import com.example.model.DocumentOutputFormat
@@ -199,6 +202,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _chatMessages = MutableStateFlow(listOf(defaultWelcomeMessage))
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
+
+    private val _pendingChatAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
+    val pendingChatAttachments: StateFlow<List<ChatAttachment>> = _pendingChatAttachments.asStateFlow()
 
     private val _isChatGenerating = MutableStateFlow(false)
     val isChatGenerating: StateFlow<Boolean> = _isChatGenerating.asStateFlow()
@@ -1000,13 +1006,113 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun attachChatPhoto(uri: Uri) {
+        attachChatUri(uri, ChatAttachmentType.IMAGE)
+    }
+
+    fun attachChatPdf(uri: Uri) {
+        attachChatUri(uri, ChatAttachmentType.PDF)
+    }
+
+    fun removePendingChatAttachment(attachmentId: String) {
+        _pendingChatAttachments.value = _pendingChatAttachments.value.filterNot { it.id == attachmentId }
+    }
+
+    private fun attachChatUri(uri: Uri, type: ChatAttachmentType) {
+        if (_pendingChatAttachments.value.size >= 4) {
+            showToast("Maksimal 4 lampiran per pesan")
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = getApplication<Application>().contentResolver
+                    val detectedMime = resolver.getType(uri).orEmpty()
+                    val isPdf = type == ChatAttachmentType.PDF || detectedMime.contains("pdf", ignoreCase = true)
+                    val resolvedType = if (isPdf) ChatAttachmentType.PDF else ChatAttachmentType.IMAGE
+                    val mimeType = if (isPdf) "application/pdf" else {
+                        detectedMime.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                    }
+
+                    var displayName = if (isPdf) "dokumen.pdf" else "foto.jpg"
+                    var reportedSize = -1L
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) {
+                                c.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                            }
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                                reportedSize = c.getLong(sizeIdx)
+                            }
+                        }
+                    }
+
+                    if (reportedSize > 18_000_000L) {
+                        return@runCatching Result.failure<ChatAttachment>(IllegalArgumentException("Ukuran file maksimal 18 MB"))
+                    }
+
+                    val dir = File(getApplication<Application>().filesDir, "chat_attachments").apply { mkdirs() }
+                    val ext = if (isPdf) "pdf" else "jpg"
+                    val id = "att_${UUID.randomUUID().toString().take(8)}"
+                    val destFile = File(dir, "$id.$ext")
+                    resolver.openInputStream(uri)?.use { input ->
+                        destFile.outputStream().use { output ->
+                            val buf = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                total += read
+                                if (total > 18_000_000L) {
+                                    destFile.delete()
+                                    return@runCatching Result.failure<ChatAttachment>(IllegalArgumentException("Ukuran file maksimal 18 MB"))
+                                }
+                                output.write(buf, 0, read)
+                            }
+                        }
+                    } ?: return@runCatching Result.failure<ChatAttachment>(IllegalStateException("Tidak bisa membaca file"))
+
+                    if (!destFile.exists() || destFile.length() == 0L) {
+                        return@runCatching Result.failure<ChatAttachment>(IllegalStateException("File kosong"))
+                    }
+
+                    Result.success(
+                        ChatAttachment(
+                            id = id,
+                            displayName = displayName,
+                            mimeType = mimeType,
+                            localPath = destFile.absolutePath,
+                            sizeBytes = destFile.length(),
+                            type = resolvedType
+                        )
+                    )
+                }.getOrElse { Result.failure(it) }
+            }
+
+            result.onSuccess { att ->
+                _pendingChatAttachments.value = _pendingChatAttachments.value + att
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal melampirkan file")
+            }
+        }
+    }
+
     fun sendChatMessage(prompt: String) {
-        if (prompt.isBlank() || _isChatGenerating.value) return
-        val cleanPrompt = prompt.trim()
+        val pendingAttachments = _pendingChatAttachments.value
+        if ((prompt.isBlank() && pendingAttachments.isEmpty()) || _isChatGenerating.value) return
+        val cleanPrompt = prompt.trim().ifBlank {
+            if (pendingAttachments.any { it.type == ChatAttachmentType.PDF }) {
+                "Jelaskan dan ringkas isi file PDF ini."
+            } else {
+                "Jelaskan dan analisis foto ini."
+            }
+        }
         val attachedCtx = _activePageContext.value
 
         // Fast-path 1: execute clear device app automation commands immediately
-        val heuristicPlan = if (attachedCtx == null) {
+        val heuristicPlan = if (attachedCtx == null && pendingAttachments.isEmpty()) {
             VoiceCommandParser.parseHeuristicDeviceCommand(cleanPrompt)
         } else {
             null
@@ -1040,7 +1146,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Fast-path 2: execute direct music play commands (search Library first, then online, then auto-play)
-        val musicPlan = if (attachedCtx == null) {
+        val musicPlan = if (attachedCtx == null && pendingAttachments.isEmpty()) {
             VoiceCommandParser.parseHeuristicMusicCommand(cleanPrompt)
         } else {
             null
@@ -1055,12 +1161,14 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             isUser = true,
             text = cleanPrompt,
             contextTitle = attachedCtx?.title,
-            contextUrl = attachedCtx?.url
+            contextUrl = attachedCtx?.url,
+            attachments = pendingAttachments
         )
         val botId = UUID.randomUUID().toString()
         val pendingBot = ChatMessage(id = botId, isUser = false, text = "", isStreaming = true)
         val historySnapshot = _chatMessages.value
         _chatMessages.value = historySnapshot + userMsg + pendingBot
+        _pendingChatAttachments.value = emptyList()
         _isChatGenerating.value = true
         _chatError.value = null
 
@@ -1072,7 +1180,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             currentTrack = playbackState.value.currentTrack,
             pageContext = attachedCtx,
             installedAppNames = installedAppNames,
-            isAccessibilityReady = isAccessibilityEnabled.value
+            isAccessibilityReady = isAccessibilityEnabled.value,
+            attachments = pendingAttachments
         )
         // Consume one-shot page context after sending so follow-up messages don't bloat unexpectedly
         _activePageContext.value = null
@@ -1082,7 +1191,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 val rawReply = chatRepo.streamReply(
                     selectedModelId = preferences.value.selectedAiModelId,
                     history = historySnapshot,
-                    contextualPrompt = contextualPrompt
+                    contextualPrompt = contextualPrompt,
+                    attachments = pendingAttachments
                 ) { partial ->
                     val displayPartial = chatRepo.stripSongTagsForDisplay(partial, isStreaming = true)
                     val partialCandidates = chatRepo.extractSongCandidates(partial)
@@ -1429,6 +1539,23 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
+                    val attArr = o.optJSONArray("attachments") ?: JSONArray()
+                    val restoredAtts = mutableListOf<ChatAttachment>()
+                    for (k in 0 until attArr.length()) {
+                        val a = attArr.optJSONObject(k) ?: continue
+                        val typeStr = a.optString("type", "IMAGE")
+                        val attType = runCatching { ChatAttachmentType.valueOf(typeStr) }.getOrDefault(ChatAttachmentType.IMAGE)
+                        restoredAtts.add(
+                            ChatAttachment(
+                                id = a.optString("id", "att_$k"),
+                                displayName = a.optString("displayName", "Lampiran"),
+                                mimeType = a.optString("mimeType", if (attType == ChatAttachmentType.PDF) "application/pdf" else "image/jpeg"),
+                                localPath = a.optString("localPath", ""),
+                                sizeBytes = a.optLong("sizeBytes", 0L),
+                                type = attType
+                            )
+                        )
+                    }
                     restored.add(
                         ChatMessage(
                             id = o.getString("id"),
@@ -1438,7 +1565,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                             timestampMillis = o.optLong("timestampMillis", System.currentTimeMillis()),
                             recommendedTracks = recs,
                             contextTitle = o.optString("contextTitle").takeIf { it.isNotBlank() },
-                            contextUrl = o.optString("contextUrl").takeIf { it.isNotBlank() }
+                            contextUrl = o.optString("contextUrl").takeIf { it.isNotBlank() },
+                            attachments = restoredAtts
                         )
                     )
                 }
@@ -1480,6 +1608,17 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         })
                     }
+                    val attArr = JSONArray()
+                    m.attachments.forEach { a ->
+                        attArr.put(JSONObject().apply {
+                            put("id", a.id)
+                            put("displayName", a.displayName)
+                            put("mimeType", a.mimeType)
+                            put("localPath", a.localPath)
+                            put("sizeBytes", a.sizeBytes)
+                            put("type", a.type.name)
+                        })
+                    }
                     arr.put(JSONObject().apply {
                         put("id", m.id)
                         put("isUser", m.isUser)
@@ -1488,6 +1627,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                         put("recommendedTracks", recsArr)
                         put("contextTitle", m.contextTitle ?: "")
                         put("contextUrl", m.contextUrl ?: "")
+                        put("attachments", attArr)
                     })
                 }
                 chatHistoryFile.writeText(arr.toString())
@@ -1501,9 +1641,10 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             ChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
-                text = "Obrolan baru dimulai. Mau pilihkan lagu ke Library atau analisis halaman web?"
+                text = "Obrolan baru dimulai. Kirim pesan, foto, atau PDF untuk dibantu AI."
             )
         )
+        _pendingChatAttachments.value = emptyList()
         _chatError.value = null
         saveChatHistoryAsync()
     }
@@ -1735,6 +1876,10 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveDocumentPage(pageId: String, dir: Int) {
         docRepo.moveDraftPage(pageId, dir)
+    }
+
+    fun reorderDocumentPage(fromIndex: Int, toIndex: Int) {
+        docRepo.reorderDraftPage(fromIndex, toIndex)
     }
 
     fun removeDocumentPage(pageId: String) {

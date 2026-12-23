@@ -177,6 +177,18 @@ data class BrowserPageContext(
     val textSnippet: String
 )
 
+enum class ChatAttachmentType { IMAGE, PDF }
+
+@Immutable
+data class ChatAttachment(
+    val id: String,
+    val displayName: String,
+    val mimeType: String,
+    val localPath: String,
+    val sizeBytes: Long,
+    val type: ChatAttachmentType
+)
+
 @Immutable
 data class ChatMessage(
     val id: String,
@@ -186,7 +198,8 @@ data class ChatMessage(
     val timestampMillis: Long = System.currentTimeMillis(),
     val recommendedTracks: List<AiRecommendedTrack> = emptyList(),
     val contextTitle: String? = null,
-    val contextUrl: String? = null
+    val contextUrl: String? = null,
+    val attachments: List<ChatAttachment> = emptyList()
 )
 
 @Immutable
@@ -260,7 +273,7 @@ enum class AppTab {
     ONLINE_MUSIK,
     NOW_PLAYING,
     BROWSER,
-    VIDEOS,
+    FILES,
     DOWNLOADS,
     DOKUMEN,
     TONTON,

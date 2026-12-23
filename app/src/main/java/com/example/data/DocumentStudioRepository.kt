@@ -99,6 +99,14 @@ class DocumentStudioRepository(private val context: Context) {
         _draft.value = _draft.value.copy(pages = current)
     }
 
+    fun reorderDraftPage(fromIndex: Int, toIndex: Int) {
+        val current = _draft.value.pages.toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        val moved = current.removeAt(fromIndex)
+        current.add(toIndex, moved)
+        _draft.value = _draft.value.copy(pages = current)
+    }
+
     fun removeDraftPage(pageId: String) {
         _draft.value = _draft.value.copy(
             pages = _draft.value.pages.filterNot { it.id == pageId }

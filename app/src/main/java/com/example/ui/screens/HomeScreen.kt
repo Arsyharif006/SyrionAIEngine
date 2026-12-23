@@ -43,14 +43,13 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Cookie
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -155,15 +154,9 @@ fun HomeScreen(
     onOpenDocumentStudio: (Int) -> Unit = { _ -> onNavigate(AppTab.DOKUMEN) }
 ) {
     val scrollState = rememberScrollState()
-    var showSiteSearch by remember { mutableStateOf(false) }
-    var siteFilter by remember { mutableStateOf("") }
     var showAddSiteDialog by remember { mutableStateOf(false) }
     var showBubbleMenuManager by remember { mutableStateOf(false) }
 
-    val filteredSites = remember(sites, siteFilter) {
-        if (siteFilter.isBlank()) sites
-        else sites.filter { it.name.contains(siteFilter, ignoreCase = true) || it.domain.contains(siteFilter, true) }
-    }
     val loggedInCount = remember(sites) { sites.count { it.isLoggedIn } }
     val bubbleCount = remember(sites) { sites.count { it.showInBubble } }
 
@@ -328,7 +321,7 @@ fun HomeScreen(
                 }
             }
 
-            // Right Stack: Musik, Video, Unduh
+            // Right Stack: Musik, File, Unduh
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -343,11 +336,11 @@ fun HomeScreen(
                     onClick = { onNavigate(AppTab.MUSIK) }
                 )
                 BentoActionTile(
-                    icon = Icons.Outlined.VideoLibrary,
-                    label = "Video",
-                    testTag = "home_video_card",
+                    icon = Icons.Outlined.FolderOpen,
+                    label = "File",
+                    testTag = "home_file_card",
                     modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(AppTab.VIDEOS) }
+                    onClick = { onNavigate(AppTab.FILES) }
                 )
                 BentoActionTile(
                     icon = Icons.Outlined.Download,
@@ -415,94 +408,48 @@ fun HomeScreen(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Surface(
+                        IconButton(
                             onClick = { showBubbleMenuManager = true },
-                            shape = RoundedCornerShape(16.dp),
-                            color = BunnySurfaceElevated,
-                            border = BorderStroke(1.dp, BunnyBorderBright),
                             modifier = Modifier.testTag("home_manage_bubble_btn")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Layers,
-                                    contentDescription = "Atur menu bubble",
-                                    tint = BunnyWhite,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Bubble ($bubbleCount)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = BunnyWhite
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Layers,
+                                contentDescription = "Menu Aplikasi Bubble",
+                                tint = BunnyWhite,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                         IconButton(
-                            onClick = { showSiteSearch = !showSiteSearch },
-                            modifier = Modifier.testTag("home_site_search_btn")
+                            onClick = {
+                                (sites.firstOrNull { it.isLoggedIn } ?: sites.firstOrNull())?.let { onLongPressSite(it) }
+                            },
+                            modifier = Modifier.testTag("home_cookie_quick_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = "Cari situs",
+                                imageVector = Icons.Outlined.Cookie,
+                                contentDescription = "Kelola cookie",
                                 tint = BunnyTextSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = BunnySurfaceElevated,
-                            border = BorderStroke(1.dp, BunnyBorder)
+                        IconButton(
+                            onClick = { showAddSiteDialog = true },
+                            modifier = Modifier.testTag("home_add_site_btn")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 4.dp)
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        (sites.firstOrNull { it.isLoggedIn } ?: sites.firstOrNull())?.let { onLongPressSite(it) }
-                                    },
-                                    modifier = Modifier.testTag("home_cookie_quick_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Cookie,
-                                        contentDescription = "Kelola cookie",
-                                        tint = BunnyTextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { showAddSiteDialog = true },
-                                    modifier = Modifier.testTag("home_add_site_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.MoreVert,
-                                        contentDescription = "Tambah situs",
-                                        tint = BunnyTextSecondary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = "Tambah situs",
+                                tint = BunnyTextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
 
-                if (showSiteSearch) {
-                    OutlinedTextField(
-                        value = siteFilter,
-                        onValueChange = { siteFilter = it },
-                        placeholder = { Text("Filter situs login...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
                 Text(
-                    text = "Ketuk untuk buka browser · Tekan & tahan ikon untuk ganti sesi cookie",
+                    text = "Ketuk untuk buka · Tekan tahan untuk ganti sesi cookie",
                     style = MaterialTheme.typography.bodySmall,
                     color = BunnyTextSecondary
                 )
@@ -511,7 +458,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
-                    items(filteredSites, key = { it.id }) { site ->
+                    items(sites, key = { it.id }) { site ->
                         SiteShortcutCircle(
                             site = site,
                             onClick = { onOpenSite(site) },
@@ -737,8 +684,8 @@ fun HomeScreen(
                     )
                     Text(
                         text = when {
-                            prefs.systemOverlayEnabled -> "Asisten aktif di semua app"
-                            prefs.overlayEnabled -> "Ketuk 1x menu · 2x lirik"
+                            prefs.systemOverlayEnabled -> "Aktif di semua app"
+                            prefs.overlayEnabled -> "Aktif di Syrion"
                             else -> "Nonaktif"
                         },
                         style = MaterialTheme.typography.bodySmall,

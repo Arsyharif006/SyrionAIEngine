@@ -9,6 +9,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -59,10 +63,12 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,12 +77,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.example.model.BgRemovalMode
 import com.example.model.BgRemovedImageItem
 import com.example.model.DocumentDraftState
@@ -113,6 +125,7 @@ fun DocumentStudioScreen(
     onSelectFormat: (DocumentOutputFormat) -> Unit,
     onRotatePage: (String, Int) -> Unit,
     onMovePage: (String, Int) -> Unit,
+    onReorderPage: (Int, Int) -> Unit = { _, _ -> },
     onRemovePage: (String) -> Unit,
     onClearDraft: () -> Unit,
     onGenerateDocument: () -> Unit,
@@ -187,7 +200,65 @@ fun DocumentStudioScreen(
         }
 
         if (selectedTabIndex == 0) {
+            val docListState = rememberLazyListState()
+            val haptic = LocalHapticFeedback.current
+            val latestPages by rememberUpdatedState(draft.pages)
+            val latestReorder by rememberUpdatedState(onReorderPage)
+            var draggingPageId by remember { mutableStateOf<String?>(null) }
+            var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+            LaunchedEffect(draggingPageId) {
+                val activeId = draggingPageId ?: return@LaunchedEffect
+                while (isActive && draggingPageId == activeId) {
+                    val visible = docListState.layoutInfo.visibleItemsInfo
+                    val info = visible.firstOrNull { it.key == activeId }
+                    if (info != null) {
+                        val top = info.offset + dragOffsetY
+                        val bottom = top + info.size
+                        val vpStart = docListState.layoutInfo.viewportStartOffset
+                        val vpEnd = docListState.layoutInfo.viewportEndOffset
+                        val step = when {
+                            bottom > vpEnd - 64 -> 18f
+                            top < vpStart + 64 -> -18f
+                            else -> 0f
+                        }
+                        if (step != 0f) {
+                            val consumed = docListState.scrollBy(step)
+                            if (consumed != 0f) {
+                                dragOffsetY += consumed
+                                val refreshedVisible = docListState.layoutInfo.visibleItemsInfo
+                                val refreshed = refreshedVisible.firstOrNull { it.key == activeId }
+                                val pagesSnapshot = latestPages
+                                val curPageIdx = pagesSnapshot.indexOfFirst { it.id == activeId }
+                                if (refreshed != null && curPageIdx >= 0) {
+                                    val center = refreshed.offset + dragOffsetY + refreshed.size / 2f
+                                    if (consumed > 0f && curPageIdx < pagesSnapshot.lastIndex) {
+                                        val nextId = pagesSnapshot[curPageIdx + 1].id
+                                        val nextInfo = refreshedVisible.firstOrNull { it.key == nextId }
+                                        if (nextInfo != null && center > nextInfo.offset + nextInfo.size / 2f) {
+                                            latestReorder(curPageIdx, curPageIdx + 1)
+                                            dragOffsetY -= (nextInfo.offset - refreshed.offset)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    } else if (consumed < 0f && curPageIdx > 0) {
+                                        val prevId = pagesSnapshot[curPageIdx - 1].id
+                                        val prevInfo = refreshedVisible.firstOrNull { it.key == prevId }
+                                        if (prevInfo != null && center < prevInfo.offset + prevInfo.size / 2f) {
+                                            latestReorder(curPageIdx, curPageIdx - 1)
+                                            dragOffsetY += (refreshed.offset - prevInfo.offset)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    delay(16L)
+                }
+            }
+
             LazyColumn(
+                state = docListState,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
@@ -320,18 +391,90 @@ fun DocumentStudioScreen(
                 } else {
                     item {
                         Text(
-                            text = "Daftar Foto (${draft.pages.size}) · Atur Rotasi & Urutan",
+                            text = if (draft.pages.size > 1) {
+                                "Daftar Foto (${draft.pages.size}) · Tahan & geser untuk urutkan"
+                            } else {
+                                "Daftar Foto (${draft.pages.size}) · Atur Rotasi"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             color = BunnyWhite
                         )
                     }
 
                     itemsIndexed(draft.pages, key = { _, page -> page.id }) { idx, page ->
+                        val isDragged = draggingPageId == page.id
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = BunnySurface,
-                            border = BorderStroke(1.dp, BunnyBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(
+                                width = if (isDragged) 2.dp else 1.dp,
+                                color = if (isDragged) SyrionBlueGlow else BunnyBorder
+                            ),
+                            shadowElevation = if (isDragged) 14.dp else 0.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (isDragged) 10f else 0f)
+                                .then(if (!isDragged) Modifier.animateItem() else Modifier)
+                                .graphicsLayer {
+                                    if (isDragged) {
+                                        translationY = dragOffsetY
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                    }
+                                }
+                                .pointerInput(page.id) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggingPageId = page.id
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragEnd = {
+                                            if (draggingPageId == page.id) {
+                                                draggingPageId = null
+                                                dragOffsetY = 0f
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            if (draggingPageId == page.id) {
+                                                draggingPageId = null
+                                                dragOffsetY = 0f
+                                            }
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            if (draggingPageId != page.id) return@detectDragGesturesAfterLongPress
+                                            change.consume()
+                                            dragOffsetY += dragAmount.y
+                                            val visible = docListState.layoutInfo.visibleItemsInfo
+                                            val info = visible.firstOrNull { it.key == page.id }
+                                                ?: return@detectDragGesturesAfterLongPress
+                                            val pagesSnapshot = latestPages
+                                            val curPageIdx = pagesSnapshot.indexOfFirst { it.id == page.id }
+                                            if (curPageIdx < 0) return@detectDragGesturesAfterLongPress
+                                            val center = info.offset + dragOffsetY + info.size / 2f
+                                            if ((dragAmount.y > 0f || dragOffsetY > 0f) && curPageIdx < pagesSnapshot.lastIndex) {
+                                                val nextId = pagesSnapshot[curPageIdx + 1].id
+                                                val nextInfo = visible.firstOrNull { it.key == nextId }
+                                                if (nextInfo != null && center > nextInfo.offset + nextInfo.size / 2f) {
+                                                    latestReorder(curPageIdx, curPageIdx + 1)
+                                                    dragOffsetY -= (nextInfo.offset - info.offset)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    return@detectDragGesturesAfterLongPress
+                                                }
+                                            }
+                                            if ((dragAmount.y < 0f || dragOffsetY < 0f) && curPageIdx > 0) {
+                                                val prevId = pagesSnapshot[curPageIdx - 1].id
+                                                val prevInfo = visible.firstOrNull { it.key == prevId }
+                                                if (prevInfo != null && center < prevInfo.offset + prevInfo.size / 2f) {
+                                                    latestReorder(curPageIdx, curPageIdx - 1)
+                                                    dragOffsetY += (info.offset - prevInfo.offset)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                .testTag("doc_page_card_$idx")
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -356,7 +499,7 @@ fun DocumentStudioScreen(
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = Color(0xBB000000),
+                                        color = if (isDragged) SyrionElectricBlue else Color(0xBB000000),
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(4.dp)
@@ -390,11 +533,26 @@ fun DocumentStudioScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = if (page.sourceIsVideo) "Lampiran ${idx + 1} · Video Frame" else "Foto ${idx + 1}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = BunnyWhite
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (page.sourceIsVideo) "Lampiran ${idx + 1} · Video Frame" else "Foto ${idx + 1}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = BunnyWhite,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (draft.pages.size > 1) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DragIndicator,
+                                                contentDescription = "Tahan dan geser untuk urutkan",
+                                                tint = if (isDragged) SyrionBlueGlow else BunnyTextSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "Rotasi saat ini: ${page.rotationDegrees}°",
                                         style = MaterialTheme.typography.bodySmall,
