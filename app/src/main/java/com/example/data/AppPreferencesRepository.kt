@@ -43,7 +43,7 @@ data class BunnyPreferences(
     val wakeWordEnabled: Boolean = false,
     val voiceWakeMode: VoiceWakeMode = VoiceWakeMode.SMART_MEDIA_SAFE,
     val aiEngineEnabled: Boolean = true,
-    val selectedAiModelId: String = "gemini-4-hydrogen",
+    val selectedAiModelId: String = com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID,
     val autoDownloadOnline: Boolean = false,
     val desktopUserAgent: Boolean = false,
     val adBlockEnabled: Boolean = true
@@ -87,7 +87,7 @@ class AppPreferencesRepository(private val context: Context) {
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             voiceWakeMode = VoiceWakeMode.fromKey(prefs[Keys.VOICE_WAKE_MODE]),
             aiEngineEnabled = prefs[Keys.AI_ENGINE_ENABLED] ?: true,
-            selectedAiModelId = prefs[Keys.SELECTED_AI_MODEL] ?: "gemini-4-hydrogen",
+            selectedAiModelId = com.example.ai.normalizeAiModelId(prefs[Keys.SELECTED_AI_MODEL]),
             autoDownloadOnline = prefs[Keys.AUTO_DOWNLOAD_ONLINE] ?: false,
             desktopUserAgent = prefs[Keys.DESKTOP_UA] ?: false,
             adBlockEnabled = prefs[Keys.ADBLOCK_ENABLED] ?: true

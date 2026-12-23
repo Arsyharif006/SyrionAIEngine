@@ -43,6 +43,7 @@ googleid = "1.1.1"
 media3 = "1.11.1"
 mlkitSubjectSegmentation = "16.0.0-beta1"
 androidxBrowser = "1.8.0"
+llamaKotlinAndroid = "0.1.7"
 
 
 [libraries]
@@ -102,6 +103,7 @@ androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplaye
 androidx-media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exoplayer-hls", version.ref = "media3" }
 androidx-media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "media3" }
 play-services-mlkit-subject-segmentation = { group = "com.google.android.gms", name = "play-services-mlkit-subject-segmentation", version.ref = "mlkitSubjectSegmentation" }
+llama-kotlin-android = { group = "org.codeshipping", name = "llama-kotlin-android", version.ref = "llamaKotlinAndroid" }
 
 
 [plugins]

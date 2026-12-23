@@ -46,6 +46,8 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     val bgRemover = ImageBackgroundRemover(appContext)
     val audioPlayer = BunnyAudioPlayer(appContext)
     val voiceAssistant = SyrionVoiceAssistant(appContext)
+    val offlineModelManager = com.example.ai.OfflineModelManager(appContext)
+    val chatAiRepo = com.example.ai.ChatAiRepository(offlineModelManager)
 
     val isAppForeground = MutableStateFlow(true)
     val pendingExternalTab = MutableStateFlow<AppTab?>(null)

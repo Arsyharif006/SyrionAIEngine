@@ -89,7 +89,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.ai.SUPPORTED_AI_MODELS
+import com.example.ai.findAiModelSpec
 import com.example.data.BunnyPreferences
 import com.example.model.AppTab
 import com.example.model.SiteShortcut
@@ -136,7 +136,6 @@ fun HomeScreen(
     sites: List<SiteShortcut>,
     prefs: BunnyPreferences,
     playback: AudioPlaybackState,
-    showAiModelPicker: Boolean,
     onNavigate: (AppTab) -> Unit,
     onOpenSite: (SiteShortcut) -> Unit,
     onLongPressSite: (SiteShortcut) -> Unit,
@@ -146,7 +145,6 @@ fun HomeScreen(
     onToggleOverlay: (Boolean) -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
     onOpenAiModelPicker: (Boolean) -> Unit,
-    onSelectAiModel: (String) -> Unit,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNextTrack: () -> Unit,
@@ -738,12 +736,12 @@ fun HomeScreen(
                         )
                     }
                     Text(
-                        text = "Mesin AI",
+                        text = "AI Offline",
                         style = MaterialTheme.typography.titleSmall,
                         color = BunnyWhite
                     )
                     Text(
-                        text = prefs.selectedAiModelId,
+                        text = findAiModelSpec(prefs.selectedAiModelId).label,
                         style = MaterialTheme.typography.labelSmall,
                         color = BunnyTextSecondary,
                         maxLines = 1,
@@ -754,64 +752,6 @@ fun HomeScreen(
         }
 
         Spacer(modifier = Modifier.height(72.dp))
-    }
-
-    if (showAiModelPicker) {
-        AlertDialog(
-            onDismissRequest = { onOpenAiModelPicker(false) },
-            containerColor = BunnySurface,
-            title = {
-                Text(
-                    text = "Pilih mesin AI",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = BunnyWhite
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SUPPORTED_AI_MODELS.forEach { spec ->
-                        val selected = prefs.selectedAiModelId == spec.modelId
-                        Surface(
-                            onClick = { onSelectAiModel(spec.modelId) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) BunnySurfaceElevated else Color.Transparent,
-                            border = if (selected) BorderStroke(1.dp, BunnyBorderBright) else null
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                RadioButton(
-                                    selected = selected,
-                                    onClick = { onSelectAiModel(spec.modelId) },
-                                    colors = RadioButtonDefaults.colors(selectedColor = BunnyWhite)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = spec.modelId,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = BunnyWhite
-                                    )
-                                    Text(
-                                        text = "${spec.label} · ${spec.badge}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = BunnyTextSecondary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { onOpenAiModelPicker(false) }) {
-                    Text("Tutup", color = BunnyWhite)
-                }
-            }
-        )
     }
 
     if (showBubbleMenuManager) {

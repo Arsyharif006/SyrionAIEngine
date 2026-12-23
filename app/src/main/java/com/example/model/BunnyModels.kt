@@ -207,8 +207,33 @@ data class AiModelSpec(
     val modelId: String,
     val label: String,
     val subtitle: String,
-    val badge: String
+    val badge: String,
+    val fileName: String = "",
+    val downloadUrl: String = "",
+    val sizeBytes: Long = 0L,
+    val isQwen3: Boolean = false,
+    val contextSize: Int = 3072
 )
+
+enum class OfflineModelStatus {
+    NOT_DOWNLOADED,
+    DOWNLOADING,
+    READY,
+    ERROR
+}
+
+@Immutable
+data class OfflineModelState(
+    val modelId: String,
+    val status: OfflineModelStatus = OfflineModelStatus.NOT_DOWNLOADED,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val errorMessage: String? = null,
+    val localFilePath: String? = null
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
 
 enum class OverlayMode {
     HIDDEN,

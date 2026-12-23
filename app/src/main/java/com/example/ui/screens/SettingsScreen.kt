@@ -290,8 +290,8 @@ fun SettingsScreen(
                 onCheckedChange = { onToggleAdBlock() }
             )
             SettingsToggleCard(
-                title = "Mesin AI",
-                subtitle = "Aktifkan asisten Gemini AI",
+                title = "Mesin AI Offline",
+                subtitle = "Aktifkan asisten Qwen offline (tanpa API key)",
                 checked = prefs.aiEngineEnabled,
                 onCheckedChange = onToggleAiEngine
             )
@@ -305,9 +305,13 @@ fun SettingsScreen(
                     .clickable { onOpenAiPicker() }
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Model AI", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
+                    Text("Model AI Offline (Qwen)", style = MaterialTheme.typography.titleSmall, color = BunnyWhite)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(prefs.selectedAiModelId, style = MaterialTheme.typography.labelMedium, color = BunnyTextSecondary)
+                    Text(
+                        text = com.example.ai.findAiModelSpec(prefs.selectedAiModelId).label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BunnyTextSecondary
+                    )
                 }
             }
         }

@@ -1404,4 +1404,98 @@ class ExampleRobolectricTest {
     )
     assertTrue(prompt.contains("Dokumen: materi_kuliah.docx"))
   }
+
+  @Test
+  fun `offline qwen model manager, chatml prompt builder, pdf extractor, and chat banner work accurately`(): Unit = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. Legacy Gemini model IDs migrate cleanly to offline Qwen default
+    assertEquals(com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID, com.example.ai.normalizeAiModelId("gemini-4-hydrogen"))
+    assertEquals(com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID, com.example.ai.normalizeAiModelId(null))
+    assertEquals("qwen3-1.7b-q4_k_m", com.example.ai.normalizeAiModelId("qwen3-1.7b-q4_k_m"))
+
+    val prefsRepo = AppPreferencesRepository(context)
+    prefsRepo.setSelectedAiModel("gemini-3.5-flash-lite")
+    assertEquals(com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID, prefsRepo.preferencesFlow.first().selectedAiModelId)
+
+    // 2. OfflineModelManager validates GGUF magic header & deletes cleanly
+    val manager = com.example.ai.OfflineModelManager(context)
+    val modelFile = manager.modelFileFor("qwen2.5-0.5b-instruct-q4_k_m")
+    modelFile.parentFile?.mkdirs()
+    modelFile.writeText("NOT_A_GGUF_FILE_JUST_HTML_404_PAGE_PADDING_FOR_LENGTH_CHECK_1234567890")
+    assertTrue(!com.example.ai.OfflineModelManager.isValidGgufFile(modelFile))
+    assertNull(manager.resolveReadyModelFile("qwen2.5-0.5b-instruct-q4_k_m"))
+
+    com.example.ai.OfflineModelManager.writeMockGgufHeaderForTest(modelFile)
+    assertTrue(com.example.ai.OfflineModelManager.isValidGgufFile(modelFile))
+    manager.refreshStates()
+    assertEquals(
+      com.example.model.OfflineModelStatus.READY,
+      manager.modelStates.value["qwen2.5-0.5b-instruct-q4_k_m"]?.status
+    )
+
+    assertTrue(manager.deleteModel("qwen2.5-0.5b-instruct-q4_k_m"))
+    assertNull(manager.resolveReadyModelFile("qwen2.5-0.5b-instruct-q4_k_m"))
+
+    // 3. LlamaConfig library class loads cleanly & ChatML / Qwen3 think stripping work accurately
+    val llamaCfg = org.codeshipping.llamakotlin.LlamaConfig(contextSize = 3072, maxTokens = 512)
+    assertEquals(3072, llamaCfg.contextSize)
+    val qwen3Spec = com.example.ai.findAiModelSpec("qwen3-0.6b-q4_k_m")
+    val chatMl = com.example.ai.ChatAiRepository.buildQwenChatMlPrompt(
+      spec = qwen3Spec,
+      systemPrompt = "System Syrion",
+      history = listOf(com.example.model.ChatMessage(id = "u1", isUser = true, text = "Halo")),
+      currentUserTurn = "Rekomen lagu chill"
+    )
+    assertTrue(chatMl.contains("<|im_start|>system"))
+    assertTrue(chatMl.contains("<|im_start|>user\nRekomen lagu chill /no_think"))
+    assertTrue(chatMl.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+
+    val repo = com.example.ai.ChatAiRepository(manager)
+    val cleanedReply = repo.stripSongTagsForDisplay(
+      rawText = "<think>berpikir dulu...</think>\nIni rekomendasinya!\n[[SONG: Another Life | Motionless In White]]",
+      isStreaming = false
+    )
+    assertEquals("Ini rekomendasinya!", cleanedReply)
+
+    // 4. Local PDF stream extractor reads PDF text operators offline
+    val pdfFile = java.io.File(context.cacheDir, "offline_sample.pdf")
+    pdfFile.writeText("%PDF-1.4\n1 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (Materi Kuliah Offline Qwen) Tj ET\nendstream\nendobj\n")
+    val extractedPdf = com.example.ai.ChatAiRepository.extractPdfText(pdfFile)
+    assertTrue(extractedPdf.contains("Materi Kuliah Offline Qwen"))
+
+    // 5. ChatAiScreen renders offline download banner when model is NOT_DOWNLOADED
+    composeTestRule.setContent {
+      com.example.ui.screens.ChatAiScreen(
+        messages = emptyList(),
+        activeModelId = "qwen2.5-0.5b-instruct-q4_k_m",
+        activeModelState = com.example.model.OfflineModelState(
+          modelId = "qwen2.5-0.5b-instruct-q4_k_m",
+          status = com.example.model.OfflineModelStatus.NOT_DOWNLOADED,
+          totalBytes = 491_400_032L
+        ),
+        isGenerating = false,
+        errorMessage = null,
+        activePageContext = null,
+        playback = com.example.audio.AudioPlaybackState(),
+        libraryCount = 0,
+        wakeWordEnabled = false,
+        onBack = {},
+        onSendMessage = {},
+        onClearChat = {},
+        onClearPageContext = {},
+        onOpenModelPicker = {},
+        onPauseWakeWordForStt = {},
+        onPlayAiTrack = { _, _ -> },
+        onPlayAllAiTracks = {},
+        onAddAiTrackToLibrary = {},
+        onOpenNowPlaying = {},
+        onTogglePlayPause = {},
+        onPreviousTrack = {},
+        onNextTrack = {}
+      )
+    }
+    composeTestRule.onNodeWithTag("chat_offline_model_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("chat_download_model_button").assertIsDisplayed()
+  }
 }

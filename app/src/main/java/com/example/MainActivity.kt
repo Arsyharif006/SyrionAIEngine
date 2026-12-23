@@ -47,7 +47,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ai.configureAppCheck
 import com.example.data.BunnyServiceGraph
 import com.example.model.AppTab
 import com.example.model.OverlayMode
@@ -55,6 +54,7 @@ import com.example.overlay.BunnyAssistantOverlayService
 import com.example.ui.components.BunnyOverlayHost
 import com.example.ui.components.CookieSwitcherPopover
 import com.example.ui.components.DownloadLinkSheet
+import com.example.ui.components.OfflineAiModelPickerDialog
 import com.example.ui.components.SyrionDynamicIsland
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.ChatAiScreen
@@ -80,9 +80,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         handleIncomingShareIntent(intent)
@@ -174,6 +171,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val isWatchLoading by viewModel.isWatchLoading.collectAsStateWithLifecycle()
 
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val offlineModelStates by viewModel.offlineModelStates.collectAsStateWithLifecycle()
     val pendingChatAttachments by viewModel.pendingChatAttachments.collectAsStateWithLifecycle()
     val isChatGenerating by viewModel.isChatGenerating.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
@@ -223,7 +221,6 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 sites = sites,
                 prefs = prefs,
                 playback = playback,
-                showAiModelPicker = showAiModelPicker,
                 onNavigate = { viewModel.navigateTo(it) },
                 onOpenSite = { viewModel.openSiteInBrowser(it) },
                 onLongPressSite = { viewModel.showCookiePopover(it) },
@@ -233,7 +230,6 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onToggleOverlay = { viewModel.setOverlayEnabled(it) },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
                 onOpenAiModelPicker = { viewModel.openAiModelPicker(it) },
-                onSelectAiModel = { viewModel.setSelectedAiModel(it) },
                 onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
                 onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
                 onNextTrack = { viewModel.audioPlayer.playNext() },
@@ -245,6 +241,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 messages = chatMessages,
                 pendingAttachments = pendingChatAttachments,
                 activeModelId = prefs.selectedAiModelId,
+                activeModelState = offlineModelStates[prefs.selectedAiModelId],
                 isGenerating = isChatGenerating,
                 errorMessage = chatError,
                 activePageContext = activePageContext,
@@ -253,15 +250,16 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 wakeWordEnabled = prefs.wakeWordEnabled,
                 onBack = { viewModel.navigateBack() },
                 onSendMessage = { viewModel.sendChatMessage(it) },
+                onCancelGeneration = { viewModel.cancelChatGeneration() },
                 onAttachPhoto = { viewModel.attachChatPhoto(it) },
                 onAttachPdf = { viewModel.attachChatPdf(it) },
                 onRemoveAttachment = { viewModel.removePendingChatAttachment(it) },
                 onClearChat = { viewModel.clearChatHistory() },
                 onClearPageContext = { viewModel.clearActivePageContext() },
-                onOpenModelPicker = {
-                    viewModel.navigateTo(AppTab.HOME)
-                    viewModel.openAiModelPicker(true)
-                },
+                onOpenModelPicker = { viewModel.openAiModelPicker(true) },
+                onDownloadActiveModel = { viewModel.downloadOfflineAiModel(prefs.selectedAiModelId) },
+                onCancelModelDownload = { viewModel.cancelOfflineAiModelDownload(prefs.selectedAiModelId) },
+                onImportLocalGguf = { uri -> viewModel.importLocalGgufModel(uri) },
                 onPauseWakeWordForStt = { viewModel.pauseWakeWordForStt(it) },
                 onPlayAiTrack = { rec, list -> viewModel.playAiRecommendedTrack(rec, list) },
                 onPlayAllAiTracks = { list -> viewModel.playAllAiRecommendedTracks(list) },
@@ -466,7 +464,6 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onToggleDesktopUa = { viewModel.toggleDesktopUa() },
                 onToggleAdBlock = { viewModel.toggleAdBlock() },
                 onOpenAiPicker = {
-                    viewModel.navigateTo(AppTab.HOME)
                     viewModel.openAiModelPicker(true)
                 }
             )
@@ -562,6 +559,19 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 viewModel.startDownload(info, type, label, stream, size, lyrics)
             }
         )
+
+        if (showAiModelPicker) {
+            OfflineAiModelPickerDialog(
+                selectedModelId = prefs.selectedAiModelId,
+                modelStates = offlineModelStates,
+                onDismiss = { viewModel.openAiModelPicker(false) },
+                onSelectModel = { viewModel.setSelectedAiModel(it) },
+                onDownloadModel = { viewModel.downloadOfflineAiModel(it) },
+                onCancelDownload = { viewModel.cancelOfflineAiModelDownload(it) },
+                onDeleteModel = { viewModel.deleteOfflineAiModel(it) },
+                onImportLocalGguf = { uri -> viewModel.importLocalGgufModel(uri) }
+            )
+        }
 
         // In-App Dynamic Island Voice Status Pill at top center
         AnimatedVisibility(

@@ -76,7 +76,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val watchRepo = graph.watchRepo
     val docRepo = graph.docRepo
     val bgRemover = graph.bgRemover
-    private val chatRepo = ChatAiRepository()
+    private val modelManager = graph.offlineModelManager
+    private val chatRepo = graph.chatAiRepo
     val audioPlayer = graph.audioPlayer
 
     val preferences: StateFlow<BunnyPreferences> = prefsRepo.preferencesFlow
@@ -197,11 +198,13 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val defaultWelcomeMessage = ChatMessage(
         id = "welcome",
         isUser = false,
-        text = "Halo! Aku asisten Chat AI Syrion bertenaga Gemini. Aku bisa bantu pilihkan & putar lagu langsung ke Music Library, atau meringkas halaman browser yang sedang kamu buka."
+        text = "Halo! Aku asisten AI offline Syrion bertenaga Qwen. Semua obrolan diproses langsung di HP tanpa API key—bisa rekomendasi & putar lagu, ringkas dokumen (PDF/Word/PPTX), serta buka aplikasi."
     )
 
     private val _chatMessages = MutableStateFlow(listOf(defaultWelcomeMessage))
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
+
+    val offlineModelStates: StateFlow<Map<String, com.example.model.OfflineModelState>> = modelManager.modelStates
 
     private val _pendingChatAttachments = MutableStateFlow<List<ChatAttachment>>(emptyList())
     val pendingChatAttachments: StateFlow<List<ChatAttachment>> = _pendingChatAttachments.asStateFlow()
@@ -230,6 +233,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     private var activePlayJob: Job? = null
+    private var activeChatJob: Job? = null
     private var onlineSearchJob: Job? = null
     private var onlineSearchSeq: Long = 0L
 
@@ -1234,7 +1238,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         // Consume one-shot page context after sending so follow-up messages don't bloat unexpectedly
         _activePageContext.value = null
 
-        viewModelScope.launch {
+        activeChatJob?.cancel()
+        activeChatJob = viewModelScope.launch {
             try {
                 val rawReply = chatRepo.streamReply(
                     selectedModelId = preferences.value.selectedAiModelId,
@@ -1304,15 +1309,28 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 if (initialRecs.any { it.isResolving }) {
                     resolveAiRecommendations(botId, initialRecs)
                 }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Chat timed out", e)
-                _chatError.value = "Waktu permintaan AI habis. Coba lagi."
-                _chatMessages.value = _chatMessages.value.filterNot { it.id == botId }
+            } catch (e: com.example.ai.OfflineModelNotDownloadedException) {
+                val guide = "Model offline ${e.spec.label} belum diunduh. " +
+                    "Ketuk tombol Unduh Model di atas (cukup sekali download, setelah itu 100% offline tanpa internet) " +
+                    "atau impor file .gguf lokal."
+                _chatMessages.value = _chatMessages.value.map {
+                    if (it.id == botId) it.copy(text = guide, isStreaming = false) else it
+                }
+                _chatError.value = null
             } catch (e: CancellationException) {
-                throw e
+                _chatMessages.value = _chatMessages.value.map {
+                    if (it.id == botId) {
+                        it.copy(
+                            text = it.text.ifBlank { "Generasi dihentikan." },
+                            isStreaming = false
+                        )
+                    } else {
+                        it
+                    }
+                }
             } catch (e: Exception) {
-                Log.e(TAG, "Chat failed", e)
-                _chatError.value = e.localizedMessage ?: "Gagal terhubung ke Gemini AI"
+                Log.e(TAG, "Offline chat failed", e)
+                _chatError.value = e.localizedMessage ?: "Gagal menjalankan model AI offline"
                 _chatMessages.value = _chatMessages.value.filterNot { it.id == botId }
             } finally {
                 _isChatGenerating.value = false
@@ -1860,12 +1878,58 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSelectedAiModel(modelId: String) {
-        viewModelScope.launch { prefsRepo.setSelectedAiModel(modelId) }
-        _showAiModelPicker.value = false
+        val normalized = com.example.ai.normalizeAiModelId(modelId)
+        viewModelScope.launch { prefsRepo.setSelectedAiModel(normalized) }
+        _chatError.value = null
     }
 
     fun openAiModelPicker(show: Boolean) {
+        if (show) modelManager.refreshStates()
         _showAiModelPicker.value = show
+    }
+
+    fun downloadOfflineAiModel(modelId: String) {
+        val spec = com.example.ai.findAiModelSpec(modelId)
+        viewModelScope.launch { prefsRepo.setSelectedAiModel(spec.modelId) }
+        modelManager.startDownload(spec.modelId) { res ->
+            res.onSuccess {
+                showToast("${spec.label} siap digunakan offline!")
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal mengunduh ${spec.label}")
+            }
+        }
+        showToast("Mengunduh ${spec.label} (${com.example.ai.OfflineModelManager.formatBytesHuman(spec.sizeBytes)})...")
+    }
+
+    fun cancelOfflineAiModelDownload(modelId: String) {
+        modelManager.cancelDownload(modelId)
+        showToast("Unduhan model dibatalkan")
+    }
+
+    fun deleteOfflineAiModel(modelId: String) {
+        chatRepo.unloadModel()
+        modelManager.deleteModel(modelId)
+        showToast("File model offline dihapus")
+    }
+
+    fun importLocalGgufModel(uri: Uri) {
+        viewModelScope.launch {
+            showToast("Memvalidasi & mengimpor file .gguf...")
+            val res = modelManager.importLocalGguf(uri)
+            res.onSuccess { spec ->
+                prefsRepo.setSelectedAiModel(spec.modelId)
+                _chatError.value = null
+                showToast("${spec.label} berhasil diimpor & siap offline!")
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal mengimpor file .gguf")
+            }
+        }
+    }
+
+    fun cancelChatGeneration() {
+        chatRepo.cancelActiveGeneration()
+        activeChatJob?.cancel()
+        _isChatGenerating.value = false
     }
 
     fun toggleAutoDownloadOnline() {

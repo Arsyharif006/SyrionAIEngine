@@ -61,21 +61,28 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -102,12 +109,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.example.ai.CUSTOM_LOCAL_GGUF_MODEL_ID
+import com.example.ai.OfflineModelManager
+import com.example.ai.findAiModelSpec
 import com.example.audio.AudioPlaybackState
 import com.example.model.AiRecommendedTrack
 import com.example.model.BrowserPageContext
 import com.example.model.ChatAttachment
 import com.example.model.ChatAttachmentType
 import com.example.model.ChatMessage
+import com.example.model.OfflineModelState
+import com.example.model.OfflineModelStatus
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
@@ -146,6 +158,7 @@ fun ChatAiScreen(
     messages: List<ChatMessage>,
     pendingAttachments: List<ChatAttachment> = emptyList(),
     activeModelId: String,
+    activeModelState: OfflineModelState? = null,
     isGenerating: Boolean,
     errorMessage: String?,
     activePageContext: BrowserPageContext?,
@@ -154,12 +167,16 @@ fun ChatAiScreen(
     wakeWordEnabled: Boolean,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onCancelGeneration: () -> Unit = {},
     onAttachPhoto: (Uri) -> Unit = {},
     onAttachPdf: (Uri) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
     onClearChat: () -> Unit,
     onClearPageContext: () -> Unit,
     onOpenModelPicker: () -> Unit,
+    onDownloadActiveModel: () -> Unit = {},
+    onCancelModelDownload: () -> Unit = {},
+    onImportLocalGguf: (Uri) -> Unit = {},
     onPauseWakeWordForStt: (Boolean) -> Unit,
     onPlayAiTrack: (AiRecommendedTrack, List<AiRecommendedTrack>) -> Unit,
     onPlayAllAiTracks: (List<AiRecommendedTrack>) -> Unit,
@@ -415,6 +432,14 @@ fun ChatAiScreen(
         }
     }
 
+    val ggufPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportLocalGguf(uri)
+        }
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -475,6 +500,12 @@ fun ChatAiScreen(
                         tint = BunnyWhite
                     )
                 }
+                val activeSpec = remember(activeModelId) { findAiModelSpec(activeModelId) }
+                val modelStatusLabel = when (activeModelState?.status) {
+                    OfflineModelStatus.READY -> "Offline ✓"
+                    OfflineModelStatus.DOWNLOADING -> "${(activeModelState.progressFraction * 100f).toInt().coerceIn(0, 100)}%"
+                    else -> "Belum diunduh"
+                }
                 Column {
                     Text(
                         text = "Chat AI",
@@ -488,10 +519,13 @@ fun ChatAiScreen(
                         Surface(
                             onClick = onOpenModelPicker,
                             shape = RoundedCornerShape(10.dp),
-                            color = BunnySurfaceElevated
+                            color = BunnySurfaceElevated,
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .testTag("chat_model_chip")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -502,15 +536,18 @@ fun ChatAiScreen(
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = activeModelId,
+                                    text = "${activeSpec.label} · $modelStatusLabel",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = BunnyTextSecondary
+                                    color = BunnyTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 210.dp)
                                 )
                             }
                         }
                         if (libraryCount > 0) {
                             Text(
-                                text = "· $libraryCount lagu Library",
+                                text = "· $libraryCount lagu",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = BunnyTextSecondary
                             )
@@ -528,6 +565,105 @@ fun ChatAiScreen(
                     contentDescription = "Bersihkan obrolan",
                     tint = BunnyTextSecondary
                 )
+            }
+        }
+
+        val activeSpec = remember(activeModelId) { findAiModelSpec(activeModelId) }
+        val isModelReady = activeModelState?.status == OfflineModelStatus.READY
+        if (!isModelReady) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = BunnySurface,
+                border = BorderStroke(1.dp, SyrionElectricBlue.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("chat_offline_model_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (activeModelState?.status == OfflineModelStatus.DOWNLOADING) {
+                        val pct = (activeModelState.progressFraction * 100f).toInt().coerceIn(0, 100)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Mengunduh ${activeSpec.label} ($pct%)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = BunnyWhite
+                            )
+                            TextButton(onClick = onCancelModelDownload) {
+                                Text("Batal", color = BunnyDanger)
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { activeModelState.progressFraction },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = SyrionElectricBlue,
+                            trackColor = BunnySurfaceElevated
+                        )
+                        Text(
+                            text = "${OfflineModelManager.formatBytesHuman(activeModelState.downloadedBytes)} / ${OfflineModelManager.formatBytesHuman(activeModelState.totalBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BunnyTextSecondary
+                        )
+                    } else {
+                        Text(
+                            text = "${activeSpec.label} (Offline Tanpa API Key)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BunnyWhite
+                        )
+                        Text(
+                            text = activeModelState?.errorMessage?.takeIf { activeModelState.status == OfflineModelStatus.ERROR }
+                                ?: "Unduh sekali di perangkat untuk ngobrol & ringkas dokumen 100% offline. Perintah putar lagu & buka aplikasi tetap langsung aktif.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BunnyTextSecondary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (activeSpec.modelId != CUSTOM_LOCAL_GGUF_MODEL_ID) {
+                                Button(
+                                    onClick = onDownloadActiveModel,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BunnyWhite,
+                                        contentColor = BunnyBlack
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("chat_download_model_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("Unduh (${OfflineModelManager.formatBytesHuman(activeSpec.sizeBytes)})")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { ggufPickerLauncher.launch(arrayOf("*/*")) },
+                                border = BorderStroke(1.dp, BunnyBorderBright),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = BunnyWhite),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FileOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("Impor .gguf")
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -951,29 +1087,51 @@ fun ChatAiScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = {
-                                if (canSend) {
-                                    onSendMessage(input)
-                                    input = ""
-                                }
-                            },
-                            enabled = canSend,
-                            modifier = Modifier.testTag("chat_send_button")
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(if (canSend) BunnyWhite else BunnySurfaceElevated),
-                                contentAlignment = Alignment.Center
+                        if (isGenerating) {
+                            IconButton(
+                                onClick = onCancelGeneration,
+                                modifier = Modifier.testTag("chat_stop_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Send,
-                                    contentDescription = "Kirim",
-                                    tint = if (canSend) BunnyBlack else BunnyTextSecondary,
-                                    modifier = Modifier.size(17.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(BunnyDanger),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Stop,
+                                        contentDescription = "Hentikan jawaban AI",
+                                        tint = BunnyWhite,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    if (canSend) {
+                                        onSendMessage(input)
+                                        input = ""
+                                    }
+                                },
+                                enabled = canSend,
+                                modifier = Modifier.testTag("chat_send_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(if (canSend) BunnyWhite else BunnySurfaceElevated),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Send,
+                                        contentDescription = "Kirim",
+                                        tint = if (canSend) BunnyBlack else BunnyTextSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                         }
                     }

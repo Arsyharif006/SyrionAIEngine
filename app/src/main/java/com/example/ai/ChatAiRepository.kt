@@ -1,7 +1,5 @@
 package com.example.ai
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Log
 import com.example.assistant.VoiceCommandParser
 import com.example.model.AiModelSpec
@@ -12,129 +10,62 @@ import com.example.model.ChatAttachmentType
 import com.example.model.ChatMessage
 import com.example.model.MusicPlaylist
 import com.example.model.MusicTrack
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import org.codeshipping.llamakotlin.LlamaConfig
+import org.codeshipping.llamakotlin.LlamaModel
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.util.zip.InflaterInputStream
 import java.util.zip.ZipInputStream
 
 private const val TAG = "ChatAiRepository"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
-
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
 
 private val SONG_TAG_REGEX = Regex("""\[\[SONG:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*]]""", RegexOption.IGNORE_CASE)
-
-val SUPPORTED_AI_MODELS = listOf(
-    AiModelSpec(
-        modelId = "gemini-4-hydrogen",
-        label = "Gemini Hydrogen (Default)",
-        subtitle = "Cepat & cerdas untuk obrolan umum, lagu, dan analisis halaman",
-        badge = "LOW Thinking"
-    ),
-    AiModelSpec(
-        modelId = "gemini-3.5-flash-lite",
-        label = "Gemini Flash-Lite",
-        subtitle = "Latensi ultra-rendah untuk respons instan",
-        badge = "MINIMAL Thinking"
-    ),
-    AiModelSpec(
-        modelId = "gemini-3.8-flash",
-        label = "Gemini Flash 3.8",
-        subtitle = "Alternatif seimbang untuk penulisan & ringkasan",
-        badge = "LOW Thinking"
-    )
-)
+private val THINK_COMPLETE_REGEX = Regex("""<think>[\s\S]*?</think>""", RegexOption.IGNORE_CASE)
+private val THINK_OPEN_TAIL_REGEX = Regex("""<think>[\s\S]*$""", RegexOption.IGNORE_CASE)
+private val CHATML_LEFTOVER_REGEX = Regex("""<\|(?:im_start|im_end|endoftext)\|>""")
 
 data class ParsedSongCandidate(
     val title: String,
     val artist: String
 )
 
-class ChatAiRepository {
-    private val systemPrompt = content {
-        text(
-            "Kamu adalah asisten Chat AI dan asisten suara Syrion (browser, pengunduh media, pemutar musik, sekaligus kontroler aplikasi HP). " +
-                "Jawab dengan bahasa Indonesia yang ramah, ringkas, jelas, dan membantu (atau ikuti bahasa pengguna jika bertanya dalam bahasa lain). " +
-                "PENTING UNTUK MUSIK: Jika pengguna meminta rekomendasi lagu, memilihkan lagu, membuat antrean/playlist, mencari lagu mirip, atau memilih lagu dari Library mereka, " +
-                "tulis penjelasan singkat lalu sertakan setiap lagu pilihanmu di baris baru dengan format persis: " +
-                "[[SONG: Judul Lagu | Nama Artis]] " +
-                "(sertakan 3 sampai 6 lagu kecuali pengguna meminta jumlah spesifik). " +
-                "Dengan tag [[SONG: ... | ...]], aplikasi Syrion otomatis menampilkan tombol Putar & Tambah ke Music Library langsung di bawah jawabanmu. " +
-                "PENTING UNTUK KONTROL APLIKASI HP: Jika pengguna meminta membuka aplikasi yang terpasang di HP (seperti YouTube, Instagram, WhatsApp, TikTok, Telegram, dll), " +
-                "mencari channel/video di dalamnya, membuka tab tertentu (misalnya tab Reels), membuka chat/grup tertentu (misalnya chat dari Ibu atau grup FBI), " +
-                "menutup aplikasi/semua tab, mengetik di chat WhatsApp, atau menggeser/scroll Reels maupun YouTube Shorts, " +
-                "tulis konfirmasi singkat lalu sertakan di baris baru dengan format persis: " +
-                "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"kata_cari\",\"tab\":\"nama_tab\",\"chat\":\"nama_chat_atau_grup\",\"typeText\":\"\",\"direction\":\"down\"}]] " +
-                "(nilai \"action\" bisa \"launch\", \"close_all_tabs\", \"close_app\", \"type_in_chat\", \"open_reels\", atau \"scroll\"; isi field yang relevan saja dan kosongkan \"\" sisanya). " +
-                "Jika pengguna menyertakan konteks halaman web dari Browser Syrion, foto, PDF, atau dokumen (Word/DOCX/DOC, PowerPoint/PPTX/PPT, Excel, TXT), baca dan analisis isinya secara langsung untuk menjawab atau meringkas dengan akurat."
-        )
-    }
+class OfflineModelNotDownloadedException(
+    val spec: AiModelSpec
+) : IllegalStateException(
+    "Model offline ${spec.label} belum diunduh. Ketuk 'Unduh Model' di Chat AI untuk menggunakannya tanpa internet."
+)
 
-    private fun thinkingLevelFor(modelId: String): ThinkingLevel = when (modelId) {
-        "gemini-3.5-flash-lite" -> ThinkingLevel.MINIMAL
-        else -> ThinkingLevel.LOW
-    }
+class ChatAiRepository(
+    private val modelManager: OfflineModelManager? = null
+) {
+    private val modelMutex = Mutex()
 
-    private fun createModel(modelName: String): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = thinkingLevelFor(modelName)
-                }
-            },
-            systemInstruction = systemPrompt
-        )
+    @Volatile
+    private var loadedModel: LlamaModel? = null
 
-    private val fallbackModel by lazy {
-        createModel("gemini-3.5-flash-lite")
-    }
+    @Volatile
+    private var loadedModelId: String? = null
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
-    }
+    @Volatile
+    private var loadedModelPath: String? = null
+
+    private val baseSystemPrompt =
+        "Kamu adalah Syrion, asisten AI offline (pemutar musik, pembaca dokumen, & kontroler aplikasi HP). " +
+            "Jawab dalam bahasa Indonesia yang ramah, ringkas, dan jelas (atau ikuti bahasa pengguna). " +
+            "MUSIK: Jika pengguna minta rekomendasi/pilihan lagu atau playlist, sertakan setiap lagu di baris baru dengan format persis: " +
+            "[[SONG: Judul Lagu | Nama Artis]] (3-5 lagu). " +
+            "AKSI HP: Jika pengguna minta membuka/menutup aplikasi, cari channel YouTube, buka tab Reels, atau buka chat/grup tertentu, " +
+            "tulis konfirmasi singkat lalu sertakan di baris baru: " +
+            "[[ACTION: {\"action\":\"\",\"app\":\"nama_app\",\"search\":\"\",\"tab\":\"\",\"chat\":\"\",\"typeText\":\"\",\"direction\":\"down\"}]] " +
+            "(action: launch, close_all_tabs, close_app, type_in_chat, open_reels, atau scroll). " +
+            "Jika ada isi halaman browser, PDF, atau dokumen (DOCX/PPTX/TXT), ringkas dan jawab langsung berdasarkan isi tersebut."
 
     fun buildContextualPrompt(
         userPrompt: String,
@@ -152,7 +83,7 @@ class ChatAiRepository {
             sb.appendLine("Judul: ${pageContext.title}")
             sb.appendLine("URL: ${pageContext.url}")
             if (pageContext.textSnippet.isNotBlank()) {
-                sb.appendLine("Cuplikan isi halaman:\n${pageContext.textSnippet.take(2800)}")
+                sb.appendLine("Cuplikan isi halaman:\n${pageContext.textSnippet.take(1600)}")
             }
             sb.appendLine()
         }
@@ -187,13 +118,13 @@ class ChatAiRepository {
                 sb.appendLine("Sedang diputar: ${currentTrack.title} - ${currentTrack.artist} (${currentTrack.genre})")
             }
             if (libraryTracks.isNotEmpty()) {
-                val sample = libraryTracks.take(20).joinToString("; ") { "${it.title} - ${it.artist}" }
+                val sample = libraryTracks.take(15).joinToString("; ") { "${it.title} - ${it.artist}" }
                 sb.appendLine("Koleksi Music Library (${libraryTracks.size} lagu, sebagian): $sample")
             } else {
                 sb.appendLine("Koleksi Music Library saat ini masih kosong.")
             }
             if (playlists.isNotEmpty()) {
-                val plSummary = playlists.take(8).joinToString(", ") { "${it.name} (${it.trackIds.size})" }
+                val plSummary = playlists.take(6).joinToString(", ") { "${it.name} (${it.trackIds.size})" }
                 sb.appendLine("Playlist pengguna: $plSummary")
             }
             sb.appendLine()
@@ -220,7 +151,7 @@ class ChatAiRepository {
 
         if (appActionMentioned && installedAppNames.isNotEmpty()) {
             sb.appendLine("[APLIKASI TERPASANG DI PERANGKAT]")
-            sb.appendLine("Daftar aplikasi: ${installedAppNames.take(45).joinToString(", ")}")
+            sb.appendLine("Daftar aplikasi: ${installedAppNames.take(30).joinToString(", ")}")
             sb.appendLine("Status Kontrol Layar Otomatis (Aksesibilitas): ${if (isAccessibilityReady) "Aktif" else "Belum aktif"}")
             sb.appendLine()
         }
@@ -245,12 +176,16 @@ class ChatAiRepository {
     }
 
     fun stripSongTagsForDisplay(rawText: String, isStreaming: Boolean): String {
-        val withoutAction = VoiceCommandParser.stripActionTags(rawText, isStreaming)
+        val withoutThink = stripThinkingTags(rawText, isStreaming)
+        val withoutAction = VoiceCommandParser.stripActionTags(withoutThink, isStreaming)
         val withoutCompleteTags = SONG_TAG_REGEX.replace(withoutAction, "").trim()
         val cleaned = if (isStreaming) {
-            withoutCompleteTags.replace(Regex("""\[\[SONG:[^\]]*$"""), "").trimEnd()
-        } else {
             withoutCompleteTags
+                .replace(Regex("""\[\[SONG:[^\]]*$"""), "")
+                .let { CHATML_LEFTOVER_REGEX.replace(it, "") }
+                .trimEnd()
+        } else {
+            CHATML_LEFTOVER_REGEX.replace(withoutCompleteTags, "")
         }
         return cleaned.replace(Regex("""\n{3,}"""), "\n\n").trim()
     }
@@ -277,135 +212,334 @@ class ChatAiRepository {
         }
     }
 
+    fun cancelActiveGeneration() {
+        runCatching { loadedModel?.cancelGeneration() }
+    }
+
+    fun unloadModel() {
+        val current = loadedModel
+        loadedModel = null
+        loadedModelId = null
+        loadedModelPath = null
+        runCatching { current?.close() }
+    }
+
     suspend fun streamReply(
         selectedModelId: String,
         history: List<ChatMessage>,
         contextualPrompt: String,
         attachments: List<ChatAttachment> = emptyList(),
         onDelta: (String) -> Unit
-    ): String {
-        val primary = createModel(selectedModelId)
-        val sdkHistory: List<Content> = history
-            .filter { (it.text.isNotBlank() || it.attachments.isNotEmpty()) && !it.isStreaming }
-            .takeLast(14)
-            .map { msg ->
-                val attachmentNote = if (msg.isUser && msg.attachments.isNotEmpty()) {
-                    val names = msg.attachments.joinToString(", ") { it.displayName }
-                    "[Lampiran: $names]\n"
-                } else ""
-                val msgText = if (!msg.isUser && msg.recommendedTracks.isNotEmpty()) {
-                    val tags = msg.recommendedTracks.joinToString("\n") { "[[SONG: ${it.title} | ${it.artist}]]" }
-                    "${msg.text}\n$tags".trim()
-                } else {
-                    (attachmentNote + msg.text).trim()
-                }
-                content(if (msg.isUser) "user" else "model") {
-                    text(msgText)
-                }
-            }
+    ): String = modelMutex.withLock {
+        val manager = modelManager
+            ?: throw IllegalStateException("OfflineModelManager belum diinisialisasi.")
 
-        val userTurnContent: Content = withContext(Dispatchers.IO) {
-            content("user") {
-                attachments.forEach { att ->
-                    val file = File(att.localPath)
-                    if (file.exists() && file.length() in 1L..18_000_000L) {
-                        when (att.type) {
-                            ChatAttachmentType.PDF -> {
-                                val pdfBytes = runCatching { file.readBytes() }.getOrNull()
-                                if (pdfBytes != null && pdfBytes.isNotEmpty()) {
-                                    inlineData(pdfBytes, "application/pdf")
-                                }
-                            }
-                            ChatAttachmentType.DOCUMENT -> {
-                                val extracted = extractDocumentText(
-                                    file = file,
-                                    mimeType = att.mimeType,
-                                    displayName = att.displayName
-                                )
-                                if (extracted.isNotBlank()) {
-                                    text("[ISI DOKUMEN: ${att.displayName}]\n$extracted")
-                                } else {
-                                    text("[Dokumen ${att.displayName} terlampir, tetapi teks di dalamnya tidak terbaca atau kosong.]")
-                                }
-                            }
-                            ChatAttachmentType.IMAGE -> {
-                                val bmp = decodeScaledBitmap(file, maxDimension = 1600)
-                                if (bmp != null) {
-                                    val baos = ByteArrayOutputStream()
-                                    bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
-                                    bmp.recycle()
-                                    val jpegBytes = baos.toByteArray()
-                                    if (jpegBytes.isNotEmpty()) {
-                                        inlineData(jpegBytes, "image/jpeg")
-                                    }
-                                }
-                            }
-                        }
+        val requestedSpec = findAiModelSpec(selectedModelId)
+        val readyFile = manager.resolveReadyModelFile(requestedSpec.modelId)
+            ?: throw OfflineModelNotDownloadedException(requestedSpec)
+
+        val userTurnWithAttachments = withContext(Dispatchers.IO) {
+            buildUserTurnWithAttachments(
+                contextualPrompt = contextualPrompt,
+                attachments = attachments
+            )
+        }
+
+        val chatMlPrompt = buildQwenChatMlPrompt(
+            spec = requestedSpec,
+            systemPrompt = baseSystemPrompt,
+            history = history,
+            currentUserTurn = userTurnWithAttachments
+        )
+
+        val config = createInferenceConfig(requestedSpec)
+
+        withContext(Dispatchers.IO) {
+            val model = ensureLoadedModelLocked(requestedSpec, readyFile, config)
+            val buffer = StringBuilder()
+            try {
+                model.generateStream(chatMlPrompt, config).collect { tokenDelta ->
+                    if (tokenDelta.isNotEmpty()) {
+                        buffer.append(tokenDelta)
+                        onDelta(buffer.toString())
                     }
                 }
-                text(contextualPrompt)
-            }
-        }
-
-        suspend fun execute(model: GenerativeModel): String {
-            val chat = model.startChat(history = sdkHistory)
-            val buffer = StringBuilder()
-            chat.sendMessageStream(userTurnContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
-                    onDelta(buffer.toString())
-                }
-            }
-            return buffer.toString()
-        }
-
-        return try {
-            withTimeout(PRIMARY_TIMEOUT_MS) { execute(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model $selectedModelId timed out; failing over to gemini-3.5-flash-lite", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) { execute(fallbackModel) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e) || selectedModelId == "gemini-3.5-flash-lite") {
+            } catch (e: CancellationException) {
+                runCatching { model.cancelGeneration() }
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Offline inference failed for ${requestedSpec.modelId}", e)
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient error; failing over to gemini-3.5-flash-lite", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) { execute(fallbackModel) }
+            buffer.toString()
         }
     }
 
-    private fun decodeScaledBitmap(file: File, maxDimension: Int): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
-        val rawW = boundsOpts.outWidth
-        val rawH = boundsOpts.outHeight
-        if (rawW <= 0 || rawH <= 0) return null
-        var sampleSize = 1
-        while (rawW / sampleSize > maxDimension * 2 || rawH / sampleSize > maxDimension * 2) {
-            sampleSize *= 2
+    private suspend fun ensureLoadedModelLocked(
+        spec: AiModelSpec,
+        modelFile: File,
+        config: LlamaConfig
+    ): LlamaModel {
+        val existing = loadedModel
+        if (existing != null &&
+            existing.isLoaded &&
+            loadedModelId == spec.modelId &&
+            loadedModelPath == modelFile.absolutePath
+        ) {
+            return existing
         }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
-        val maxSide = maxOf(decoded.width, decoded.height)
-        if (maxSide <= maxDimension) return decoded
-        val scale = maxDimension.toFloat() / maxSide.toFloat()
-        val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
-        val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-        if (scaled !== decoded) decoded.recycle()
-        return scaled
+
+        loadedModel = null
+        loadedModelId = null
+        loadedModelPath = null
+        runCatching { existing?.close() }
+
+        Log.d(TAG, "Loading offline Qwen GGUF model: ${spec.modelId} from ${modelFile.absolutePath}")
+        val freshModel = LlamaModel.load(modelFile.absolutePath, config)
+        loadedModel = freshModel
+        loadedModelId = spec.modelId
+        loadedModelPath = modelFile.absolutePath
+        return freshModel
+    }
+
+    private fun createInferenceConfig(spec: AiModelSpec): LlamaConfig {
+        val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        return LlamaConfig(
+            contextSize = spec.contextSize.coerceIn(2048, 4096),
+            batchSize = 512,
+            threads = cpuThreads,
+            threadsBatch = cpuThreads,
+            temperature = if (spec.isQwen3) 0.6f else 0.7f,
+            topP = 0.90f,
+            topK = 40,
+            repeatPenalty = 1.12f,
+            frequencyPenalty = 0f,
+            presencePenalty = 0f,
+            maxTokens = 768,
+            stopSequences = listOf("<|im_end|>", "<|endoftext|>", "<|im_start|>"),
+            useMmap = true,
+            useMlock = false,
+            gpuLayers = 0
+        )
+    }
+
+    private fun buildUserTurnWithAttachments(
+        contextualPrompt: String,
+        attachments: List<ChatAttachment>
+    ): String {
+        if (attachments.isEmpty()) return contextualPrompt
+        val sb = StringBuilder()
+        attachments.forEach { att ->
+            val file = File(att.localPath)
+            if (!file.exists() || file.length() !in 1L..18_000_000L) return@forEach
+            when (att.type) {
+                ChatAttachmentType.PDF -> {
+                    val extractedPdf = extractPdfText(file)
+                    if (extractedPdf.isNotBlank()) {
+                        sb.appendLine("[ISI PDF: ${att.displayName}]")
+                        sb.appendLine(extractedPdf.take(MAX_PROMPT_ATTACHMENT_CHARS))
+                        sb.appendLine()
+                    } else {
+                        sb.appendLine("[Lampiran PDF '${att.displayName}' bertipe gambar/scan tanpa teks digital yang dapat diekstrak secara offline.]")
+                        sb.appendLine()
+                    }
+                }
+                ChatAttachmentType.DOCUMENT -> {
+                    val extracted = extractDocumentText(
+                        file = file,
+                        mimeType = att.mimeType,
+                        displayName = att.displayName
+                    )
+                    if (extracted.isNotBlank()) {
+                        sb.appendLine("[ISI DOKUMEN: ${att.displayName}]")
+                        sb.appendLine(extracted.take(MAX_PROMPT_ATTACHMENT_CHARS))
+                        sb.appendLine()
+                    } else {
+                        sb.appendLine("[Dokumen ${att.displayName} terlampir, tetapi teks di dalamnya kosong atau tidak terbaca.]")
+                        sb.appendLine()
+                    }
+                }
+                ChatAttachmentType.IMAGE -> {
+                    sb.appendLine("[Lampiran Foto '${att.displayName}' disertakan. Catatan: model Qwen offline saat ini berbasis teks sehingga belum membaca detail piksel gambar secara langsung.]")
+                    sb.appendLine()
+                }
+            }
+        }
+        sb.append(contextualPrompt)
+        return sb.toString()
     }
 
     companion object {
         private const val MAX_EXTRACTED_DOC_CHARS = 28_000
+        private const val MAX_PROMPT_ATTACHMENT_CHARS = 5_200
         private val XML_PARAGRAPH_END_REGEX = Regex("""</(?:w:p|a:p|text:p|text:h|row|si)>""", RegexOption.IGNORE_CASE)
         private val XML_TAB_REGEX = Regex("""<(?:w:tab|a:tab|text:tab)[^>]*/>""", RegexOption.IGNORE_CASE)
         private val XML_TAG_REGEX = Regex("""<[^>]+>""")
         private val SLIDE_NUM_REGEX = Regex("""slide(\d+)\.xml$""", RegexOption.IGNORE_CASE)
         private val RTF_CTRL_REGEX = Regex("""\\[a-z]+\d* ?|\\[{}\\]|[{}]""")
+        private val PDF_LITERAL_TEXT_REGEX = Regex("""\(((?:\\.|[^\\()])+)\)""")
+
+        fun stripThinkingTags(rawText: String, isStreaming: Boolean): String {
+            var cleaned = THINK_COMPLETE_REGEX.replace(rawText, "")
+            if (isStreaming) {
+                cleaned = THINK_OPEN_TAIL_REGEX.replace(cleaned, "")
+            } else {
+                // If model stopped mid-<think>, remove leading open <think> tag cleanly
+                cleaned = cleaned.replace(Regex("""</?think>""", RegexOption.IGNORE_CASE), "")
+            }
+            return cleaned.trimStart()
+        }
+
+        fun buildQwenChatMlPrompt(
+            spec: AiModelSpec,
+            systemPrompt: String,
+            history: List<ChatMessage>,
+            currentUserTurn: String
+        ): String {
+            val sb = StringBuilder()
+            val sysText = if (spec.isQwen3) "$systemPrompt\n/no_think" else systemPrompt
+            sb.append("<|im_start|>system\n")
+            sb.append(sysText)
+            sb.append("\n<|im_end|>\n")
+
+            val recentHistory = history
+                .filter { (it.text.isNotBlank() || it.attachments.isNotEmpty()) && !it.isStreaming && it.id != "welcome" }
+                .takeLast(6)
+
+            recentHistory.forEach { msg ->
+                val role = if (msg.isUser) "user" else "assistant"
+                val attachmentNote = if (msg.isUser && msg.attachments.isNotEmpty()) {
+                    "[Lampiran: ${msg.attachments.joinToString(", ") { it.displayName }}]\n"
+                } else {
+                    ""
+                }
+                val body = if (!msg.isUser && msg.recommendedTracks.isNotEmpty()) {
+                    val tags = msg.recommendedTracks.joinToString("\n") { "[[SONG: ${it.title} | ${it.artist}]]" }
+                    "${msg.text}\n$tags".trim()
+                } else {
+                    (attachmentNote + msg.text).trim()
+                }
+                sb.append("<|im_start|>$role\n")
+                sb.append(body.take(900))
+                sb.append("\n<|im_end|>\n")
+            }
+
+            sb.append("<|im_start|>user\n")
+            sb.append(currentUserTurn.trim())
+            if (spec.isQwen3 && !currentUserTurn.contains("/no_think")) {
+                sb.append(" /no_think")
+            }
+            sb.append("\n<|im_end|>\n")
+            sb.append("<|im_start|>assistant\n")
+            if (spec.isQwen3) {
+                sb.append("<think>\n\n</think>\n\n")
+            }
+            return sb.toString()
+        }
+
+        fun extractPdfText(file: File): String {
+            if (!file.exists() || file.length() == 0L) return ""
+            val bytes = runCatching { file.readBytes() }.getOrNull() ?: return ""
+            val rawIso = String(bytes, Charsets.ISO_8859_1)
+            val collected = StringBuilder()
+
+            var searchPos = 0
+            while (searchPos < rawIso.length && collected.length < MAX_EXTRACTED_DOC_CHARS) {
+                val streamStart = rawIso.indexOf("stream", searchPos)
+                if (streamStart < 0) break
+                var dataStart = streamStart + 6
+                if (dataStart < rawIso.length && rawIso[dataStart] == '\r') dataStart++
+                if (dataStart < rawIso.length && rawIso[dataStart] == '\n') dataStart++
+                val streamEnd = rawIso.indexOf("endstream", dataStart)
+                if (streamEnd < 0) break
+
+                val headerWindow = rawIso.substring((streamStart - 160).coerceAtLeast(0), streamStart)
+                val slice = bytes.copyOfRange(dataStart, streamEnd)
+                val decodedStream = if (headerWindow.contains("FlateDecode", ignoreCase = true)) {
+                    inflateZlibBestEffort(slice) ?: String(slice, Charsets.ISO_8859_1)
+                } else {
+                    String(slice, Charsets.ISO_8859_1)
+                }
+
+                if ("BT" in decodedStream || "Tj" in decodedStream || "TJ" in decodedStream) {
+                    val extractedFromObj = extractTextFromPdfOperatorStream(decodedStream)
+                    if (extractedFromObj.isNotBlank()) {
+                        if (collected.isNotEmpty()) collected.appendLine()
+                        collected.append(extractedFromObj)
+                    }
+                }
+                searchPos = streamEnd + 9
+            }
+
+            if (collected.isBlank()) {
+                val fallbackObjText = extractTextFromPdfOperatorStream(rawIso)
+                if (fallbackObjText.isNotBlank()) {
+                    collected.append(fallbackObjText)
+                }
+            }
+            return collected.toString().trim().take(MAX_EXTRACTED_DOC_CHARS)
+        }
+
+        private fun inflateZlibBestEffort(data: ByteArray): String? {
+            if (data.isEmpty()) return null
+            return runCatching {
+                InflaterInputStream(ByteArrayInputStream(data)).use { iis ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    while (out.size() < 512_000) {
+                        val read = iis.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                    }
+                    String(out.toByteArray(), Charsets.ISO_8859_1)
+                }
+            }.getOrNull()
+        }
+
+        private fun extractTextFromPdfOperatorStream(streamText: String): String {
+            val out = StringBuilder()
+            PDF_LITERAL_TEXT_REGEX.findAll(streamText).forEach { match ->
+                val endIdx = match.range.last + 1
+                val tail = streamText.substring(endIdx, (endIdx + 12).coerceAtMost(streamText.length))
+                if (tail.contains("Tj") || tail.contains("TJ") || tail.contains("]") || tail.contains("'")) {
+                    val unescaped = unescapePdfLiteral(match.groupValues[1]).trim()
+                    if (unescaped.any { it.isLetterOrDigit() }) {
+                        if (out.isNotEmpty() && !out.endsWith('\n') && !out.endsWith(' ')) {
+                            out.append(' ')
+                        }
+                        out.append(unescaped)
+                        if (tail.contains("TD") || tail.contains("Td") || tail.contains("T*")) {
+                            out.append('\n')
+                        }
+                    }
+                }
+            }
+            return out.toString()
+                .replace(Regex("""[ \t]{2,}"""), " ")
+                .replace(Regex("""\n{3,}"""), "\n\n")
+                .trim()
+        }
+
+        private fun unescapePdfLiteral(raw: String): String {
+            val sb = StringBuilder(raw.length)
+            var i = 0
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '\\' && i + 1 < raw.length) {
+                    when (val next = raw[i + 1]) {
+                        'n' -> { sb.append('\n'); i += 2 }
+                        'r' -> { sb.append(' '); i += 2 }
+                        't' -> { sb.append('\t'); i += 2 }
+                        '\\', '(', ')' -> { sb.append(next); i += 2 }
+                        else -> { sb.append(next); i += 2 }
+                    }
+                } else {
+                    sb.append(c)
+                    i++
+                }
+            }
+            return sb.toString()
+        }
 
         fun extractDocumentText(file: File, mimeType: String, displayName: String): String {
             if (!file.exists() || file.length() == 0L) return ""
@@ -414,6 +548,8 @@ class ChatAiRepository {
             val lowerMime = mimeType.lowercase()
 
             return when {
+                ext == "pdf" || lowerMime.contains("pdf") -> extractPdfText(file)
+
                 ext in setOf("docx", "pptx", "xlsx", "odt", "odp", "ods") ||
                     lowerMime.contains("officedocument") ||
                     lowerMime.contains("opendocument") -> extractOoxmlOrOdfText(file, ext)
@@ -507,7 +643,6 @@ class ChatAiRepository {
             val bytes = runCatching { file.readBytes() }.getOrNull() ?: return ""
             val sb = StringBuilder()
             val run = StringBuilder()
-            // Legacy .doc / .ppt files store readable ASCII/UTF-8 runs interleaved with OLE headers
             for (b in bytes) {
                 val ch = b.toInt() and 0xFF
                 if (ch in 0x20..0x7E || ch == 0x0A || ch == 0x0D || ch == 0x09) {
