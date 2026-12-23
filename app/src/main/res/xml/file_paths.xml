@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="documents"
+        path="documents/" />
+    <files-path
+        name="doc_images"
+        path="doc_images/" />
+    <files-path
+        name="bg_removed"
+        path="bg_removed/" />
+    <cache-path
+        name="cache"
+        path="." />
+</paths>

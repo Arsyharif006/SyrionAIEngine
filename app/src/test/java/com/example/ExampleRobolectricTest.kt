@@ -710,4 +710,70 @@ class ExampleRobolectricTest {
       )
     )
   }
+
+  @Test
+  fun `document studio builds valid rotated PDF and DOCX and removes solid backdrop cleanly`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.DocumentStudioRepository(context)
+
+    // Create sample 120x80 landscape image (solid white border + red center rectangle)
+    val bmp = android.graphics.Bitmap.createBitmap(120, 80, android.graphics.Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(android.graphics.Color.WHITE)
+    for (y in 20 until 60) {
+      for (x in 30 until 90) {
+        bmp.setPixel(x, y, android.graphics.Color.RED)
+      }
+    }
+    val imgFile = java.io.File(context.cacheDir, "sample_task_photo.png")
+    java.io.FileOutputStream(imgFile).use { fos ->
+      bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)
+    }
+
+    // Add to draft & rotate +90 deg so landscape 120x80 becomes portrait 80x120
+    val added = repo.appendLocalImageFile(imgFile.absolutePath, caption = "Lampiran Tugas")
+    assertTrue(added != null)
+    repo.updateDraftTitle("Tugas Algoritma")
+    repo.updateDraftDescription("Nama: Syrion\nNPM: 2401001")
+    repo.rotateDraftPage(added!!.id, 90)
+    assertEquals(90, repo.draft.value.pages.first().rotationDegrees)
+
+    // Generate PDF
+    val pdfRes = repo.generateDocument(
+      title = repo.draft.value.title,
+      description = repo.draft.value.description,
+      pages = repo.draft.value.pages,
+      format = com.example.model.DocumentOutputFormat.PDF
+    )
+    assertTrue("PDF failed: ${pdfRes.exceptionOrNull()?.stackTraceToString()}", pdfRes.isSuccess)
+    val pdfFile = java.io.File(pdfRes.getOrThrow().filePath)
+    assertTrue("PDF file empty: ${pdfFile.length()}", pdfFile.exists() && pdfFile.length() > 500L)
+    assertEquals("%PDF", pdfFile.readBytes().take(4).toByteArray().toString(Charsets.US_ASCII))
+
+    // Generate DOCX and verify OOXML zip structure & pre-rotated embedded image
+    val docRes = repo.generateDocument(
+      title = repo.draft.value.title,
+      description = repo.draft.value.description,
+      pages = repo.draft.value.pages,
+      format = com.example.model.DocumentOutputFormat.DOCX
+    )
+    assertTrue("DOCX failed: ${docRes.exceptionOrNull()?.stackTraceToString()}", docRes.isSuccess)
+    val docxFile = java.io.File(docRes.getOrThrow().filePath)
+    assertTrue(docxFile.exists() && docxFile.length() > 500L)
+
+    java.util.zip.ZipFile(docxFile).use { zip ->
+      val docXml = zip.getInputStream(zip.getEntry("word/document.xml")).bufferedReader().readText()
+      assertTrue(docXml.contains("Tugas Algoritma"))
+      assertTrue(docXml.contains("NPM: 2401001"))
+      val imgBytes = zip.getInputStream(zip.getEntry("word/media/image1.jpg")).readBytes()
+      val embeddedBmp = android.graphics.BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
+      // Rotated 90 deg from 120x80 -> portrait 80x120
+      assertEquals(80, embeddedBmp.width)
+      assertEquals(120, embeddedBmp.height)
+    }
+
+    // Background removal preserves center subject pixel alpha=255 and clears corner pixel alpha=0
+    val cutout = com.example.data.ImageBackgroundRemover.applyBorderColorBackdropRemoval(bmp, 0.55f)
+    assertEquals(0, android.graphics.Color.alpha(cutout.getPixel(2, 2)))
+    assertEquals(255, android.graphics.Color.alpha(cutout.getPixel(60, 40)))
+  }
 }

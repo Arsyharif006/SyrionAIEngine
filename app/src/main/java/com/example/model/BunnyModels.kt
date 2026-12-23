@@ -203,6 +203,56 @@ enum class OverlayMode {
     BROWSER_TOOLS
 }
 
+enum class DocumentOutputFormat(val ext: String, val mimeType: String, val label: String) {
+    PDF("pdf", "application/pdf", "PDF"),
+    DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "DOC (Word)")
+}
+
+@Immutable
+data class DocumentImagePage(
+    val id: String,
+    val localImagePath: String,
+    val rotationDegrees: Int = 0,
+    val sourceIsVideo: Boolean = false,
+    val caption: String = ""
+)
+
+@Immutable
+data class DocumentDraftState(
+    val title: String = "",
+    val description: String = "",
+    val pages: List<DocumentImagePage> = emptyList(),
+    val format: DocumentOutputFormat = DocumentOutputFormat.PDF
+)
+
+@Immutable
+data class GeneratedDocumentItem(
+    val id: String,
+    val title: String,
+    val description: String,
+    val format: DocumentOutputFormat,
+    val filePath: String,
+    val pageCount: Int,
+    val sizeText: String,
+    val pages: List<DocumentImagePage> = emptyList(),
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+enum class BgRemovalMode(val label: String, val subtitle: String) {
+    AUTO_SUBJECT("Auto AI", "Pisahkan objek/orang otomatis dengan ML Kit"),
+    COLOR_BACKDROP("Latar Polos", "Hapus background putih/polos dari batas tepi")
+}
+
+@Immutable
+data class BgRemovedImageItem(
+    val id: String,
+    val sourceName: String,
+    val originalPath: String,
+    val resultPath: String,
+    val modeLabel: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
 enum class AppTab {
     HOME,
     CHAT_AI,
@@ -212,6 +262,7 @@ enum class AppTab {
     BROWSER,
     VIDEOS,
     DOWNLOADS,
+    DOKUMEN,
     TONTON,
     SETTINGS
 }

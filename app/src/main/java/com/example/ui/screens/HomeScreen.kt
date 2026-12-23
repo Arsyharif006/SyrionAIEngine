@@ -38,8 +38,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Cookie
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Memory
@@ -149,7 +151,8 @@ fun HomeScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNextTrack: () -> Unit,
-    onStopPlayback: () -> Unit = {}
+    onStopPlayback: () -> Unit = {},
+    onOpenDocumentStudio: (Int) -> Unit = { _ -> onNavigate(AppTab.DOKUMEN) }
 ) {
     val scrollState = rememberScrollState()
     var showSiteSearch by remember { mutableStateOf(false) }
@@ -550,6 +553,90 @@ fun HomeScreen(
                                 maxLines = 1
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Dokumen & Remove BG Studio Quick Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .homeStaggeredEntrance(3),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            val docInteraction = remember { MutableInteractionSource() }
+            Surface(
+                onClick = { onOpenDocumentStudio(0) },
+                interactionSource = docInteraction,
+                shape = RoundedCornerShape(20.dp),
+                color = BunnySurface,
+                border = BorderStroke(1.dp, BunnyBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .springPressScale(docInteraction)
+                    .testTag("home_document_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Description,
+                        contentDescription = null,
+                        tint = BunnyWhite,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Dokumen",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BunnyWhite
+                        )
+                        Text(
+                            text = "PDF, DOC & Rotate",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BunnyTextSecondary
+                        )
+                    }
+                }
+            }
+
+            val bgInteraction = remember { MutableInteractionSource() }
+            Surface(
+                onClick = { onOpenDocumentStudio(1) },
+                interactionSource = bgInteraction,
+                shape = RoundedCornerShape(20.dp),
+                color = BunnySurface,
+                border = BorderStroke(1.dp, BunnyBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .springPressScale(bgInteraction)
+                    .testTag("home_removebg_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoFixHigh,
+                        contentDescription = null,
+                        tint = BunnyWhite,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Remove BG",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BunnyWhite
+                        )
+                        Text(
+                            text = "Hapus latar foto",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BunnyTextSecondary
+                        )
                     }
                 }
             }

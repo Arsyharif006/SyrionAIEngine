@@ -20,13 +20,18 @@ import com.example.data.VoiceDispatchEvent
 import com.example.data.WatchPlugin
 import com.example.model.AiRecommendedTrack
 import com.example.model.AppTab
+import com.example.model.BgRemovalMode
+import com.example.model.BgRemovedImageItem
 import com.example.model.BrowserPageContext
 import com.example.model.BrowserTab
 import com.example.model.ChatMessage
+import com.example.model.DocumentDraftState
+import com.example.model.DocumentOutputFormat
 import com.example.model.DownloadItem
 import com.example.model.DownloadMediaType
 import com.example.model.DownloadStatus
 import com.example.model.DspSettings
+import com.example.model.GeneratedDocumentItem
 import com.example.model.LrcSearchCandidate
 import com.example.model.LyricLine
 import com.example.model.MediaLinkInfo
@@ -65,6 +70,8 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val musicRepo = graph.musicRepo
     val extractorRepo = graph.extractorRepo
     private val watchRepo = graph.watchRepo
+    val docRepo = graph.docRepo
+    val bgRemover = graph.bgRemover
     private val chatRepo = ChatAiRepository()
     val audioPlayer = graph.audioPlayer
 
@@ -75,6 +82,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val libraryTracks: StateFlow<List<MusicTrack>> = musicRepo.libraryTracks
     val playlists: StateFlow<List<MusicPlaylist>> = musicRepo.playlists
     val downloads: StateFlow<List<DownloadItem>> = extractorRepo.downloads
+    val docDraft: StateFlow<DocumentDraftState> = docRepo.draft
+    val documents: StateFlow<List<GeneratedDocumentItem>> = docRepo.documents
+    val bgHistory: StateFlow<List<BgRemovedImageItem>> = bgRemover.history
     val playbackState: StateFlow<AudioPlaybackState> = audioPlayer.state
     val voiceAssistantState: StateFlow<VoiceAssistantUiState> = graph.voiceAssistant.state
     val isAccessibilityEnabled: StateFlow<Boolean> = SyrionAccessibilityService.isServiceConnected
@@ -195,6 +205,19 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val _chatError = MutableStateFlow<String?>(null)
     val chatError: StateFlow<String?> = _chatError.asStateFlow()
 
+    // Document & Remove BG Studio
+    private val _docStudioSubTab = MutableStateFlow(0)
+    val docStudioSubTab: StateFlow<Int> = _docStudioSubTab.asStateFlow()
+
+    private val _isGeneratingDocument = MutableStateFlow(false)
+    val isGeneratingDocument: StateFlow<Boolean> = _isGeneratingDocument.asStateFlow()
+
+    private val _isRemovingBg = MutableStateFlow(false)
+    val isRemovingBg: StateFlow<Boolean> = _isRemovingBg.asStateFlow()
+
+    private val _activeBgItem = MutableStateFlow<BgRemovedImageItem?>(bgRemover.history.value.firstOrNull())
+    val activeBgItem: StateFlow<BgRemovedImageItem?> = _activeBgItem.asStateFlow()
+
     // Status toast banner
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -229,6 +252,14 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 if (tab != null) {
                     graph.pendingExternalTab.value = null
                     navigateTo(tab)
+                }
+            }
+        }
+        viewModelScope.launch {
+            graph.pendingDocumentTabIndex.collect { idx ->
+                if (idx != null) {
+                    graph.pendingDocumentTabIndex.value = null
+                    _docStudioSubTab.value = idx
                 }
             }
         }
@@ -1560,6 +1591,180 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { getApplication<Application>().startActivity(intent) }
+    }
+
+    fun openDocumentStudio(subTab: Int = 0) {
+        _docStudioSubTab.value = subTab
+        navigateTo(AppTab.DOKUMEN)
+    }
+
+    fun setDocumentStudioSubTab(subTab: Int) {
+        _docStudioSubTab.value = subTab
+    }
+
+    fun importMediaToDocumentDraft(uris: List<Uri>) {
+        viewModelScope.launch {
+            val imported = docRepo.importMediaUris(uris, replaceDraft = false)
+            if (imported.isNotEmpty()) {
+                showToast("${imported.size} lampiran ditambahkan ke draft")
+            } else {
+                showToast("Gagal membaca media dari galeri")
+            }
+        }
+    }
+
+    fun rotateDocumentPage(pageId: String, deltaDeg: Int) {
+        docRepo.rotateDraftPage(pageId, deltaDeg)
+    }
+
+    fun moveDocumentPage(pageId: String, dir: Int) {
+        docRepo.moveDraftPage(pageId, dir)
+    }
+
+    fun removeDocumentPage(pageId: String) {
+        docRepo.removeDraftPage(pageId)
+    }
+
+    fun removeBgForDocumentPage(pageId: String, mode: BgRemovalMode, sensitivity: Float) {
+        val target = docDraft.value.pages.firstOrNull { it.id == pageId } ?: return
+        viewModelScope.launch {
+            _isRemovingBg.value = true
+            val res = bgRemover.removeBackgroundFromFile(
+                filePath = target.localImagePath,
+                displayName = "Halaman",
+                mode = mode,
+                sensitivity = sensitivity
+            )
+            _isRemovingBg.value = false
+            res.onSuccess { item ->
+                _activeBgItem.value = item
+                docRepo.replaceDraftPageImage(pageId, item.resultPath)
+                showToast("Background foto dihapus (${item.modeLabel})")
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal menghapus background")
+            }
+        }
+    }
+
+    fun generateCurrentDocument() {
+        val current = docDraft.value
+        viewModelScope.launch {
+            _isGeneratingDocument.value = true
+            val res = docRepo.generateDocument(
+                title = current.title,
+                description = current.description,
+                pages = current.pages,
+                format = current.format
+            )
+            _isGeneratingDocument.value = false
+            res.onSuccess { doc ->
+                showToast("${doc.format.label} berhasil dibuat (${doc.sizeText})")
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal membuat dokumen")
+            }
+        }
+    }
+
+    fun openGeneratedDocument(item: GeneratedDocumentItem) {
+        val intent = docRepo.buildOpenIntent(item)
+        if (intent != null) {
+            val started = runCatching { getApplication<Application>().startActivity(intent); true }.getOrDefault(false)
+            if (!started) {
+                shareGeneratedDocument(item)
+            }
+        } else {
+            showToast("File dokumen tidak ditemukan")
+        }
+    }
+
+    fun shareGeneratedDocument(item: GeneratedDocumentItem) {
+        val share = docRepo.buildShareIntent(item)
+        if (share != null) {
+            val chooser = Intent.createChooser(share, "Bagikan ${item.title}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { getApplication<Application>().startActivity(chooser) }
+        }
+    }
+
+    fun saveDocumentToDownloads(item: GeneratedDocumentItem) {
+        viewModelScope.launch {
+            val res = docRepo.exportDocumentToDownloads(item)
+            showToast(res.getOrElse { it.localizedMessage ?: "Gagal menyimpan ke Downloads" })
+        }
+    }
+
+    fun removeBackgroundFromUri(uri: Uri, mode: BgRemovalMode, sensitivity: Float) {
+        viewModelScope.launch {
+            _isRemovingBg.value = true
+            val res = bgRemover.removeBackgroundFromUri(uri, mode, sensitivity)
+            _isRemovingBg.value = false
+            res.onSuccess { item ->
+                _activeBgItem.value = item
+                showToast("Background dihapus (${item.modeLabel})")
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal menghapus background")
+            }
+        }
+    }
+
+    fun reprocessBgItem(item: BgRemovedImageItem, mode: BgRemovalMode, sensitivity: Float) {
+        if (item.originalPath.isBlank()) return
+        viewModelScope.launch {
+            _isRemovingBg.value = true
+            val res = bgRemover.removeBackgroundFromFile(
+                filePath = item.originalPath,
+                displayName = item.sourceName,
+                mode = mode,
+                sensitivity = sensitivity
+            )
+            _isRemovingBg.value = false
+            res.onSuccess { updated ->
+                _activeBgItem.value = updated
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal memproses ulang gambar")
+            }
+        }
+    }
+
+    fun selectBgHistoryItem(item: BgRemovedImageItem) {
+        _activeBgItem.value = item
+    }
+
+    fun deleteBgHistoryItem(id: String) {
+        bgRemover.deleteHistoryItem(id)
+        if (_activeBgItem.value?.id == id) {
+            _activeBgItem.value = bgRemover.history.value.firstOrNull()
+        }
+    }
+
+    fun saveBgResultToGallery(item: BgRemovedImageItem) {
+        viewModelScope.launch {
+            val res = bgRemover.saveResultToGallery(item)
+            showToast(res.getOrElse { it.localizedMessage ?: "Gagal menyimpan gambar" })
+        }
+    }
+
+    fun shareBgResult(item: BgRemovedImageItem) {
+        val share = bgRemover.buildShareIntent(item)
+        if (share != null) {
+            val chooser = Intent.createChooser(share, "Bagikan gambar PNG").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { getApplication<Application>().startActivity(chooser) }
+        }
+    }
+
+    fun sendBgResultToDocument(item: BgRemovedImageItem) {
+        viewModelScope.launch {
+            val added = docRepo.appendLocalImageFile(item.resultPath, caption = "${item.sourceName} (No BG)")
+            if (added != null) {
+                _docStudioSubTab.value = 0
+                showToast("Gambar ditambahkan ke draft Dokumen")
+            } else {
+                showToast("File hasil tidak ditemukan")
+            }
+        }
     }
 
     fun showToast(msg: String) {

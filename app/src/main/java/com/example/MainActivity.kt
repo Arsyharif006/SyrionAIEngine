@@ -59,6 +59,7 @@ import com.example.ui.components.CookieSwitcherPopover
 import com.example.ui.components.DownloadLinkSheet
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.ChatAiScreen
+import com.example.ui.screens.DocumentStudioScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MusicLibraryScreen
@@ -168,6 +169,14 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val isInspectingLink by viewModel.isInspectingLink.collectAsStateWithLifecycle()
     val inspectedLinkInfo by viewModel.inspectedLinkInfo.collectAsStateWithLifecycle()
 
+    val docStudioSubTab by viewModel.docStudioSubTab.collectAsStateWithLifecycle()
+    val docDraft by viewModel.docDraft.collectAsStateWithLifecycle()
+    val documents by viewModel.documents.collectAsStateWithLifecycle()
+    val bgHistory by viewModel.bgHistory.collectAsStateWithLifecycle()
+    val activeBgItem by viewModel.activeBgItem.collectAsStateWithLifecycle()
+    val isGeneratingDocument by viewModel.isGeneratingDocument.collectAsStateWithLifecycle()
+    val isRemovingBg by viewModel.isRemovingBg.collectAsStateWithLifecycle()
+
     val watchItems by viewModel.watchItems.collectAsStateWithLifecycle()
     val selectedWatchPlugin by viewModel.selectedWatchPlugin.collectAsStateWithLifecycle()
     val isWatchLoading by viewModel.isWatchLoading.collectAsStateWithLifecycle()
@@ -235,7 +244,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onOpenNowPlaying = { viewModel.navigateTo(AppTab.NOW_PLAYING) },
                 onTogglePlayPause = { viewModel.audioPlayer.togglePlayPause() },
                 onNextTrack = { viewModel.audioPlayer.playNext() },
-                onStopPlayback = { viewModel.stopMusicPlayback() }
+                onStopPlayback = { viewModel.stopMusicPlayback() },
+                onOpenDocumentStudio = { subTab -> viewModel.openDocumentStudio(subTab) }
             )
 
             AppTab.CHAT_AI -> ChatAiScreen(
@@ -379,6 +389,44 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onBack = { viewModel.navigateBack() },
                 onExportDownload = { viewModel.exportDownloadToGalleryOrMusic(it) },
                 onDeleteDownload = { viewModel.extractorRepo.deleteDownload(it) }
+            )
+
+            AppTab.DOKUMEN -> DocumentStudioScreen(
+                selectedTabIndex = docStudioSubTab,
+                draft = docDraft,
+                documents = documents,
+                bgHistory = bgHistory,
+                activeBgItem = activeBgItem,
+                isGeneratingDocument = isGeneratingDocument,
+                isRemovingBg = isRemovingBg,
+                onBack = { viewModel.navigateBack() },
+                onSelectSubTab = { viewModel.setDocumentStudioSubTab(it) },
+                onPickMediaForDocument = { viewModel.importMediaToDocumentDraft(it) },
+                onDraftTitleChange = { viewModel.docRepo.updateDraftTitle(it) },
+                onDraftDescriptionChange = { viewModel.docRepo.updateDraftDescription(it) },
+                onSelectFormat = { viewModel.docRepo.setDraftFormat(it) },
+                onRotatePage = { id, deg -> viewModel.rotateDocumentPage(id, deg) },
+                onMovePage = { id, dir -> viewModel.moveDocumentPage(id, dir) },
+                onRemovePage = { id -> viewModel.removeDocumentPage(id) },
+                onRemoveBgForPage = { id, mode, sens -> viewModel.removeBgForDocumentPage(id, mode, sens) },
+                onClearDraft = { viewModel.docRepo.clearDraft() },
+                onGenerateDocument = { viewModel.generateCurrentDocument() },
+                onOpenDocument = { viewModel.openGeneratedDocument(it) },
+                onShareDocument = { viewModel.shareGeneratedDocument(it) },
+                onSaveDocumentToDownloads = { viewModel.saveDocumentToDownloads(it) },
+                onLoadDocumentToDraft = {
+                    viewModel.docRepo.loadDocumentIntoDraft(it)
+                    viewModel.setDocumentStudioSubTab(0)
+                    viewModel.showToast("Draft dimuat. Atur rotasi lalu buat ulang.")
+                },
+                onDeleteDocument = { viewModel.docRepo.deleteDocument(it) },
+                onUploadImageForBgRemoval = { uri, mode, sens -> viewModel.removeBackgroundFromUri(uri, mode, sens) },
+                onReprocessBgItem = { item, mode, sens -> viewModel.reprocessBgItem(item, mode, sens) },
+                onSelectBgItem = { viewModel.selectBgHistoryItem(it) },
+                onSaveBgToGallery = { viewModel.saveBgResultToGallery(it) },
+                onShareBgResult = { viewModel.shareBgResult(it) },
+                onSendBgToDocument = { viewModel.sendBgResultToDocument(it) },
+                onDeleteBgHistoryItem = { viewModel.deleteBgHistoryItem(it) }
             )
 
             AppTab.TONTON -> WatchScreen(
