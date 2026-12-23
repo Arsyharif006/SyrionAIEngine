@@ -20,6 +20,12 @@ val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Medium),
 )
 
+val SyrionBrandFontFamily = FontFamily(
+    Font(R.font.orbitron, FontWeight.Normal),
+    Font(R.font.orbitron, FontWeight.SemiBold),
+    Font(R.font.orbitron, FontWeight.Bold),
+)
+
 val BunnyTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = PlusJakartaSansFamily,

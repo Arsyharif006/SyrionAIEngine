@@ -574,9 +574,7 @@ private fun BubbleSizeSettingCard(
                         painter = painterResource(id = R.drawable.syrion_logo),
                         contentDescription = "Preview bubble Syrion",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .size(previewLogoSize)
-                            .clip(CircleShape)
+                        modifier = Modifier.size(previewLogoSize)
                     )
                     Text("Idle (Logo)", style = MaterialTheme.typography.labelSmall, color = BunnyTextSecondary)
                 }

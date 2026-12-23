@@ -22,8 +22,14 @@ data class MusicCommandPlan(
 
 object VoiceCommandParser {
 
+    private const val WAKE_PREFIX = """(?:hai|hay|hey|hei|halo|hello|helo|hi|ai|oke|ok|oy|oi|eh)"""
+    private const val WAKE_NAMES_WITH_PREFIX =
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|si\s*rion|seri\s*on|serion|serian|sirian|seriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirin|syrien|siriyon|siriyun|siren|sarion|cireon|sirio)"""
+    private const val WAKE_NAMES_CLIPPED =
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|si\s*rion|seri\s*on|shirien|shirion|shyrion|siriyon|siriyun)"""
+
     private val WAKE_REGEX = Regex(
-        """\b(?:hai|hey|halo|hello|hi|oke|ok|oy|eh)[\s,.:;!?-]+(?:syrion|sirion|syirion|shirien|shirion|shyrion|shirin|syrien|serion|serian|sirian|cerion|suryon|cyrion|syrian|siri\s*on|siriyon|siren|sarion|cireon)\b[\s,.:;!?-]*(.*)""",
+        """(?:(?:^|\b)$WAKE_PREFIX[\s,.:;!?-]+$WAKE_NAMES_WITH_PREFIX|(?:^|[\s,.:;!?-])$WAKE_NAMES_CLIPPED)\b[\s,.:;!?-]*(.*)""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
 

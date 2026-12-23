@@ -297,48 +297,15 @@ fun NowPlayingScreen(
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("player_back_button")
                         ) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier.testTag("player_back_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                                    contentDescription = "Tutup",
-                                    tint = BunnyWhite
-                                )
-                            }
-
-                            Surface(
-                                onClick = onStopPlayback,
-                                shape = RoundedCornerShape(20.dp),
-                                color = Color(0x38FF5468),
-                                border = BorderStroke(1.dp, Color(0xAAFF6A7A)),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("player_stop_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Stop,
-                                        contentDescription = "Matikan musik",
-                                        tint = BunnyWhite,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Matikan",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = BunnyWhite
-                                    )
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Tutup",
+                                tint = BunnyWhite
+                            )
                         }
                     }
 

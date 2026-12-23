@@ -46,6 +46,25 @@ private const val IOS_YT_UA =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 private const val ANDROID_VR_YT_UA =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+private const val ANDROID_YT_UA =
+    "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+private const val ANDROID_MUSIC_YT_UA =
+    "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip"
+
+private fun userAgentForStreamUrl(url: String): String {
+    if (url.contains("manifest.googlevideo.com", ignoreCase = true)) return IOS_YT_UA
+    if (url.contains("googlevideo.com", ignoreCase = true)) {
+        return when {
+            url.contains("c=IOS", ignoreCase = true) -> IOS_YT_UA
+            url.contains("c=ANDROID_MUSIC", ignoreCase = true) -> ANDROID_MUSIC_YT_UA
+            url.contains("c=ANDROID_VR", ignoreCase = true) -> ANDROID_VR_YT_UA
+            url.contains("c=ANDROID", ignoreCase = true) -> ANDROID_YT_UA
+            url.contains("c=WEB", ignoreCase = true) || url.contains("c=TVHTML5", ignoreCase = true) -> DESKTOP_WEB_UA
+            else -> ANDROID_VR_YT_UA
+        }
+    }
+    return DESKTOP_WEB_UA
+}
 
 data class AudioPlaybackState(
     val currentTrack: MusicTrack? = null,
@@ -100,11 +119,7 @@ class BunnyAudioPlayer(private val context: Context) {
             .addInterceptor { chain ->
                 val orig = chain.request()
                 val url = orig.url.toString()
-                val ua = when {
-                    url.contains("manifest.googlevideo.com", ignoreCase = true) -> IOS_YT_UA
-                    url.contains("googlevideo.com", ignoreCase = true) -> ANDROID_VR_YT_UA
-                    else -> DESKTOP_WEB_UA
-                }
+                val ua = userAgentForStreamUrl(url)
                 val builder = orig.newBuilder().header("User-Agent", ua)
                 if (url.contains("bilivideo.", true) ||
                     url.contains("akamaized.net", true) ||
@@ -112,6 +127,8 @@ class BunnyAudioPlayer(private val context: Context) {
                     url.contains("hdslb.com", true)
                 ) {
                     builder.header("Referer", "https://www.bilibili.com/")
+                } else if (url.contains("googlevideo.com", true)) {
+                    builder.header("Referer", "https://www.youtube.com/")
                 }
                 chain.proceed(builder.build())
             }
@@ -340,7 +357,8 @@ class BunnyAudioPlayer(private val context: Context) {
 
             if (source.contains(".m3u8", ignoreCase = true) ||
                 source.contains("manifest.googlevideo.com", ignoreCase = true) ||
-                source.contains("soundcloud.cloud", ignoreCase = true)
+                source.contains("soundcloud.cloud", ignoreCase = true) ||
+                source.contains("sndcdn.com/playlist", ignoreCase = true)
             ) {
                 itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
             }

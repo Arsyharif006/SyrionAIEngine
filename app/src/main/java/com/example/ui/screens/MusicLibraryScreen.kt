@@ -149,7 +149,7 @@ fun MusicLibraryScreen(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Lagu, 1 = Playlist
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var sortAlpha by remember { mutableStateOf(true) }
+    var sortAlpha by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var playlistPickerTrack by remember { mutableStateOf<MusicTrack?>(null) }
 
@@ -908,8 +908,7 @@ fun MusicLibraryScreen(
                             onOpenNowPlaying = onOpenNowPlaying,
                             onTogglePlayPause = onTogglePlayPause,
                             onPrevious = onPrevious,
-                            onNext = onNext,
-                            onStop = onStopPlayback
+                            onNext = onNext
                         )
                     }
                 }

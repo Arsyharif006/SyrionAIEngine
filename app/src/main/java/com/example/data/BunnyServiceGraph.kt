@@ -176,7 +176,7 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
         withContext(Dispatchers.Main) {
             audioPlayer.setQueueAndPlay(target, activeQueue, awaitExternalResolve = true)
         }
-        var resolved = withTimeoutOrNull(14_000L) {
+        var resolved = withTimeoutOrNull(16_000L) {
             musicRepo.resolvePlayableTrack(target)
         } ?: target
         if (audioPlayer.state.value.currentTrack?.id != target.id) return

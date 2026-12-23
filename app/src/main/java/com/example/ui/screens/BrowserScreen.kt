@@ -107,10 +107,25 @@ import com.example.ui.theme.SyrionMidnightAccent
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 
-private val MOBILE_UA =
+private const val FALLBACK_MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
-private val DESKTOP_UA =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+private const val FALLBACK_CHROME_VERSION = "134.0.0.0"
+
+private fun resolveUserAgent(context: android.content.Context, desktopMode: Boolean): String {
+    val defaultUa = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
+    val chromeVer = Regex("""Chrome/([0-9.]+)""").find(defaultUa)?.groupValues?.getOrNull(1)
+        ?: FALLBACK_CHROME_VERSION
+    if (desktopMode) {
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+    }
+    if (defaultUa.isBlank()) return FALLBACK_MOBILE_UA
+    // Keep exact Chromium build for Cloudflare Turnstile/Sec-CH-UA parity while removing WebView "; wv" token for Google OAuth
+    return defaultUa
+        .replace("; wv)", ")")
+        .replace(Regex("""Version/[0-9.]+\s*"""), "")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+}
 
 private val AD_DOMAINS = listOf(
     "doubleclick.net",
@@ -125,11 +140,22 @@ private val AUTH_ALLOWLIST_HOSTS = listOf(
     "apis.google.com",
     "ssl.gstatic.com",
     "www.gstatic.com",
+    "gstatic.com",
+    "googleusercontent.com",
     "challenges.cloudflare.com",
+    "cloudflare.com",
     "auth0.com",
     "openai.com",
     "chatgpt.com",
     "claude.ai",
+    "anthropic.com",
+    "hcaptcha.com",
+    "recaptcha.net",
+    "arkoselabs.com",
+    "funcaptcha.com",
+    "stripe.com",
+    "appleid.apple.com",
+    "login.microsoftonline.com",
     "pinterest.com"
 )
 
@@ -145,11 +171,13 @@ fun BrowserScreen(
     desktopMode: Boolean,
     adBlockEnabled: Boolean,
     detectedVideoUrl: String?,
+    navigationSeq: Int = 0,
     commandSeq: Int,
     lastCommand: String,
     showUrlBar: Boolean,
     onToggleUrlBar: (Boolean) -> Unit,
     onPageUpdated: (String, String) -> Unit,
+    onPopupPageUpdated: (String) -> Unit = {},
     onVideoDetected: (String) -> Unit,
     onNavigateUrl: (String) -> Unit,
     onSelectTab: (String) -> Unit,
@@ -160,18 +188,20 @@ fun BrowserScreen(
     onAskAiAboutPage: (title: String, url: String, snippet: String, autoPrompt: String?) -> Unit,
     onBackHome: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var urlInput by remember(url, activeTabId) { mutableStateOf(url) }
     var renderResetKey by remember { mutableIntStateOf(0) }
     var useSoftwareLayer by remember { mutableStateOf(false) }
-    var lastRequestedUrl by remember(activeTabId) { mutableStateOf(url) }
+    var lastLoadedNavSeq by remember(activeTabId, renderResetKey) { mutableIntStateOf(navigationSeq) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
 
     var showAiPageSheet by remember { mutableStateOf(false) }
     var extractedPageSnippet by remember { mutableStateOf("") }
 
     val closePopupWebView: () -> Unit = {
+        CookieManager.getInstance().flush()
         popupWebView?.let { p ->
             runCatching {
                 p.stopLoading()
@@ -201,7 +231,18 @@ fun BrowserScreen(
     LaunchedEffect(commandSeq) {
         if (commandSeq > 0) {
             when (lastCommand) {
-                "RELOAD" -> webViewRef?.reload()
+                "RELOAD" -> {
+                    CookieManager.getInstance().flush()
+                    webViewRef?.reload()
+                }
+                "RESET_SESSION" -> {
+                    CookieManager.getInstance().flush()
+                    webViewRef?.let { wv ->
+                        wv.clearCache(true)
+                        lastLoadedNavSeq = navigationSeq
+                        wv.loadUrl(url)
+                    }
+                }
                 "BACK" -> if (webViewRef?.canGoBack() == true) webViewRef?.goBack()
                 "OPEN_AI_SHEET" -> {
                     val wv = webViewRef
@@ -221,17 +262,20 @@ fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(url, activeTabId) {
-        val wv = webViewRef
-        if (wv != null && url != lastRequestedUrl && wv.url != url) {
-            lastRequestedUrl = url
+    LaunchedEffect(navigationSeq, activeTabId) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (navigationSeq != lastLoadedNavSeq) {
+            lastLoadedNavSeq = navigationSeq
+            if (lastCommand == "RESET_SESSION") {
+                wv.clearCache(true)
+            }
             wv.loadUrl(url)
         }
     }
 
     LaunchedEffect(desktopMode) {
         webViewRef?.settings?.apply {
-            userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
+            userAgentString = resolveUserAgent(context, desktopMode)
             useWideViewPort = true
             loadWithOverviewMode = desktopMode
         }
@@ -483,7 +527,29 @@ fun BrowserScreen(
                             attachPopupHandlers = { targetPopup ->
                                 targetPopup.webChromeClient = object : WebChromeClient() {
                                     override fun onCloseWindow(window: WebView?) {
-                                        post { closePopupWebView() }
+                                        post {
+                                            CookieManager.getInstance().flush()
+                                            val parentUrlBeforeClose = webViewRef?.url.orEmpty()
+                                            closePopupWebView()
+                                            val wv = webViewRef ?: return@post
+                                            wv.postDelayed({
+                                                val current = wv.url.orEmpty().lowercase()
+                                                if (current == parentUrlBeforeClose.lowercase() &&
+                                                    (current.contains("/login") ||
+                                                        current.contains("/signin") ||
+                                                        current.contains("/auth") ||
+                                                        current.contains("/oauth"))
+                                                ) {
+                                                    CookieManager.getInstance().flush()
+                                                    val resetTarget = activeSite?.url ?: wv.url
+                                                    if (!resetTarget.isNullOrBlank()) {
+                                                        wv.loadUrl(resetTarget)
+                                                    } else {
+                                                        wv.reload()
+                                                    }
+                                                }
+                                            }, 450L)
+                                        }
                                     }
 
                                     override fun onCreateWindow(
@@ -496,6 +562,7 @@ fun BrowserScreen(
                                             setBackgroundColor(android.graphics.Color.WHITE)
                                             configureAuthWebView(this, desktopMode)
                                         }
+                                        closePopupWebView()
                                         attachPopupHandlers(child)
                                         popupWebView = child
                                         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
@@ -508,10 +575,62 @@ fun BrowserScreen(
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
-                                    ): Boolean = handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
+                                    ): Boolean {
+                                        CookieManager.getInstance().flush()
+                                        return handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
+                                    }
+
+                                    override fun onPageStarted(view: WebView?, newUrl: String?, favicon: Bitmap?) {
+                                        CookieManager.getInstance().flush()
+                                        if (!newUrl.isNullOrBlank()) {
+                                            onPopupPageUpdated(newUrl)
+                                        }
+                                    }
+
+                                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                        CookieManager.getInstance().flush()
+                                        if (!url.isNullOrBlank()) {
+                                            onPopupPageUpdated(url)
+                                        }
+                                    }
 
                                     override fun onPageFinished(view: WebView?, newUrl: String?) {
                                         CookieManager.getInstance().flush()
+                                        if (!newUrl.isNullOrBlank()) {
+                                            onPopupPageUpdated(newUrl)
+                                            // If an OAuth popup lands directly on the main site home without calling window.close()
+                                            val siteDomain = activeSite?.domain
+                                            val lower = newUrl.lowercase()
+                                            if (siteDomain != null &&
+                                                lower.contains(siteDomain, ignoreCase = true) &&
+                                                !lower.contains("/api/auth") &&
+                                                !lower.contains("/oauth") &&
+                                                !lower.contains("/login") &&
+                                                !lower.contains("/signin") &&
+                                                !lower.contains("/callback") &&
+                                                !lower.contains("accounts.google.com")
+                                            ) {
+                                                view?.postDelayed({
+                                                    if (popupWebView == targetPopup) {
+                                                        CookieManager.getInstance().flush()
+                                                        closePopupWebView()
+                                                        webViewRef?.loadUrl(newUrl)
+                                                    }
+                                                }, 400L)
+                                            }
+                                        }
+                                    }
+
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): WebResourceResponse? {
+                                        val reqUrl = request?.url?.toString().orEmpty()
+                                        val isAuthPath = AUTH_ALLOWLIST_HOSTS.any { reqUrl.contains(it, ignoreCase = true) }
+                                        if (adBlockEnabled && !isAuthPath && AD_DOMAINS.any { reqUrl.contains(it, ignoreCase = true) }) {
+                                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
                                     }
                                 }
                             }
@@ -531,6 +650,7 @@ fun BrowserScreen(
                                         setBackgroundColor(android.graphics.Color.WHITE)
                                         configureAuthWebView(this, desktopMode)
                                     }
+                                    closePopupWebView()
                                     attachPopupHandlers(popup)
                                     popupWebView = popup
                                     val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
@@ -548,21 +668,30 @@ fun BrowserScreen(
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
-                                ): Boolean = handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
+                                ): Boolean {
+                                    CookieManager.getInstance().flush()
+                                    return handleSpecialAuthUrl(context, view, request?.url?.toString().orEmpty())
+                                }
 
                                 override fun onPageStarted(view: WebView?, newUrl: String?, favicon: Bitmap?) {
+                                    CookieManager.getInstance().flush()
                                     if (!newUrl.isNullOrBlank()) {
-                                        lastRequestedUrl = newUrl
                                         onPageUpdated(newUrl, view?.title.orEmpty())
                                     }
                                 }
 
+                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                    CookieManager.getInstance().flush()
+                                    if (!url.isNullOrBlank()) {
+                                        onPageUpdated(url, view?.title.orEmpty())
+                                    }
+                                }
+
                                 override fun onPageFinished(view: WebView?, newUrl: String?) {
+                                    CookieManager.getInstance().flush()
                                     if (!newUrl.isNullOrBlank()) {
-                                        lastRequestedUrl = newUrl
                                         onPageUpdated(newUrl, view?.title.orEmpty())
                                     }
-                                    CookieManager.getInstance().flush()
                                     view?.evaluateJavascript(
                                         """
                                         (function(){
@@ -615,7 +744,7 @@ fun BrowserScreen(
                                 }
                             }
 
-                            lastRequestedUrl = url
+                            lastLoadedNavSeq = navigationSeq
                             loadUrl(url)
                             webViewRef = this
                         }
@@ -807,12 +936,14 @@ fun BrowserScreen(
                             Icon(Icons.Outlined.Close, contentDescription = "Tutup jendela login", tint = BunnyWhite)
                         }
                     }
-                    AndroidView(
-                        factory = { activePopup },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
+                    key(activePopup) {
+                        AndroidView(
+                            factory = { activePopup },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -868,6 +999,8 @@ private fun configureAuthWebView(webView: WebView, desktopMode: Boolean) {
     val cm = CookieManager.getInstance()
     cm.setAcceptCookie(true)
     cm.setAcceptThirdPartyCookies(webView, true)
+    webView.isFocusable = true
+    webView.isFocusableInTouchMode = true
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
@@ -879,7 +1012,7 @@ private fun configureAuthWebView(webView: WebView, desktopMode: Boolean) {
         javaScriptCanOpenWindowsAutomatically = true
         setSupportMultipleWindows(true)
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
+        userAgentString = resolveUserAgent(webView.context, desktopMode)
         useWideViewPort = true
         loadWithOverviewMode = desktopMode
     }

@@ -552,8 +552,7 @@ fun OnlineMusicScreen(
                         onOpenNowPlaying = onOpenNowPlaying,
                         onTogglePlayPause = onTogglePlayPause,
                         onPrevious = onPrevious,
-                        onNext = onNext,
-                        onStop = onStopPlayback
+                        onNext = onNext
                     )
                 }
             }
@@ -705,7 +704,11 @@ private fun OnlineSearchRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${track.artist} · ${formatOnlineDuration(track.durationMs)}",
+                text = if (track.durationMs > 0L) {
+                    "${track.artist} · ${formatOnlineDuration(track.durationMs)}"
+                } else {
+                    track.artist
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = BunnyTextSecondary,
                 maxLines = 1,

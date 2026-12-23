@@ -8,6 +8,7 @@ data class CookieSession(
     val displayName: String,
     val accountEmail: String,
     val cookieHeader: String,
+    val originCookies: Map<String, String> = emptyMap(),
     val lastUsedMillis: Long = System.currentTimeMillis(),
     val isActive: Boolean = false
 )

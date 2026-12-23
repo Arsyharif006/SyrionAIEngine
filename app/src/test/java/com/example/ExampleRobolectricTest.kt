@@ -39,12 +39,13 @@ class ExampleRobolectricTest {
   fun `cookie vault defaults bubble menu cleanly with zero pre-seeded sessions`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val vault = CookieVaultManager(context)
+    assertEquals(listOf("youtube", "chatgpt", "claude", "github", "reddit"), vault.sites.value.map { it.id })
     val bubbleIds = vault.sites.value.filter { it.showInBubble }.map { it.id }
-    assertEquals(listOf("youtube", "facebook", "chatgpt", "claude"), bubbleIds)
+    assertEquals(listOf("youtube", "chatgpt", "claude", "github"), bubbleIds)
     assertTrue(vault.sites.value.all { it.sessions.isEmpty() && it.activeSessionId == null })
 
-    vault.toggleShowInBubble("instagram")
-    assertTrue(vault.sites.value.first { it.id == "instagram" }.showInBubble)
+    vault.toggleShowInBubble("reddit")
+    assertTrue(vault.sites.value.first { it.id == "reddit" }.showInBubble)
 
     vault.addCustomSite("Perplexity", "https://perplexity.ai", showInBubble = true)
     val added = vault.sites.value.first { it.name == "Perplexity" }
@@ -95,10 +96,16 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `default library starts empty and supports manual additions`() {
+  fun `default library starts with curated popular tracks in popularity order and supports additions`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = OnlineMusicRepository(context)
-    assertTrue(repo.libraryTracks.value.isEmpty())
+    val initialTracks = repo.libraryTracks.value
+    assertEquals(OnlineMusicRepository.curatedPopularStarterTracks().size, initialTracks.size)
+    assertEquals("Die With A Smile", initialTracks.first().title)
+    assertEquals("APT.", initialTracks[1].title)
+    assertEquals("BIRDS OF A FEATHER", initialTracks[2].title)
+    assertTrue(initialTracks.any { it.title == "Satu Bulan" && it.artist == "Bernadya" })
+    assertTrue(initialTracks.all { it.durationMs >= 60_000L && it.id.startsWith("sp_") })
     assertTrue(repo.playlists.value.isEmpty())
 
     val customTrack = com.example.model.MusicTrack(
@@ -110,11 +117,11 @@ class ExampleRobolectricTest {
       artworkUrl = "https://i.scdn.co/image/test"
     )
     repo.addOrUpdateTrack(customTrack)
-    assertEquals(1, repo.libraryTracks.value.size)
-    assertEquals("Another Life", repo.libraryTracks.value.first().title)
+    assertEquals(initialTracks.size + 1, repo.libraryTracks.value.size)
+    assertEquals("Another Life", repo.libraryTracks.value.first { it.id == customTrack.id }.title)
 
     repo.toggleLikeOrAddTrack(customTrack)
-    assertTrue(repo.libraryTracks.value.first().isLiked)
+    assertTrue(repo.libraryTracks.value.first { it.id == customTrack.id }.isLiked)
   }
 
   @Test
@@ -369,6 +376,33 @@ class ExampleRobolectricTest {
     assertEquals("In Another Life", musicPlan?.query)
     assertTrue(com.example.assistant.VoiceCommandParser.parseHeuristicMusicCommand("mainkan game Mobile Legends") == null)
 
+    val wakeSiriOn = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hai Siri on")
+    assertTrue(wakeSiriOn.triggered)
+    assertEquals("", wakeSiriOn.trailingCommand)
+
+    val wakeClippedSiriOn = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("Siri on putar lagu Satu Bulan")
+    assertTrue(wakeClippedSiriOn.triggered)
+    assertEquals("putar lagu Satu Bulan", wakeClippedSiriOn.trailingCommand)
+
+    val wakeSiriOm = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hay siri om buka youtube")
+    assertTrue(wakeSiriOm.triggered)
+    assertEquals("buka youtube", wakeSiriOm.trailingCommand)
+
+    assertTrue(!com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("polisi bunyi siren keras").triggered)
+
+    // Verify circular PCM ring buffer preserves wrapped tail in chronological order
+    val ring = shortArrayOf(10, 20, 30, 40, 50)
+    val bytes = com.example.assistant.SyrionVoiceAssistant.copyRingTailToPcmLeBytes(
+      ring = ring,
+      writeIdx = 2, // newest two elements are index 0 (10) and index 1 (20); oldest is index 2 (30)
+      sampleCount = 4 // expect 40, 50, 10, 20
+    )
+    val bb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    assertEquals(40.toShort(), bb.short)
+    assertEquals(50.toShort(), bb.short)
+    assertEquals(10.toShort(), bb.short)
+    assertEquals(20.toShort(), bb.short)
+
     val aiRaw = """
       Baik, saya buka Instagram ke tab Reels untukmu.
       [[ACTION: {"app":"Instagram","search":"","tab":"Reels","chat":""}]]
@@ -519,5 +553,161 @@ class ExampleRobolectricTest {
     vm.stopMusicPlayback()
     assertEquals(null, vm.playbackState.value.currentTrack)
     assertEquals(com.example.model.AppTab.HOME, vm.currentTab.value)
+  }
+
+  @Test
+  fun `spotify charts, spotify embed html, apple rss, kuwo, and diacritic matching parse accurately`() {
+    val spChartsJson = """
+      {"chartEntryViewResponses":[
+        {"displayChart":{"chartMetadata":{"entityType":"TRACK"}},"entries":[
+          {"trackMetadata":{"trackUri":"spotify:track:7so0lgd0zP2Sbgs2d7a1SZ","trackName":"Die With A Smile","artists":[{"name":"Lady Gaga"},{"name":"Bruno Mars"}],"displayImageUri":"https://i.scdn.co/image/test1"}},
+          {"trackMetadata":{"trackUri":"spotify:track:5vNRhkKd0yEAg8suGBpjeY","trackName":"APT.","artists":[{"name":"ROSÉ"},{"name":"Bruno Mars"}],"displayImageUri":"https://i.scdn.co/image/test2"}}
+        ]}
+      ]}
+    """.trimIndent()
+    val chartTracks = OnlineMusicRepository.parseSpotifyChartsResponse(spChartsJson)
+    assertEquals(2, chartTracks.size)
+    assertEquals("sp_7so0lgd0zP2Sbgs2d7a1SZ", chartTracks[0].id)
+    assertEquals("Lady Gaga, Bruno Mars", chartTracks[0].artist)
+
+    val embedHtml = """
+      <html><head></head><body>
+      <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{
+        "name":"Die With A Smile","title":"Die With A Smile","duration":251667,
+        "artists":[{"name":"Lady Gaga"},{"name":"Bruno Mars"}],
+        "visualIdentity":{"image":[
+          {"url":"https://image-cdn-ak.spotifycdn.com/image/small","maxWidth":64},
+          {"url":"https://image-cdn-ak.spotifycdn.com/image/large","maxWidth":640}
+        ]}
+      }}}}}}</script></body></html>
+    """.trimIndent()
+    val embedTrack = OnlineMusicRepository.parseSpotifyEmbedTrackHtml(embedHtml, "7so0lgd0zP2Sbgs2d7a1SZ")
+    assertEquals("sp_7so0lgd0zP2Sbgs2d7a1SZ", embedTrack?.id)
+    assertEquals("Die With A Smile", embedTrack?.title)
+    assertEquals("Lady Gaga, Bruno Mars", embedTrack?.artist)
+    assertEquals(251_667L, embedTrack?.durationMs)
+    assertEquals("https://image-cdn-ak.spotifycdn.com/image/large", embedTrack?.artworkUrl)
+
+    val appleRssJson = """
+      {"feed":{"results":[
+        {"id":"1828560360","name":"Stuck","artistName":"LANY","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"},
+        {"id":"9999","name":"Stuck (Karaoke Version)","artistName":"Karaoke Band","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/y/100x100bb.jpg"}
+      ]}}
+    """.trimIndent()
+    val appleTracks = OnlineMusicRepository.parseAppleRssChartResponse(appleRssJson, genreLabel = "Indonesia Top", limit = 20)
+    assertEquals(1, appleTracks.size)
+    assertEquals("am_1828560360", appleTracks[0].id)
+    assertEquals("https://is1-ssl.mzstatic.com/image/thumb/x/600x600bb.jpg", appleTracks[0].artworkUrl)
+
+    val kuwoJson = """
+      {"abslist":[
+        {"MUSICRID":"MUSIC_79134500","SONGNAME":"Blinding Lights","ARTIST":"The Weeknd","ALBUM":"After Hours","DURATION":"200","web_albumpic_short":"120/test.jpg","MINFO":"level:ff,bitrate:2000,format:flac,size:20.0Mb"},
+        {"MUSICRID":"MUSIC_99999999","SONGNAME":"Blinding Lights (Live Acoustic Cover)","ARTIST":"Cover Act","DURATION":"210","web_albumpic_short":""}
+      ]}
+    """.trimIndent()
+    val kuwoTracks = com.example.data.MusicStreamProviders.parseKuwoSearchResults(kuwoJson, allowVariants = false)
+    assertEquals(1, kuwoTracks.size)
+    assertEquals("kw_79134500", kuwoTracks[0].id)
+    assertEquals(200_000L, kuwoTracks[0].durationMs)
+
+    val biliRoseJson = """
+      {"data":{"result":[
+        {"bvid":"BV1oVUxzuEcV","title":"ROSE Bruno Mars - APT. (Official Audio)","author":"ROSE_Official","duration":"02:54","pic":"//i0.hdslb.com/rose.jpg"}
+      ]}}
+    """.trimIndent()
+    val biliRose = OnlineMusicRepository.parseAndScoreBilibiliSearch(
+      jsonBody = biliRoseJson,
+      targetTitle = "APT.",
+      targetArtist = "ROSÉ, Bruno Mars",
+      expectedDurationMs = 169_917L
+    )
+    assertEquals(1, biliRose.size)
+    assertEquals("bili_BV1oVUxzuEcV", biliRose.first().id)
+
+    val scRoseJson = """
+      {"collection":[
+        {"id":55501,"title":"APT. - ROSE & Bruno Mars","policy":"ALLOW","duration":170500,"artwork_url":"https://i1.sndcdn.com/rose-large.jpg","user":{"username":"Bruno Mars"},"media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/55501/stream/hls","format":{"protocol":"hls","mime_type":"audio/mp4"}}]}}
+      ]}
+    """.trimIndent()
+    val scRose = OnlineMusicRepository.parseAndScoreSoundCloudSearch(
+      jsonBody = scRoseJson,
+      targetTitle = "APT.",
+      targetArtist = "ROSÉ, Bruno Mars",
+      expectedDurationMs = 169_917L
+    )
+    assertEquals(1, scRose.size)
+    assertEquals("sc_55501", scRose.first().id)
+  }
+
+  @Test
+  fun `cookie vault handles __Host- and __Secure- prefixes, auth subdomains, and session downgrade guards`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val vault = CookieVaultManager(context)
+
+    // 1. Auth subdomain routing maps OpenAI auth -> ChatGPT and Anthropic auth -> Claude
+    assertEquals("chatgpt", vault.findSiteForUrl("https://auth.openai.com/u/login/identifier")?.id)
+    assertEquals("chatgpt", vault.findSiteForUrl("https://chatgpt.com/api/auth/session")?.id)
+    assertEquals("claude", vault.findSiteForUrl("https://accounts.anthropic.com/oauth/authorize")?.id)
+    assertEquals("claude", vault.findSiteForUrl("https://claude.ai/new")?.id)
+    assertEquals(null, vault.findSiteForUrl("https://notchatgpt.com/"))
+
+    // 2. Cookie parsing preserves '=' padding inside JWT/Base64 token values
+    val parsed = CookieVaultManager.parseCookiePairs(
+      "__Host-next-auth.csrf-token=tok==; __Secure-next-auth.session-token=jwt.abc==; sessionKey=sk-ant-sid01-xyz=="
+    )
+    assertEquals("tok==", parsed["__Host-next-auth.csrf-token"])
+    assertEquals("jwt.abc==", parsed["__Secure-next-auth.session-token"])
+    assertEquals("sk-ant-sid01-xyz==", parsed["sessionKey"])
+
+    // 3. RFC 6265bis Set-Cookie formatting: __Host- MUST NOT have Domain=, __Secure- MUST have Secure
+    val hostCookies = CookieVaultManager.buildSetCookieStrings(
+      originUrl = "https://chatgpt.com",
+      apexDomain = "chatgpt.com",
+      name = "__Host-next-auth.csrf-token",
+      value = "csrf123",
+      allowDomainScope = true
+    )
+    assertEquals(listOf("__Host-next-auth.csrf-token=csrf123; Path=/; Secure"), hostCookies)
+    assertTrue(hostCookies.none { it.contains("Domain=", ignoreCase = true) })
+
+    val secureCookies = CookieVaultManager.buildSetCookieStrings(
+      originUrl = "https://chatgpt.com",
+      apexDomain = "chatgpt.com",
+      name = "__Secure-next-auth.session-token",
+      value = "sess_tok",
+      allowDomainScope = true
+    )
+    assertEquals(
+      listOf("__Secure-next-auth.session-token=sess_tok; Domain=.chatgpt.com; Path=/; Secure"),
+      secureCookies
+    )
+
+    // 4. Clear strings include Secure & expiry, and omit Domain= for __Host-
+    val clearHost = CookieVaultManager.buildClearCookieStrings(
+      name = "__Host-next-auth.csrf-token",
+      domains = listOf("chatgpt.com"),
+      isHttps = true
+    )
+    assertTrue(clearHost.any { it.contains("Max-Age=0") && it.contains("; Secure") })
+    assertTrue(clearHost.none { it.contains("Domain=", ignoreCase = true) })
+
+    val clearSecure = CookieVaultManager.buildClearCookieStrings(
+      name = "__Secure-next-auth.session-token",
+      domains = listOf("chatgpt.com", "openai.com"),
+      isHttps = true
+    )
+    assertTrue(clearSecure.any { it.contains("Domain=.chatgpt.com") && it.contains("; Secure") })
+
+    // 5. Strong auth cookie detection ignores Cloudflare/CSRF pre-login noise
+    assertTrue(!CookieVaultManager.hasStrongSessionCookie("claude", "__cf_bm=abc; cf_clearance=xyz"))
+    assertTrue(CookieVaultManager.hasStrongSessionCookie("claude", "__cf_bm=abc; sessionKey=sk-ant-demo"))
+    assertTrue(!CookieVaultManager.hasStrongSessionCookie("chatgpt", "__Host-next-auth.csrf-token=abc; oai-did=123"))
+    assertTrue(
+      CookieVaultManager.hasStrongSessionCookie(
+        siteId = "chatgpt",
+        combinedHeader = "__Secure-next-auth.session-token.0=part0",
+        originCookies = mapOf("https://chatgpt.com" to "__Secure-next-auth.session-token.0=part0")
+      )
+    )
   }
 }

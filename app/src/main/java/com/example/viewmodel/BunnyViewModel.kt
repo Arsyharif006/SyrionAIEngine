@@ -124,6 +124,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val _detectedVideoUrl = MutableStateFlow<String?>(null)
     val detectedVideoUrl: StateFlow<String?> = _detectedVideoUrl.asStateFlow()
 
+    private val _browserNavigationSeq = MutableStateFlow(0)
+    val browserNavigationSeq: StateFlow<Int> = _browserNavigationSeq.asStateFlow()
+
     private val _browserCommandSeq = MutableStateFlow(0)
     val browserCommandSeq: StateFlow<Int> = _browserCommandSeq.asStateFlow()
     var lastBrowserCommand: String = ""
@@ -302,21 +305,29 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         _browserTitle.value = tab.title
         _detectedVideoUrl.value = tab.detectedVideoUrl
         _activeSite.value = tab.activeSiteId?.let { id -> sites.value.find { it.id == id } }
-            ?: sites.value.find { tab.url.contains(it.domain, ignoreCase = true) }
+            ?: cookieVault.findSiteForUrl(tab.url)
     }
 
-    fun openSiteInBrowser(site: SiteShortcut) {
+    fun openSiteInBrowser(site: SiteShortcut, forceResetSession: Boolean = false) {
+        val latestSite = sites.value.find { it.id == site.id } ?: site
+        cookieVault.ensureActiveSessionLoaded(latestSite.id)
+
         val existing = _browserTabs.value.firstOrNull {
-            it.activeSiteId == site.id || it.url.contains(site.domain, ignoreCase = true)
+            it.activeSiteId == latestSite.id || cookieVault.urlBelongsToSite(it.url, latestSite)
         }
         val targetTab = if (existing != null) {
-            existing.copy(url = site.url, title = site.name, activeSiteId = site.id, detectedVideoUrl = null)
+            existing.copy(
+                url = latestSite.url,
+                title = latestSite.name,
+                activeSiteId = latestSite.id,
+                detectedVideoUrl = null
+            )
         } else {
             BrowserTab(
                 id = "tab_${UUID.randomUUID().toString().take(8)}",
-                title = site.name,
-                url = site.url,
-                activeSiteId = site.id
+                title = latestSite.name,
+                url = latestSite.url,
+                activeSiteId = latestSite.id
             )
         }
         _browserTabs.value = if (existing != null) {
@@ -324,7 +335,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _browserTabs.value + targetTab
         }
+        lastBrowserCommand = if (forceResetSession) "RESET_SESSION" else ""
         syncActiveTabState(targetTab)
+        _browserNavigationSeq.value = _browserNavigationSeq.value + 1
         _cookiePopoverSite.value = null
         _overlayMode.value = OverlayMode.HIDDEN
         navigateTo(AppTab.BROWSER)
@@ -338,7 +351,10 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "https://www.google.com/search?q=${java.net.URLEncoder.encode(url, "UTF-8")}"
         }
-        val matchedSite = sites.value.find { clean.contains(it.domain, ignoreCase = true) }
+        val matchedSite = cookieVault.findSiteForUrl(clean)
+        if (matchedSite != null) {
+            cookieVault.ensureActiveSessionLoaded(matchedSite.id)
+        }
         val updatedTab = if (openInNewTab) {
             val fresh = BrowserTab(
                 id = "tab_${UUID.randomUUID().toString().take(8)}",
@@ -361,7 +377,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             _browserTabs.value = _browserTabs.value.map { if (it.id == modified.id) modified else it }
             modified
         }
+        lastBrowserCommand = ""
         syncActiveTabState(updatedTab)
+        _browserNavigationSeq.value = _browserNavigationSeq.value + 1
         _overlayMode.value = OverlayMode.HIDDEN
         navigateTo(AppTab.BROWSER)
     }
@@ -374,10 +392,12 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             id = "tab_${UUID.randomUUID().toString().take(8)}",
             title = title,
             url = url,
-            activeSiteId = sites.value.find { url.contains(it.domain, ignoreCase = true) }?.id
+            activeSiteId = cookieVault.findSiteForUrl(url)?.id
         )
         _browserTabs.value = _browserTabs.value + newTab
+        lastBrowserCommand = ""
         syncActiveTabState(newTab)
+        _browserNavigationSeq.value = _browserNavigationSeq.value + 1
     }
 
     fun switchBrowserTab(tabId: String) {
@@ -394,7 +414,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                 url = "https://www.google.com/"
             )
             _browserTabs.value = listOf(reset)
+            lastBrowserCommand = ""
             syncActiveTabState(reset)
+            _browserNavigationSeq.value = _browserNavigationSeq.value + 1
             return
         }
         val idx = currentList.indexOfFirst { it.id == tabId }
@@ -441,22 +463,36 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             _cookiePopoverSite.value = null
             if (ok) {
                 val updatedSite = sites.value.find { it.id == siteId }
-                if (currentTab.value == AppTab.BROWSER && _activeSite.value?.id == siteId) {
-                    _activeSite.value = updatedSite
-                    sendBrowserCommand("RELOAD")
-                } else if (updatedSite != null) {
-                    openSiteInBrowser(updatedSite)
+                if (updatedSite != null) {
+                    openSiteInBrowser(updatedSite, forceResetSession = true)
                 }
                 showToast("Sesi ${updatedSite?.name.orEmpty()} diganti lewat cookie")
             }
         }
     }
 
+    fun startFreshSiteLogin(siteId: String) {
+        viewModelScope.launch {
+            cookieVault.prepareFreshLoginSession(siteId)
+            _cookiePopoverSite.value = null
+            val updatedSite = sites.value.find { it.id == siteId }
+            if (updatedSite != null) {
+                openSiteInBrowser(updatedSite, forceResetSession = true)
+                showToast("Browser bersih siap login akun ${updatedSite.name} baru")
+            }
+        }
+    }
+
     fun saveCurrentBrowserSession(siteId: String, name: String, email: String) {
         viewModelScope.launch {
-            cookieVault.saveNewSessionFromLiveWebView(siteId, name, email, _browserUrl.value)
-            _cookiePopoverSite.value = sites.value.find { it.id == siteId }
-            showToast("Sesi cookie disimpan")
+            val saved = cookieVault.saveNewSessionFromLiveWebView(siteId, name, email, _browserUrl.value)
+            val updatedSite = sites.value.find { it.id == siteId }
+            _cookiePopoverSite.value = updatedSite
+            if (saved) {
+                showToast("Sesi cookie ${updatedSite?.name.orEmpty()} disimpan")
+            } else {
+                showToast("Belum ada cookie login ${updatedSite?.name.orEmpty()}. Login di browser dulu.")
+            }
         }
     }
 
@@ -479,9 +515,16 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Situs dihapus")
     }
 
+    fun onAuthPopupPageUpdated(popupUrl: String) {
+        val matchingSite = cookieVault.findSiteForUrl(popupUrl) ?: _activeSite.value
+        if (matchingSite != null) {
+            cookieVault.captureCurrentWebViewCookies(matchingSite.id, popupUrl)
+        }
+    }
+
     fun onBrowserPageUpdated(url: String, title: String) {
         val activeId = _activeBrowserTabId.value
-        val matchingSite = sites.value.find { url.contains(it.domain, ignoreCase = true) }
+        val matchingSite = cookieVault.findSiteForUrl(url)
         val looksLikeVideoPage = url.contains("youtube.com/watch", true) ||
             url.contains("youtube.com/shorts", true) ||
             url.contains("youtu.be/", true) ||
@@ -612,7 +655,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             awaitExternalResolve = true
         )
         activePlayJob = viewModelScope.launch {
-            var resolved = withTimeoutOrNull(14_000L) {
+            var resolved = withTimeoutOrNull(16_000L) {
                 musicRepo.resolvePlayableTrack(track)
             } ?: track
 

@@ -14,6 +14,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.text.Normalizer
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.coroutineContext
@@ -97,7 +98,8 @@ object MusicStreamProviders {
         url: String,
         userAgent: String = JIOSAAVN_WEB_UA,
         referer: String? = null,
-        cookie: String? = null
+        cookie: String? = null,
+        minTotalBytes: Long = 520_000L
     ): Boolean {
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return false
@@ -105,7 +107,8 @@ object MusicStreamProviders {
         return runCatching {
             val isManifest = url.contains(".m3u8", ignoreCase = true) ||
                 url.contains("manifest.googlevideo.com", ignoreCase = true) ||
-                url.contains("soundcloud.cloud", ignoreCase = true)
+                url.contains("soundcloud.cloud", ignoreCase = true) ||
+                url.contains("sndcdn.com/playlist", ignoreCase = true)
             val reqBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
@@ -125,6 +128,16 @@ object MusicStreamProviders {
                 if (isManifest) {
                     val snippet = resp.body?.string()?.take(256).orEmpty().trimStart()
                     return@use snippet.startsWith("#EXTM3U") || cType.contains("mpegurl")
+                }
+                if (minTotalBytes > 0L) {
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    val totalFromRange = Regex("""/(\d+)$""").find(contentRange)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    val totalBytes = totalFromRange ?: if (resp.code == 200) {
+                        resp.header("Content-Length")?.toLongOrNull()
+                    } else null
+                    if (totalBytes != null && totalBytes > 0L && totalBytes < minTotalBytes) {
+                        return@use false
+                    }
                 }
                 val bytesRead = resp.body?.byteStream()?.use { input ->
                     val buf = ByteArray(64)
@@ -274,14 +287,14 @@ object MusicStreamProviders {
         if (candidates.isEmpty()) return null
 
         val normTitle = normalizeLoose(title)
-        val normArtist = normalizeLoose(firstArtist)
+        val artistTokens = splitArtistTokens(artist)
         val best = candidates
             .firstOrNull { cand ->
                 val ct = normalizeLoose(cand.title)
                 val ca = normalizeLoose(cand.artist)
                 val titleOk = normTitle.isBlank() || ct.contains(normTitle) || normTitle.contains(ct)
-                val artistOk = normArtist.isBlank() || ca.contains(normArtist) || normArtist.contains(ca)
-                val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 22_000L
+                val artistOk = artistTokens.isEmpty() || artistTokens.any { tok -> ca.contains(tok) || tok.contains(ca) }
+                val durOk = expectedDurationMs <= 30_000L || abs(cand.durationMs - expectedDurationMs) <= 25_000L
                 titleOk && artistOk && durOk
             } ?: return null
 
@@ -556,12 +569,177 @@ object MusicStreamProviders {
         }
     }
 
-    private fun normalizeLoose(raw: String): String =
-        raw.lowercase()
+    fun findKuwoBestMatch(
+        http: OkHttpClient,
+        title: String,
+        artist: String,
+        expectedDurationMs: Long
+    ): MusicTrack? {
+        val candidates = findKuwoCandidates(http, title, artist, expectedDurationMs, limit = 3)
+        for (cand in candidates) {
+            val rid = cand.id.removePrefix("kw_")
+            val mp3Url = resolveKuwoStreamUrl(http, rid) ?: continue
+            if (verifyPlayableStreamUrl(http, mp3Url, userAgent = JIOSAAVN_WEB_UA, minTotalBytes = 550_000L)) {
+                return cand.copy(streamUrl = mp3Url)
+            }
+        }
+        return null
+    }
+
+    fun findKuwoCandidates(
+        http: OkHttpClient,
+        title: String,
+        artist: String,
+        expectedDurationMs: Long,
+        limit: Int = 3
+    ): List<MusicTrack> {
+        val firstArtist = artist.split(",", "&").firstOrNull()?.trim().orEmpty()
+        val allowVariants = OnlineMusicRepository.isLikelyNonOriginalVariant("$title $artist")
+        val queries = listOfNotNull(
+            "$title $firstArtist".trim().takeIf { it.isNotBlank() },
+            title.trim().takeIf { it.isNotBlank() && firstArtist.isNotBlank() }
+        ).distinct()
+
+        val normTitle = normalizeLoose(title)
+        val artistTokens = splitArtistTokens(artist)
+        val scored = mutableListOf<Pair<Int, MusicTrack>>()
+
+        for (q in queries) {
+            if (scored.isNotEmpty()) break
+            val hits = searchKuwoTracks(http, q, limit = 8, allowVariants = allowVariants)
+            for (cand in hits) {
+                val ct = normalizeLoose(cand.title)
+                val ca = normalizeLoose(cand.artist)
+                val titleExact = normTitle.isNotBlank() && ct == normTitle
+                val titleOk = normTitle.isBlank() || titleExact || ct.contains(normTitle) || normTitle.contains(ct)
+                if (!titleOk) continue
+                val artistOk = artistTokens.isEmpty() || artistTokens.any { tok -> ca.contains(tok) || ct.contains(tok) }
+                if (!artistOk) continue
+
+                var score = if (titleExact) 30 else 16
+                if (expectedDurationMs > 30_000L && cand.durationMs > 30_000L) {
+                    val diffSec = abs(cand.durationMs - expectedDurationMs) / 1000L
+                    if (diffSec > 25L) continue
+                    score += when {
+                        diffSec <= 5L -> 35
+                        diffSec <= 12L -> 20
+                        else -> 8
+                    }
+                }
+                scored.add(score to cand)
+            }
+        }
+        return scored.sortedByDescending { it.first }.map { it.second }.distinctBy { it.id }.take(limit)
+    }
+
+    fun searchKuwoTracks(
+        http: OkHttpClient,
+        query: String,
+        limit: Int = 8,
+        allowVariants: Boolean = false
+    ): List<MusicTrack> {
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val url =
+            "https://search.kuwo.cn/r.s?all=$encoded&ft=music&rformat=json&encoding=utf8&rn=$limit&vipver=1"
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", JIOSAAVN_WEB_UA)
+                .header("Accept", "application/json, text/plain, */*")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                parseKuwoSearchResults(resp.body?.string().orEmpty(), allowVariants).take(limit)
+            }
+        }.onFailure { e ->
+            Log.w(PROVIDERS_TAG, "Kuwo search failed for $query", e)
+        }.getOrDefault(emptyList())
+    }
+
+    fun parseKuwoSearchResults(rawBody: String, allowVariants: Boolean = false): List<MusicTrack> {
+        if (rawBody.isBlank()) return emptyList()
+        val out = mutableListOf<MusicTrack>()
+        runCatching {
+            // Kuwo returns JS-style single-quoted JSON occasionally
+            val normalizedJson = rawBody.trim().replace("'", "\"")
+            val root = JSONObject(normalizedJson)
+            val absList = root.optJSONArray("abslist") ?: return emptyList()
+            for (i in 0 until absList.length()) {
+                val item = absList.optJSONObject(i) ?: continue
+                val rid = item.optString("MUSICRID", "").removePrefix("MUSIC_").trim()
+                val title = decodeKuwoText(item.optString("SONGNAME", "").ifBlank { item.optString("NAME", "") })
+                if (rid.isBlank() || title.isBlank()) continue
+                val durSec = item.optString("DURATION", "0").toLongOrNull() ?: 0L
+                if (durSec < 60L) continue
+                val artist = decodeKuwoText(item.optString("ARTIST", "").ifBlank { "Artis" })
+                if (!allowVariants && OnlineMusicRepository.isLikelyNonOriginalVariant("$title $artist")) {
+                    continue
+                }
+                val album = decodeKuwoText(item.optString("ALBUM", ""))
+                val picRaw = item.optString("hts_MVPIC", "")
+                    .ifBlank { item.optString("web_albumpic_short", "") }
+                val artworkUrl = when {
+                    picRaw.startsWith("http", ignoreCase = true) -> picRaw
+                    picRaw.isNotBlank() && !picRaw.contains("/") -> ""
+                    else -> ""
+                }
+                out.add(
+                    MusicTrack(
+                        id = "kw_$rid",
+                        title = title,
+                        artist = artist,
+                        album = album.ifBlank { "Studio Audio" },
+                        durationMs = durSec * 1000L,
+                        artworkUrl = artworkUrl,
+                        streamUrl = "",
+                        genre = "Official",
+                        audioSpec = "Studio MP3 · Full",
+                        isHiRes = true
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun resolveKuwoStreamUrl(http: OkHttpClient, kuwoRid: String): String? {
+        if (kuwoRid.isBlank()) return null
+        val rid = kuwoRid.removePrefix("kw_").removePrefix("MUSIC_")
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://antiserver.kuwo.cn/anti.s?type=convert_url&rid=MUSIC_$rid&format=mp3&response=url")
+                .header("User-Agent", JIOSAAVN_WEB_UA)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val url = resp.body?.string().orEmpty().trim()
+                url.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                    ?.replace("http://", "https://")
+            }
+        }.getOrNull()
+    }
+
+    private fun decodeKuwoText(raw: String): String = decodeHtmlEntities(
+        raw.replace("&nbsp;", " ")
+            .replace("\\u0026", ", ")
+            .replace("\\\\u0026", ", ")
+            .replace("###", ", ")
+    )
+
+    private fun splitArtistTokens(artist: String): List<String> =
+        artist.split(",", "&", "feat.", "ft.", " x ", "×")
+            .map { normalizeLoose(it) }
+            .filter { it.length >= 2 }
+
+    private fun normalizeLoose(raw: String): String {
+        val stripped = Normalizer.normalize(raw, Normalizer.Form.NFD)
+            .replace(Regex("""\p{Mn}+"""), "")
+        return stripped.lowercase()
             .replace(Regex("""\s*[\(\[][^)\]]*[\)\]]"""), " ")
             .replace(Regex("""[^a-z0-9\s]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
+    }
 
     private fun decodeHtmlEntities(raw: String): String = raw
         .replace("&quot;", "\"")
@@ -569,5 +747,6 @@ object MusicStreamProviders {
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
         .trim()
 }

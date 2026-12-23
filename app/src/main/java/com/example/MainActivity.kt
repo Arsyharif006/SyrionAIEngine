@@ -21,14 +21,21 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +69,7 @@ import com.example.ui.screens.VideosScreen
 import com.example.ui.screens.WatchScreen
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorderBright
+import com.example.ui.theme.BunnyGreenReady
 import com.example.ui.theme.BunnyTLTheme
 import com.example.ui.theme.BunnyWhite
 import com.example.viewmodel.BunnyViewModel
@@ -139,6 +147,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val browserUrl by viewModel.browserUrl.collectAsStateWithLifecycle()
     val browserTitle by viewModel.browserTitle.collectAsStateWithLifecycle()
     val detectedVideoUrl by viewModel.detectedVideoUrl.collectAsStateWithLifecycle()
+    val browserNavigationSeq by viewModel.browserNavigationSeq.collectAsStateWithLifecycle()
     val browserCommandSeq by viewModel.browserCommandSeq.collectAsStateWithLifecycle()
     val activePageContext by viewModel.activePageContext.collectAsStateWithLifecycle()
 
@@ -331,11 +340,13 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 desktopMode = prefs.desktopUserAgent,
                 adBlockEnabled = prefs.adBlockEnabled,
                 detectedVideoUrl = detectedVideoUrl,
+                navigationSeq = browserNavigationSeq,
                 commandSeq = browserCommandSeq,
                 lastCommand = viewModel.lastBrowserCommand,
                 showUrlBar = showBrowserUrlBar,
                 onToggleUrlBar = { showBrowserUrlBar = it },
                 onPageUpdated = { u, t -> viewModel.onBrowserPageUpdated(u, t) },
+                onPopupPageUpdated = { u -> viewModel.onAuthPopupPageUpdated(u) },
                 onVideoDetected = { viewModel.onWebViewVideoStreamDetected(it) },
                 onNavigateUrl = { viewModel.openUrlInBrowser(it) },
                 onSelectTab = { viewModel.switchBrowserTab(it) },
@@ -449,10 +460,11 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             onGoHomeClick = { viewModel.navigateTo(AppTab.HOME) },
             onOpenDownloadsClick = { viewModel.navigateTo(AppTab.DOWNLOADS) },
             onSaveSessionClick = {
-                val target = activeSite ?: sites.firstOrNull()
+                val target = activeSite ?: viewModel.cookieVault.findSiteForUrl(browserUrl)
                 if (target != null) {
-                    viewModel.cookieVault.captureCurrentWebViewCookies(target.id, browserUrl)
-                    viewModel.showToast("Cookie ${target.name} disimpan")
+                    viewModel.saveCurrentBrowserSession(target.id, "${target.name} Sesi", target.domain)
+                } else {
+                    viewModel.showToast("Buka situs login dulu untuk menyimpan cookie")
                 }
             },
             onAiPageClick = {
@@ -470,7 +482,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onSelectSite = { viewModel.showCookiePopover(it) },
                 onSelectSession = { sessionId -> viewModel.switchCookieSession(site.id, sessionId) },
                 onSaveNewSession = { name, email -> viewModel.saveCurrentBrowserSession(site.id, name, email) },
-                onDeleteSession = { sessionId -> viewModel.deleteCookieSession(site.id, sessionId) }
+                onDeleteSession = { sessionId -> viewModel.deleteCookieSession(site.id, sessionId) },
+                onStartFreshLogin = { viewModel.startFreshSiteLogin(site.id) }
             )
         }
 
@@ -483,6 +496,45 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 viewModel.startDownload(info, type, label, stream, size, lyrics)
             }
         )
+
+        // Sleek Foreground Voice Wake Status Pill
+        AnimatedVisibility(
+            visible = voiceAssistantState.isAwaitingCommand,
+            enter = fadeIn(tween(180)) + slideInVertically(
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
+            ) { -it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = 12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xF204060B),
+                border = BorderStroke(1.dp, BunnyGreenReady),
+                shadowElevation = 12.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GraphicEq,
+                        contentDescription = "Syrion Voice Aktif",
+                        tint = BunnyGreenReady,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = voiceAssistantState.statusBadge.ifBlank { "Syrion aktif · Katakan perintah..." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BunnyWhite
+                    )
+                }
+            }
+        }
 
         // Sleek Floating Toast Pill
         AnimatedVisibility(

@@ -103,6 +103,7 @@ import com.example.ui.theme.BunnySurfaceHighlight
 import com.example.ui.theme.BunnyTextPrimary
 import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
+import com.example.ui.theme.SyrionBrandFontFamily
 import com.example.ui.theme.SyrionElectricBlue
 import com.example.ui.theme.SyrionMidnightAccent
 
@@ -186,14 +187,19 @@ fun HomeScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.syrion_logo),
-                    contentDescription = "Logo Syrion",
+                    contentDescription = "Logo SYRION",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.size(50.dp)
                 )
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Syrion",
-                        style = MaterialTheme.typography.headlineMedium,
+                        text = "SYRION",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontFamily = SyrionBrandFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 21.sp,
+                            letterSpacing = 3.5.sp
+                        ),
                         color = BunnyWhite
                     )
                     Row(
@@ -455,7 +461,7 @@ fun HomeScreen(
                             ) {
                                 IconButton(
                                     onClick = {
-                                        sites.firstOrNull { it.isLoggedIn }?.let { onLongPressSite(it) }
+                                        (sites.firstOrNull { it.isLoggedIn } ?: sites.firstOrNull())?.let { onLongPressSite(it) }
                                     },
                                     modifier = Modifier.testTag("home_cookie_quick_btn")
                                 ) {

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -1218,7 +1219,8 @@ fun CookieSwitcherPopover(
     onSelectSite: (SiteShortcut) -> Unit,
     onSelectSession: (String) -> Unit,
     onSaveNewSession: (String, String) -> Unit,
-    onDeleteSession: (String) -> Unit
+    onDeleteSession: (String) -> Unit,
+    onStartFreshLogin: () -> Unit = {}
 ) {
     var manageMode by remember { mutableStateOf(false) }
     var showAddSessionDialog by remember { mutableStateOf(false) }
@@ -1289,7 +1291,7 @@ fun CookieSwitcherPopover(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = site.name,
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -1303,29 +1305,36 @@ fun CookieSwitcherPopover(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Surface(
                                         onClick = { manageMode = !manageMode },
                                         shape = RoundedCornerShape(20.dp),
                                         color = if (manageMode) BunnyWhite else Color(0xFF101014),
-                                        border = BorderStroke(1.dp, Color(0xFF3C3C46))
-                                    ) {
-                                        Text(
-                                            text = if (manageMode) "Selesai" else "Kelola",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = if (manageMode) BunnyBlack else BunnyWhite,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                                        )
-                                    }
-                                    Surface(
-                                        onClick = { showAddSessionDialog = true },
-                                        shape = CircleShape,
-                                        color = Color(0xFF101014),
                                         border = BorderStroke(1.dp, Color(0xFF3C3C46)),
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = if (manageMode) "Selesai" else "Kelola",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = if (manageMode) BunnyBlack else BunnyWhite,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { showAddSessionDialog = true },
+                                        modifier = Modifier.testTag("cookie_save_session_btn")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF101014))
+                                                .border(1.dp, Color(0xFF3C3C46), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
                                             Icon(Icons.Outlined.Refresh, contentDescription = "Simpan sesi baru", tint = BunnyWhite, modifier = Modifier.size(18.dp))
                                         }
                                     }
@@ -1334,17 +1343,17 @@ fun CookieSwitcherPopover(
 
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.heightIn(max = 270.dp),
+                                modifier = Modifier.heightIn(max = 250.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(vertical = 2.dp)
                             ) {
                                 if (site.sessions.isEmpty()) {
                                     item {
                                         Text(
-                                            text = "Belum ada sesi tersimpan. Buka situs lalu ketuk ↻ untuk menyimpan sesi login saat ini.",
+                                            text = "Belum ada sesi tersimpan. Login di browser atau ketuk Login Akun Baru di bawah, lalu ketuk ↻ untuk menyimpan.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = BunnyTextSecondary,
-                                            modifier = Modifier.padding(vertical = 12.dp)
+                                            modifier = Modifier.padding(vertical = 10.dp)
                                         )
                                     }
                                 } else {
@@ -1406,6 +1415,36 @@ fun CookieSwitcherPopover(
                                             }
                                         }
                                     }
+                                }
+                            }
+
+                            Surface(
+                                onClick = onStartFreshLogin,
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xFF121218),
+                                border = BorderStroke(1.dp, Color(0xFF383844)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cookie_fresh_login_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PersonAdd,
+                                        contentDescription = null,
+                                        tint = BunnyWhite,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Login Akun ${site.name} Baru",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = BunnyWhite
+                                    )
                                 }
                             }
                         }
