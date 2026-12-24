@@ -534,16 +534,7 @@ object LockedVoiceGuard {
                             )
                         )
                     } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        if (!anyPartialOrBegin && !hadAnyPartialAcrossLocales) {
-                            retryOrFinish(
-                                ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
-                                    error,
-                                    "OnDeviceSpeechRecognizer tidak membaca buffer (kode $error)"
-                                )
-                            )
-                        } else {
-                            retryOrFinish(ExtraAudioTranscribeOutcome.NoMatch(error))
-                        }
+                        retryOrFinish(ExtraAudioTranscribeOutcome.NoMatch(error))
                     } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_NETWORK ||
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
@@ -562,13 +553,6 @@ object LockedVoiceGuard {
                     if (matches.isNotEmpty()) {
                         preferredOnDeviceLocale = localeTag
                         finishOnce(ExtraAudioTranscribeOutcome.Success(matches))
-                    } else if (!anyPartialOrBegin && !hadAnyPartialAcrossLocales) {
-                        retryOrFinish(
-                            ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
-                                SpeechRecognizer.ERROR_NO_MATCH,
-                                "OnDeviceSpeechRecognizer mengembalikan hasil kosong"
-                            )
-                        )
                     } else {
                         retryOrFinish(ExtraAudioTranscribeOutcome.NoMatch(SpeechRecognizer.ERROR_NO_MATCH))
                     }

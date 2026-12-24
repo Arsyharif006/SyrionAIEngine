@@ -454,6 +454,19 @@ class SpeakerVerificationEngine(private val context: Context) {
         _lastVerificationResult.value = null
     }
 
+    fun maybeAppendWakeTemplate(pcm: ShortArray): Boolean {
+        val current = _ownerProfile.value ?: return false
+        if (!current.isValid || current.wakeTemplates.size >= 3) return false
+        val tmpl = extractWakeFbankTemplate(pcm)
+        if (tmpl.size < 8) return false
+        val updated = current.copy(wakeTemplates = current.wakeTemplates + listOf(tmpl))
+        return runCatching {
+            persistProfileToFile(updated)
+            _ownerProfile.value = updated
+            true
+        }.getOrDefault(false)
+    }
+
     private fun ensureSessionLocked(): OrtSession {
         ortSession?.let { return it }
         if (!isValidOnnxFile(modelFile)) {
@@ -773,7 +786,9 @@ class SpeakerVerificationEngine(private val context: Context) {
         }
 
         /**
-         * Subsequence Cosine DTW similarity [0f..1f] between an incoming utterance and saved wake templates.
+         * Subsequence Cosine DTW similarity [0f..1f] between an incoming utterance and saved wake templates,
+         * anchored to the leading portion of the utterance with temporal-span gating so short bursts
+         * or mid-sentence casual speech cannot trigger falsely.
          */
         fun matchEnrolledWakePhrase(pcm: ShortArray, profile: OwnerVoiceProfile): Float {
             if (profile.wakeTemplates.isEmpty()) return 0f
@@ -783,7 +798,9 @@ class SpeakerVerificationEngine(private val context: Context) {
             var best = 0f
             for (tmpl in profile.wakeTemplates) {
                 if (tmpl.size < 6 || tmpl.size > maxAllowedTemplateFrames) continue
-                val sim = subsequenceDtwCosineSimilarity(tmpl, probeSeq)
+                val leadingLimit = (tmpl.size * 2.0f + 22f).toInt().coerceAtLeast(probeSeq.size.coerceAtMost(tmpl.size + 18))
+                val queryWindow = if (probeSeq.size > leadingLimit) probeSeq.subList(0, leadingLimit) else probeSeq
+                val sim = subsequenceDtwCosineSimilarity(tmpl, queryWindow)
                 if (sim > best) best = sim
             }
             return best
@@ -794,14 +811,16 @@ class SpeakerVerificationEngine(private val context: Context) {
             val m = query.size
             if (n < 4 || m < 4) return 0f
 
-            // DP table: best cumulative cosine distance normalized per step along subsequence of query
+            // DP table: track cumulative distance, step count, and start column so matched span is bounded.
             val inf = Float.POSITIVE_INFINITY
             var prev = FloatArray(m) { j ->
                 1f - cosineSimilarity(template[0], query[j])
             }
             var prevLen = IntArray(m) { 1 }
+            var prevStart = IntArray(m) { j -> j }
             var cur = FloatArray(m)
             var curLen = IntArray(m)
+            var curStart = IntArray(m)
 
             for (i in 1 until n) {
                 val tVec = template[i]
@@ -809,23 +828,32 @@ class SpeakerVerificationEngine(private val context: Context) {
                     val cost = 1f - cosineSimilarity(tVec, query[j])
                     var bestCost = prev[j]
                     var bestSteps = prevLen[j]
+                    var bestStart = prevStart[j]
                     if (j > 0 && prev[j - 1] < bestCost) {
                         bestCost = prev[j - 1]
                         bestSteps = prevLen[j - 1]
+                        bestStart = prevStart[j - 1]
                     }
                     if (j > 0 && cur[j - 1] < bestCost) {
                         bestCost = cur[j - 1]
                         bestSteps = curLen[j - 1]
+                        bestStart = curStart[j - 1]
                     }
                     cur[j] = if (bestCost.isFinite()) bestCost + cost else inf
                     curLen[j] = bestSteps + 1
+                    curStart[j] = bestStart
                 }
                 val tmpC = prev; prev = cur; cur = tmpC
                 val tmpL = prevLen; prevLen = curLen; curLen = tmpL
+                val tmpS = prevStart; prevStart = curStart; curStart = tmpS
             }
 
+            val minSpan = (n * 0.52f).toInt().coerceAtLeast(4)
+            val maxSpan = (n * 2.20f).toInt().coerceAtLeast(minSpan)
             var bestAvgDist = inf
             for (j in 0 until m) {
+                val span = j - prevStart[j] + 1
+                if (span < minSpan || span > maxSpan) continue
                 val steps = prevLen[j].coerceAtLeast(1)
                 val avg = prev[j] / steps.toFloat()
                 if (avg < bestAvgDist) bestAvgDist = avg

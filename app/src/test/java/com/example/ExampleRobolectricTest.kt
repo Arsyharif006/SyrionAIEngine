@@ -2334,6 +2334,20 @@ class ExampleRobolectricTest {
     )
     val filteredSim = com.example.assistant.SpeakerVerificationEngine.matchEnrolledWakePhrase(wakeShort, filteredProfile)
     assertTrue("Expected short wake template to match strongly even alongside long template, got $filteredSim", filteredSim >= com.example.assistant.SpeakerVerificationEngine.WAKE_DTW_THRESHOLD)
+
+    // Tiny short burst (< 52% of template length) is rejected by DTW temporal-span gating
+    val tinyQuery = wakeTmplShort.take(10)
+    assertEquals(0f, com.example.assistant.SpeakerVerificationEngine.subsequenceDtwCosineSimilarity(wakeTmplShort, tinyQuery), 0.001f)
+
+    // Legacy profile auto-hydrates wake templates from verified wake utterances (up to 3)
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val hydrateEngine = com.example.assistant.SpeakerVerificationEngine(context)
+    hydrateEngine.deleteEnrolledProfile()
+    assertTrue(hydrateEngine.saveEnrolledProfile(listOf(dummyVec), "Pemilik Legacy").isSuccess)
+    assertEquals(0, hydrateEngine.ownerProfile.value?.wakeTemplates?.size)
+    assertTrue(hydrateEngine.maybeAppendWakeTemplate(wakeShort))
+    assertEquals(1, hydrateEngine.ownerProfile.value?.wakeTemplates?.size)
+    hydrateEngine.deleteEnrolledProfile()
   }
 
   @Test

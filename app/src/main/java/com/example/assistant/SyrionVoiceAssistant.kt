@@ -814,13 +814,15 @@ class SyrionVoiceAssistant(
         val verifiedLiveWindowActive = verifiedLiveCommandFallback &&
             nowMs < ownerVerifiedUntilMs &&
             nowMs < awaitingCommandUntilMs
-        val useAudioGuardLoop = isVoiceLockEnforced() &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            extraAudioSourceSupported &&
-            !verifiedLiveWindowActive
+        val useAudioGuardLoop = !verifiedLiveWindowActive && canUseSingleUtteranceAudioGuard()
 
         if (useAudioGuardLoop) {
-            LockedVoiceGuard.warmUpOnDeviceLocaleSupport(appContext)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                extraAudioSourceSupported &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+            ) {
+                LockedVoiceGuard.warmUpOnDeviceLocaleSupport(appContext)
+            }
             if (currentMode != ListenMode.LOCKED_AUDIO_GUARD) {
                 pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
                 pendingRestartRunnable = null
@@ -1491,11 +1493,12 @@ class SyrionVoiceAssistant(
         )
 
         val profile = verifier.ownerProfile.value
-        val wakeTemplateMatched = if (!alreadyAwaitingBefore && profile != null && profile.wakeTemplates.isNotEmpty()) {
-            SpeakerVerificationEngine.matchEnrolledWakePhrase(agcUtterance, profile) >= SpeakerVerificationEngine.WAKE_DTW_THRESHOLD
+        val wakeScore = if (!alreadyAwaitingBefore && profile != null && profile.wakeTemplates.isNotEmpty()) {
+            SpeakerVerificationEngine.matchEnrolledWakePhrase(agcUtterance, profile)
         } else {
-            false
+            0f
         }
+        val wakeTemplateMatched = wakeScore >= SpeakerVerificationEngine.WAKE_DTW_THRESHOLD
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             extraAudioSourceSupported &&
@@ -1541,13 +1544,17 @@ class SyrionVoiceAssistant(
                     val waitFinish = Object()
                     var handled = false
                     var openCommandWindow = false
+                    var shouldHydrateTemplate = false
                     mainHandler.post {
                         try {
                             if (shouldRun && !isPausedForExternalMic.get()) {
                                 ownerVerifiedUntilMs = System.currentTimeMillis() + 12_000L
                                 val candOutcome = handleTranscriptCandidates(res.candidates, isFinal = true)
                                 val awaiting = System.currentTimeMillis() < awaitingCommandUntilMs
-                                if (!candOutcome.dispatched && (awaiting || wakeTemplateMatched)) {
+                                if (!candOutcome.dispatched && awaiting) {
+                                    shouldHydrateTemplate = true
+                                    openCommandWindow = true
+                                } else if (!candOutcome.dispatched && wakeScore >= 0.54f) {
                                     openCommandWindow = true
                                 } else {
                                     if (!candOutcome.dispatched) {
@@ -1580,6 +1587,9 @@ class SyrionVoiceAssistant(
                             waitFinish.wait(60L)
                         }
                     }
+                    if (shouldHydrateTemplate && profile != null && profile.wakeTemplates.size < 3) {
+                        verifier.maybeAppendWakeTemplate(agcUtterance)
+                    }
                     if (openCommandWindow) {
                         openVerifiedCommandBubbleFromGuard(
                             pct = pct,
@@ -1609,30 +1619,49 @@ class SyrionVoiceAssistant(
                 }
                 is ExtraAudioTranscribeOutcome.UnsupportedOrAudioError -> {
                     extraAudioSourceSupported = false
-                    // Switch cleanly to verified live command window or single-mic serialized wake mode below
+                    // Continue below using offline acoustic wake template match
                 }
             }
         }
 
-        // OnDevice EXTRA_AUDIO_SOURCE unavailable: if owner's wake template matched or already awaiting,
-        // open the authenticated command bubble and let live SpeechRecognizer capture the command cleanly.
-        extraAudioSourceSupported = false
-        if (!alreadyAwaitingBefore && !wakeTemplateMatched) {
-            vadRunning.set(false)
-            currentMode = ListenMode.STOPPED
-            mainHandler.post {
-                if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
-                    evaluateListenMode()
-                }
-            }
+        // Universal acoustic wake path (works on Android <= 12 or when OnDeviceSpeechRecognizer isn't installed):
+        // Owner already verified >= 60%; check enrolled wake phrase DTW before opening command bubble.
+        if (alreadyAwaitingBefore || wakeTemplateMatched) {
+            openVerifiedCommandBubbleFromGuard(
+                pct = pct,
+                verificationNote = ver.reason,
+                useLiveSttFallback = true
+            )
             return
         }
 
-        openVerifiedCommandBubbleFromGuard(
-            pct = pct,
-            verificationNote = ver.reason,
-            useLiveSttFallback = true
-        )
+        // Keep LOCKED_AUDIO_GUARD running silently on casual speech when acoustic wake templates exist
+        if (profile != null && profile.wakeTemplates.isNotEmpty()) {
+            _state.value = _state.value.copy(
+                isVerifyingSpeaker = false,
+                isAwaitingCommand = false,
+                statusBadge = defaultStatusBadge()
+            )
+            return
+        }
+
+        // Legacy profile without wake templates & no OnDevice EXTRA_AUDIO_SOURCE -> fallback cleanly
+        vadRunning.set(false)
+        currentMode = ListenMode.STOPPED
+        mainHandler.post {
+            if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
+                evaluateListenMode()
+            }
+        }
+    }
+
+    private fun canUseSingleUtteranceAudioGuard(): Boolean {
+        if (!isVoiceLockEnforced()) return false
+        val hasWakeTemplates = speakerVerifier?.ownerProfile?.value?.wakeTemplates?.isNotEmpty() == true
+        val canTranscribeBuffer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            extraAudioSourceSupported &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+        return canTranscribeBuffer || hasWakeTemplates
     }
 
     private fun startLockedOneShotCapture(dictationMode: Boolean) {
@@ -2359,11 +2388,7 @@ class SyrionVoiceAssistant(
         val stillInVerifiedWindow = verifiedLiveCommandFallback &&
             awaiting &&
             System.currentTimeMillis() < ownerVerifiedUntilMs
-        if (isVoiceLockEnforced() &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            extraAudioSourceSupported &&
-            !stillInVerifiedWindow
-        ) {
+        if (canUseSingleUtteranceAudioGuard() && !stillInVerifiedWindow) {
             currentMode = ListenMode.STOPPED
             evaluateListenMode()
             return

@@ -594,7 +594,11 @@ fun VoiceLockEnrollmentDialog(
                                     color = BunnyWhite
                                 )
                                 Text(
-                                    text = "${ownerProfile.sampleCount} sampel · Seimbang 60% · $dateStr",
+                                    text = if (ownerProfile.wakeTemplates.isEmpty()) {
+                                        "${ownerProfile.sampleCount} sampel · Seimbang 60% · Rekam ulang utk 1x ucap"
+                                    } else {
+                                        "${ownerProfile.sampleCount} sampel · Seimbang 60% · $dateStr"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = BunnyTextSecondary
                                 )
