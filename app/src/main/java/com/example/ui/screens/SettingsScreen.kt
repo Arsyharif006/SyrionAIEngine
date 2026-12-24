@@ -31,6 +31,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Icon
@@ -50,7 +57,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -91,6 +97,7 @@ fun SettingsScreen(
     onChangeBubbleScale: (Float) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSelectVoiceWakeMode: (VoiceWakeMode) -> Unit = {},
+    onToggleVoiceReplyTts: (Boolean) -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
     onToggleDesktopUa: () -> Unit,
@@ -215,6 +222,13 @@ fun SettingsScreen(
             VoiceWakeModeSelectorCard(
                 selectedMode = prefs.voiceWakeMode,
                 onSelectMode = onSelectVoiceWakeMode
+            )
+            SettingsToggleCard(
+                title = "Suara Balasan Asisten (TTS)",
+                subtitle = "Jawab \"Ready\" saat dipanggil & \"Alright\" saat jalankan perintah (US · Suara 1 · Sigap)",
+                checked = prefs.voiceReplyTtsEnabled,
+                onCheckedChange = onToggleVoiceReplyTts,
+                testTag = "settings_voice_tts_toggle"
             )
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -389,7 +403,8 @@ private fun SettingsToggleCard(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String? = null
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -397,6 +412,7 @@ private fun SettingsToggleCard(
         border = BorderStroke(1.dp, BunnyBorder),
         modifier = Modifier
             .fillMaxWidth()
+            .let { mod -> if (testTag != null) mod.testTag(testTag) else mod }
             .clickable { onCheckedChange(!checked) }
     ) {
         Row(
