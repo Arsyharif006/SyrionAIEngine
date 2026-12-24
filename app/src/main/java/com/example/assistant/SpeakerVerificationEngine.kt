@@ -44,14 +44,14 @@ enum class VoiceLockStrictness(
 ) {
     BALANCED(
         storageKey = "balanced",
-        title = "Seimbang (62%)",
-        subtitle = "Nyaman di ruangan agak bising, tetap memblokir suara asing",
-        threshold = 0.62f
+        title = "Seimbang (65%)",
+        subtitle = "Akurasi optimal 65% untuk pemakaian harian sambil menolak suara asing",
+        threshold = 0.65f
     ),
     STRICT(
         storageKey = "strict",
         title = "Ketat (69%)",
-        subtitle = "Direkomendasikan · Perlindungan kuat dari peniru & suara mirip",
+        subtitle = "Perlindungan kuat dari peniru & suara mirip",
         threshold = 0.69f
     ),
     ULTRA_STRICT(
@@ -63,7 +63,7 @@ enum class VoiceLockStrictness(
 
     companion object {
         fun fromKey(raw: String?): VoiceLockStrictness {
-            return entries.firstOrNull { it.storageKey == raw } ?: STRICT
+            return entries.firstOrNull { it.storageKey == raw } ?: BALANCED
         }
     }
 }
@@ -629,7 +629,7 @@ class SpeakerVerificationEngine(private val context: Context) {
     companion object {
         const val MODEL_FILE_NAME = "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
         const val EXPECTED_MODEL_BYTES = 29_596_978L
-        const val REQUIRED_ENROLL_SAMPLES = 4
+        const val REQUIRED_ENROLL_SAMPLES = 10
         private const val MIN_SPEECH_MS = 450
         private const val MIN_FBANK_FRAMES = 40
         private const val MIN_PEAK_RMS = 260.0

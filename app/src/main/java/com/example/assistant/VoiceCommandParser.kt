@@ -57,9 +57,9 @@ data class MusicCommandPlan(
 
 object VoiceCommandParser {
 
-    private const val WAKE_PREFIX = """(?:hai|hay|hey|hei|halo|hello|helo|hi|ai|oke|ok|oy|oi|eh)"""
+    private const val WAKE_PREFIX = """(?:hai|hay|hey|hei|ha+lo+|hallo|hello|helo|hi|oke|ok)"""
     private const val WAKE_NAMES_WITH_PREFIX =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri|si\s*rion|seri\s*on|serion|serian|sirian|seriun|siriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirian|shirin|syrien|siriyon|siriyun|siriyen|siren|sarion|cireon|sirio)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri|si\s*rion|seri\s*on|serion|serian|sirian|seriun|siriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirian|syrien|siriyon|siriyun|siriyen)"""
     private const val WAKE_NAMES_CLIPPED =
         """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|si\s*rion|seri\s*on|shirien|shirion|shyrion|shirian|siriyon|siriyun|sirian|siriun)"""
 

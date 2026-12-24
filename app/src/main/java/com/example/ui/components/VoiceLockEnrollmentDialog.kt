@@ -89,10 +89,16 @@ import java.util.Date
 import java.util.Locale
 
 private val ENROLLMENT_PROMPTS = listOf(
+    "\"Halo Siri\"",
     "\"Hello Syrion\"",
-    "\"Hello Syrion, buka YouTube\"",
+    "\"Halo Siri, buka YouTube\"",
     "\"Hello Syrion, putar musik\"",
-    "\"Syrion, cek jadwal dan alarm saya\""
+    "\"Halo Siri, buka WhatsApp\"",
+    "\"Hello Syrion, cek alarm saya\"",
+    "\"Halo Siri, tolong bantu saya\"",
+    "\"Hello Syrion, buka Instagram\"",
+    "\"Halo Siri, cek jadwal hari ini\"",
+    "\"Hello Syrion, ini suara pemilik\""
 )
 
 @Composable
@@ -420,11 +426,11 @@ fun VoiceLockEnrollmentDialog(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = SyrionElectricBlue
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     repeat(SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES) { idx ->
                                         Box(
                                             modifier = Modifier
-                                                .size(10.dp)
+                                                .size(7.dp)
                                                 .clip(CircleShape)
                                                 .background(
                                                     when {
@@ -439,7 +445,7 @@ fun VoiceLockEnrollmentDialog(
                             }
 
                             Text(
-                                text = "Ucapkan kalimat ini dengan suara naturalmu:",
+                                text = "Ucapkan dengan suara alami agar panggilan \"Halo Siri\" melekat akurat:",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = BunnyTextSecondary,
                                 textAlign = TextAlign.Center
@@ -550,7 +556,7 @@ fun VoiceLockEnrollmentDialog(
                         }
                     }
                 } else {
-                    // Step 3: Enrolled Profile Summary + Live Speaker Test
+                    // Step 3: Enrolled Profile Summary + Uji Sekarang / Rekam Ulang / Hapus
                     val dateStr = remember(ownerProfile.enrolledAtMs) {
                         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
                             .format(Date(ownerProfile.enrolledAtMs))
@@ -579,7 +585,7 @@ fun VoiceLockEnrollmentDialog(
                                     color = BunnyWhite
                                 )
                                 Text(
-                                    text = "${ownerProfile.sampleCount} sampel suara · $dateStr",
+                                    text = "${ownerProfile.sampleCount} sampel · Seimbang 65% · $dateStr",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = BunnyTextSecondary
                                 )
@@ -587,107 +593,83 @@ fun VoiceLockEnrollmentDialog(
                         }
                     }
 
-                    // Live Verification Tester
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = BunnySurfaceElevated,
-                        border = BorderStroke(1.dp, BunnyBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                    if (isTestingVoice) {
+                        LinearProgressIndicator(
+                            progress = { (0.12f + animatedLevel * 0.88f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
+                            color = SyrionBlueGlow,
+                            trackColor = BunnySurfaceElevated
+                        )
+                    }
+
+                    testResult?.let { res ->
+                        val pct = (res.score * 100f).toInt().coerceIn(0, 100)
+                        val borderColor = if (res.verified) SyrionElectricBlue else BunnyDanger
+                        val bgColor = if (res.verified) {
+                            SyrionMidnightAccent.copy(alpha = 0.65f)
+                        } else {
+                            BunnyDanger.copy(alpha = 0.16f)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = bgColor,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_lock_test_result")
                         ) {
-                            Text(
-                                text = "Uji Akurasi Kunci Suara",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = BunnyWhite
-                            )
-                            Text(
-                                text = "Coba ucapkan \"Hello Syrion\" dengan suaramu atau suara orang lain untuk melihat skor kecocokan terhadap ambang ${strictness.title}.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = BunnyTextSecondary
-                            )
-
-                            if (isTestingVoice) {
-                                LinearProgressIndicator(
-                                    progress = { (0.12f + animatedLevel * 0.88f).coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp),
-                                    color = SyrionBlueGlow,
-                                    trackColor = BunnySurface
-                                )
-                            }
-
-                            testResult?.let { res ->
-                                val pct = (res.score * 100f).toInt().coerceIn(0, 100)
-                                val borderColor = if (res.verified) SyrionElectricBlue else BunnyDanger
-                                val bgColor = if (res.verified) {
-                                    SyrionMidnightAccent.copy(alpha = 0.65f)
-                                } else {
-                                    BunnyDanger.copy(alpha = 0.16f)
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = bgColor,
-                                    border = BorderStroke(1.dp, borderColor),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("voice_lock_test_result")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (res.verified) Icons.Outlined.CheckCircle else Icons.Outlined.Close,
-                                            contentDescription = null,
-                                            tint = if (res.verified) SyrionElectricBlue else BunnyDanger,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (res.verified) "Cocok $pct% · Diizinkan" else "Ditolak $pct% · Bukan Pemilik",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = BunnyWhite
-                                            )
-                                            Text(
-                                                text = res.reason,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = BunnyTextSecondary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!enrollError.isNullOrBlank()) {
-                                Text(
-                                    text = enrollError.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = BunnyDanger
-                                )
-                            }
-
-                            Button(
-                                onClick = { startLiveVoiceTest() },
-                                enabled = !isTestingVoice,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = BunnyWhite,
-                                    contentColor = BunnyBlack
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("voice_lock_live_test_button")
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (isTestingVoice) "Mengukur Suara..." else "Uji Suara Sekarang")
+                                Icon(
+                                    imageVector = if (res.verified) Icons.Outlined.CheckCircle else Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    tint = if (res.verified) SyrionElectricBlue else BunnyDanger,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (res.verified) "Cocok $pct% · Diizinkan" else "Ditolak $pct% · Bukan Pemilik",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = BunnyWhite
+                                    )
+                                    Text(
+                                        text = res.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = BunnyTextSecondary
+                                    )
+                                }
                             }
                         }
+                    }
+
+                    if (!enrollError.isNullOrBlank()) {
+                        Text(
+                            text = enrollError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BunnyDanger
+                        )
+                    }
+
+                    Button(
+                        onClick = { startLiveVoiceTest() },
+                        enabled = !isTestingVoice,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BunnyWhite,
+                            contentColor = BunnyBlack
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("voice_lock_live_test_button")
+                    ) {
+                        Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isTestingVoice) "Mengukur Suara..." else "Uji Sekarang")
                     }
 
                     Row(
@@ -727,7 +709,7 @@ fun VoiceLockEnrollmentDialog(
                         ) {
                             Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = BunnyDanger, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Hapus Profil", color = BunnyDanger)
+                            Text("Hapus", color = BunnyDanger)
                         }
                     }
                 }

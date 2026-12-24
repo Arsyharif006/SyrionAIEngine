@@ -280,7 +280,6 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 libraryCount = libraryTracks.size,
                 wakeWordEnabled = prefs.wakeWordEnabled,
                 voiceLockEnforced = prefs.voiceLockEnabled &&
-                    prefs.voiceLockApplyToChatMic &&
                     ownerVoiceProfile?.isValid == true &&
                     speakerModelState.status == com.example.assistant.SpeakerModelStatus.READY,
                 onBack = { viewModel.navigateBack() },
@@ -498,8 +497,6 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
                 onSelectVoiceWakeMode = { viewModel.setVoiceWakeMode(it) },
                 onToggleVoiceLock = { viewModel.setVoiceLockEnabled(it) },
-                onSelectVoiceLockStrictness = { viewModel.setVoiceLockStrictness(it) },
-                onToggleVoiceLockChatMic = { viewModel.setVoiceLockApplyToChatMic(it) },
                 onOpenVoiceEnrollment = { viewModel.openVoiceEnrollmentDialog(true) },
                 onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
@@ -641,7 +638,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 speakerVerifier = viewModel.speakerVerifier,
                 modelState = speakerModelState,
                 ownerProfile = ownerVoiceProfile,
-                strictness = prefs.voiceLockStrictness,
+                strictness = com.example.assistant.VoiceLockStrictness.BALANCED,
                 voiceLockEnabled = prefs.voiceLockEnabled,
                 onDismiss = { viewModel.openVoiceEnrollmentDialog(false) },
                 onDownloadModel = { viewModel.downloadSpeakerVerificationModel() },
@@ -655,7 +652,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
 
         // In-App Dynamic Island Voice Status Pill at top center
         AnimatedVisibility(
-            visible = voiceAssistantState.isAwaitingCommand || voiceAssistantState.isVerifyingSpeaker,
+            visible = voiceAssistantState.isAwaitingCommand,
             enter = fadeIn(tween(190)) +
                 expandHorizontally(
                     expandFrom = Alignment.CenterHorizontally,

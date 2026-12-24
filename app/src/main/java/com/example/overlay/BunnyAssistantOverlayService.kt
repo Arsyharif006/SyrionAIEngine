@@ -681,7 +681,7 @@ class BunnyAssistantOverlayService : Service() {
     private fun updateVoiceIsland(voiceState: VoiceAssistantUiState, allowDisplay: Boolean) {
         if (!voiceIslandBuilt) return
         val root = voiceIslandRoot ?: return
-        val shouldShow = allowDisplay && (voiceState.isAwaitingCommand || voiceState.isVerifyingSpeaker)
+        val shouldShow = allowDisplay && voiceState.isAwaitingCommand
 
         if (shouldShow) {
             voiceIslandTitle?.text = voiceState.statusBadge.ifBlank {
@@ -766,7 +766,7 @@ class BunnyAssistantOverlayService : Service() {
                     lastOperational = operational
                     graph.voiceAssistant.setVoiceLockConfig(
                         prefs.voiceLockEnabled,
-                        prefs.voiceLockStrictness
+                        com.example.assistant.VoiceLockStrictness.BALANCED
                     )
                 }
 

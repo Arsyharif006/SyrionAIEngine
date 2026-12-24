@@ -43,7 +43,7 @@ data class BunnyPreferences(
     val wakeWordEnabled: Boolean = false,
     val voiceWakeMode: VoiceWakeMode = VoiceWakeMode.SMART_MEDIA_SAFE,
     val voiceLockEnabled: Boolean = false,
-    val voiceLockStrictness: com.example.assistant.VoiceLockStrictness = com.example.assistant.VoiceLockStrictness.STRICT,
+    val voiceLockStrictness: com.example.assistant.VoiceLockStrictness = com.example.assistant.VoiceLockStrictness.BALANCED,
     val voiceLockApplyToChatMic: Boolean = true,
     val aiEngineEnabled: Boolean = true,
     val selectedAiModelId: String = com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID,

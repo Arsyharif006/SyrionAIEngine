@@ -2122,7 +2122,9 @@ class ExampleRobolectricTest {
     val strangerScore = com.example.assistant.SpeakerVerificationEngine.scoreAgainstProfile(strangerVec, profile)
     assertTrue("Owner score too low: $ownerScore", ownerScore >= 0.95f)
     assertTrue("Stranger score too high: $strangerScore", strangerScore < 0.35f)
-    assertTrue(ownerScore >= com.example.assistant.VoiceLockStrictness.ULTRA_STRICT.threshold)
+    assertTrue(ownerScore >= com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
+    assertEquals(0.65f, com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
+    assertEquals(10, com.example.assistant.SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES)
     assertFalse(strangerScore >= com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
 
     // Verify persistence reload from disk
@@ -2145,20 +2147,30 @@ class ExampleRobolectricTest {
     val tail = com.example.assistant.LockedVoiceGuard.copyRingTailShorts(ring, writeIdx = 2, sampleCount = 4)
     assertEquals(listOf<Short>(40, 50, 10, 20), tail.toList())
 
-    // Preferences persistence for Voice Lock
+    // Preferences persistence for Voice Lock defaults to BALANCED (65%)
     val prefsRepo = AppPreferencesRepository(context)
+    val initialPrefs = prefsRepo.preferencesFlow.first()
+    assertEquals(com.example.assistant.VoiceLockStrictness.BALANCED, initialPrefs.voiceLockStrictness)
     prefsRepo.setVoiceLockEnabled(true)
-    prefsRepo.setVoiceLockStrictness(com.example.assistant.VoiceLockStrictness.ULTRA_STRICT)
-    prefsRepo.setVoiceLockApplyToChatMic(false)
     val latest = prefsRepo.preferencesFlow.first()
     assertTrue(latest.voiceLockEnabled)
-    assertEquals(com.example.assistant.VoiceLockStrictness.ULTRA_STRICT, latest.voiceLockStrictness)
-    assertFalse(latest.voiceLockApplyToChatMic)
 
     // Voice assistant must NOT report Voice Lock enforced unless both model AND profile are ready
     val assistant = com.example.assistant.SyrionVoiceAssistant(context, engine)
-    assistant.setVoiceLockConfig(true, com.example.assistant.VoiceLockStrictness.STRICT)
+    assistant.setVoiceLockConfig(true, com.example.assistant.VoiceLockStrictness.BALANCED)
     assertFalse(assistant.isVoiceLockEnforced())
+
+    // Casual speech & unconfirmed partial ASR hypotheses must NEVER open isAwaitingCommand (Dynamic Island)
+    assertFalse(assistant.processTranscriptForTest(listOf("eh siren lagi bunyi di luar"), isFinal = true))
+    assertFalse(assistant.state.value.isAwaitingCommand)
+    assertFalse(assistant.processTranscriptForTest(listOf("halo siri"), isFinal = false))
+    assertFalse("Partial wake must not flash Dynamic Island before final confirmation", assistant.state.value.isAwaitingCommand)
+    assertFalse(assistant.processTranscriptForTest(listOf("hari ini seri banget mainnya"), isFinal = true))
+    assertFalse(assistant.state.value.isAwaitingCommand)
+
+    // Confirmed final "Halo Siri" DOES open awaiting state cleanly
+    assertFalse(assistant.processTranscriptForTest(listOf("halo siri"), isFinal = true))
+    assertTrue(assistant.state.value.isAwaitingCommand)
     assistant.release()
   }
 
@@ -2167,7 +2179,7 @@ class ExampleRobolectricTest {
     val profile = com.example.assistant.OwnerVoiceProfile(
       profileName = "Pemilik Utama",
       enrolledAtMs = 1_700_000_000_000L,
-      sampleCount = 4,
+      sampleCount = 10,
       centroid = FloatArray(512) { 0.05f },
       sampleEmbeddings = listOf(FloatArray(512) { 0.05f })
     )
@@ -2181,7 +2193,7 @@ class ExampleRobolectricTest {
       com.example.ui.screens.SettingsScreen(
         prefs = BunnyPreferences(
           voiceLockEnabled = true,
-          voiceLockStrictness = com.example.assistant.VoiceLockStrictness.STRICT,
+          voiceLockStrictness = com.example.assistant.VoiceLockStrictness.BALANCED,
           voiceLockApplyToChatMic = true
         ),
         isAccessibilityEnabled = true,
@@ -2204,8 +2216,9 @@ class ExampleRobolectricTest {
 
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("settings_voice_lock_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_lock_master_switch").assertIsDisplayed()
     composeTestRule.onNodeWithTag("voice_lock_manage_button").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("voice_lock_strictness_strict").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("voice_lock_chat_mic_toggle").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_lock_strictness_strict").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("voice_lock_chat_mic_toggle").assertDoesNotExist()
   }
 }

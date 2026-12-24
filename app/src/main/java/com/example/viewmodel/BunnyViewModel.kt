@@ -337,7 +337,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
                     lastOperational = operational
                     graph.voiceAssistant.setVoiceLockConfig(
                         prefs.voiceLockEnabled,
-                        prefs.voiceLockStrictness
+                        VoiceLockStrictness.BALANCED
                     )
                 }
                 if (lastVoiceMode != prefs.voiceWakeMode) {
@@ -2100,9 +2100,13 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             prefsRepo.setVoiceLockEnabled(enabled)
-            graph.voiceAssistant.setVoiceLockConfig(enabled, preferences.value.voiceLockStrictness)
+            if (enabled) {
+                prefsRepo.setVoiceLockStrictness(VoiceLockStrictness.BALANCED)
+                prefsRepo.setVoiceLockApplyToChatMic(true)
+            }
+            graph.voiceAssistant.setVoiceLockConfig(enabled, VoiceLockStrictness.BALANCED)
             showToast(
-                if (enabled) "Kunci Suara Pemilik aktif · Hanya suaramu yang diizinkan"
+                if (enabled) "Kunci Suara Pemilik aktif (Seimbang 65%)"
                 else "Kunci Suara Pemilik dinonaktifkan"
             )
         }
@@ -2126,16 +2130,14 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         speakerVerifier.deleteEnrolledProfile()
         viewModelScope.launch {
             prefsRepo.setVoiceLockEnabled(false)
-            graph.voiceAssistant.setVoiceLockConfig(false, preferences.value.voiceLockStrictness)
+            graph.voiceAssistant.setVoiceLockConfig(false, VoiceLockStrictness.BALANCED)
         }
         showToast("Profil suara pemilik dihapus")
     }
 
     fun isChatVoiceLockEnforced(): Boolean {
         val p = preferences.value
-        return p.voiceLockEnabled &&
-            p.voiceLockApplyToChatMic &&
-            speakerVerifier.isVerificationOperational()
+        return p.voiceLockEnabled && speakerVerifier.isVerificationOperational()
     }
 
     fun startLockedChatVoiceCapture(

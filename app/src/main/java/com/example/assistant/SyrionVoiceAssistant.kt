@@ -102,7 +102,7 @@ class SyrionVoiceAssistant(
     @Volatile
     private var voiceLockEnabled = false
     @Volatile
-    private var currentStrictness = VoiceLockStrictness.STRICT
+    private var currentStrictness = VoiceLockStrictness.BALANCED
     @Volatile
     private var extraAudioSourceSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     @Volatile
@@ -683,6 +683,15 @@ class SyrionVoiceAssistant(
 
         if (System.currentTimeMillis() < errorBackoffUntilMs) {
             return
+        }
+
+        if (!oneShotActive && _state.value.isAwaitingCommand && System.currentTimeMillis() >= awaitingCommandUntilMs) {
+            wakeChimePlayedForWindow = false
+            _state.value = _state.value.copy(
+                isAwaitingCommand = false,
+                isAwaitingDictation = false,
+                statusBadge = defaultStatusBadge()
+            )
         }
 
         val mediaBusy = isMediaBusyWithHysteresis()
@@ -1377,29 +1386,33 @@ class SyrionVoiceAssistant(
                 is ExtraAudioTranscribeOutcome.UnsupportedOrAudioError -> {
                     recognitionInFlight = false
                     extraAudioSourceSupported = false
-                    // Fall through to verified live SpeechRecognizer handoff below
+                    // Fall through to verified live SpeechRecognizer wake check below
                 }
                 null -> {
                     recognitionInFlight = false
-                    _state.value = _state.value.copy(statusBadge = defaultStatusBadge())
+                    val awaiting = System.currentTimeMillis() < awaitingCommandUntilMs
+                    _state.value = _state.value.copy(
+                        isAwaitingCommand = awaiting,
+                        statusBadge = if (awaiting) "Syrion aktif · Katakan perintahmu..." else defaultStatusBadge()
+                    )
                     return
                 }
             }
         }
 
-        // API < 33 or OEM fallback: speaker was just CAM++ verified, so run 1 verified SpeechRecognizer turn
+        // API < 33 or OEM fallback: speaker was verified, run SpeechRecognizer to confirm "Halo Siri" / command
+        // without pre-opening awaitingCommandUntilMs or showing Dynamic Island on casual conversation.
         recognitionInFlight = true
         mainHandler.post {
             if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
-                val now = System.currentTimeMillis()
-                if (now >= awaitingCommandUntilMs) {
-                    playWakeChimeAndHaptic(soundAllowed = !isMediaPlayingExternallyOrLocally())
-                    wakeChimePlayedForWindow = true
-                    awaitingCommandUntilMs = now + 9_000L
-                }
+                val awaiting = System.currentTimeMillis() < awaitingCommandUntilMs
                 _state.value = _state.value.copy(
-                    isAwaitingCommand = true,
-                    statusBadge = "Suara pemilik cocok ($pct%) · Katakan perintah..."
+                    isAwaitingCommand = awaiting,
+                    statusBadge = if (awaiting) {
+                        "Syrion aktif · Katakan perintah..."
+                    } else {
+                        defaultStatusBadge()
+                    }
                 )
                 startRecognitionSession()
             } else {
@@ -1768,8 +1781,6 @@ class SyrionVoiceAssistant(
         recognitionInFlight = true
         activeSpeechHeardInSession = false
         val sessionId = ++activeSessionSeq
-        var partialWakeMatched = false
-        var partialTrailingCommand = ""
 
         recognizer = rec
         rec.setRecognitionListener(object : RecognitionListener {
@@ -1803,30 +1814,6 @@ class SyrionVoiceAssistant(
 
             override fun onError(error: Int) {
                 if (sessionId != activeSessionSeq) return
-
-                // Recover partial wake detections even when final drops into NO_MATCH/TIMEOUT
-                if (partialWakeMatched) {
-                    if (partialTrailingCommand.isNotBlank()) {
-                        if (!wakeChimePlayedForWindow) playWakeChimeAndHaptic(soundAllowed = true)
-                        wakeChimePlayedForWindow = false
-                        awaitingCommandUntilMs = 0L
-                        dispatchCommand(partialTrailingCommand)
-                        finishRecognitionShot(continueFollowUp = false, wasCommandDispatched = true, restartDelayMs = 260L)
-                        return
-                    } else {
-                        if (!wakeChimePlayedForWindow) {
-                            playWakeChimeAndHaptic(soundAllowed = true)
-                            wakeChimePlayedForWindow = true
-                        }
-                        awaitingCommandUntilMs = System.currentTimeMillis() + 10_000L
-                        _state.value = _state.value.copy(
-                            isAwaitingCommand = true,
-                            statusBadge = "Syrion aktif! Katakan perintahmu..."
-                        )
-                        finishRecognitionShot(continueFollowUp = true, wasCommandDispatched = false, restartDelayMs = 260L)
-                        return
-                    }
-                }
 
                 val isHardMicOrBinderError = error == SpeechRecognizer.ERROR_AUDIO ||
                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
@@ -1893,24 +1880,6 @@ class SyrionVoiceAssistant(
                     val outcome = handleTranscriptCandidates(matches, isFinal = true)
                     needFollowUp = outcome.needFollowUp
                     commandDispatchedInSession = outcome.dispatched
-                } else if (partialWakeMatched) {
-                    if (partialTrailingCommand.isNotBlank()) {
-                        playWakeChimeAndHaptic(soundAllowed = true)
-                        awaitingCommandUntilMs = 0L
-                        dispatchCommand(partialTrailingCommand)
-                        commandDispatchedInSession = true
-                    } else {
-                        if (!wakeChimePlayedForWindow) {
-                            playWakeChimeAndHaptic(soundAllowed = true)
-                            wakeChimePlayedForWindow = true
-                        }
-                        awaitingCommandUntilMs = System.currentTimeMillis() + 10_000L
-                        _state.value = _state.value.copy(
-                            isAwaitingCommand = true,
-                            statusBadge = "Syrion aktif! Katakan perintahmu..."
-                        )
-                        needFollowUp = true
-                    }
                 }
                 finishRecognitionShot(
                     continueFollowUp = needFollowUp,
@@ -1924,16 +1893,6 @@ class SyrionVoiceAssistant(
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                 if (matches.isEmpty()) return
                 activeSpeechHeardInSession = true
-                for (candidate in matches) {
-                    val wake = VoiceCommandParser.parseWakeWordTrigger(candidate)
-                    if (wake.triggered) {
-                        partialWakeMatched = true
-                        if (wake.trailingCommand.isNotBlank()) {
-                            partialTrailingCommand = wake.trailingCommand
-                        }
-                        break
-                    }
-                }
                 handleTranscriptCandidates(matches, isFinal = false)
             }
 
@@ -2138,35 +2097,41 @@ class SyrionVoiceAssistant(
         return CandidateOutcome(needFollowUp = false, dispatched = false)
     }
 
+    internal fun processTranscriptForTest(candidates: List<String>, isFinal: Boolean): Boolean {
+        return handleTranscriptCandidates(candidates, isFinal).dispatched
+    }
+
     private fun handleTriggeredWake(fullText: String, wake: WakeParseResult, isFinal: Boolean): CandidateOutcome {
         val now = System.currentTimeMillis()
         if (now >= awaitingCommandUntilMs) {
             wakeChimePlayedForWindow = false
         }
 
-        return if (wake.trailingCommand.isBlank()) {
-            if (isFinal) {
-                if (!wakeChimePlayedForWindow) {
-                    playWakeChimeAndHaptic(soundAllowed = true)
-                    wakeChimePlayedForWindow = true
-                }
-                awaitingCommandUntilMs = now + 10_000L
+        // Wait for confirmed final wake recognition before opening awaiting window or Dynamic Island
+        // so casual conversation or transient partial ASR mishears never glitch Dynamic Island.
+        if (!isFinal) {
+            if (now < awaitingCommandUntilMs && wake.trailingCommand.isNotBlank()) {
                 _state.value = _state.value.copy(
-                    isAwaitingCommand = true,
-                    lastHeardText = fullText,
-                    statusBadge = "Syrion aktif! Katakan perintahmu..."
+                    lastHeardText = wake.trailingCommand,
+                    statusBadge = "Mendengarkan: \"${wake.trailingCommand}\""
                 )
-                CandidateOutcome(needFollowUp = true, dispatched = false)
-            } else {
-                awaitingCommandUntilMs = now + 10_000L
-                _state.value = _state.value.copy(
-                    isAwaitingCommand = true,
-                    lastHeardText = fullText,
-                    statusBadge = "Terdeteksi \"Hello Syrion\"..."
-                )
-                CandidateOutcome(needFollowUp = false, dispatched = false)
             }
-        } else if (isFinal) {
+            return CandidateOutcome(needFollowUp = false, dispatched = false)
+        }
+
+        return if (wake.trailingCommand.isBlank()) {
+            if (!wakeChimePlayedForWindow) {
+                playWakeChimeAndHaptic(soundAllowed = true)
+                wakeChimePlayedForWindow = true
+            }
+            awaitingCommandUntilMs = now + 10_000L
+            _state.value = _state.value.copy(
+                isAwaitingCommand = true,
+                lastHeardText = fullText,
+                statusBadge = "Syrion aktif! Katakan perintahmu..."
+            )
+            CandidateOutcome(needFollowUp = true, dispatched = false)
+        } else {
             if (!wakeChimePlayedForWindow) {
                 playWakeChimeAndHaptic(soundAllowed = true)
             }
@@ -2175,14 +2140,6 @@ class SyrionVoiceAssistant(
             oneShotActive = false
             dispatchCommand(wake.trailingCommand)
             CandidateOutcome(needFollowUp = false, dispatched = true)
-        } else {
-            awaitingCommandUntilMs = now + 10_000L
-            _state.value = _state.value.copy(
-                isAwaitingCommand = true,
-                lastHeardText = wake.trailingCommand,
-                statusBadge = "Mendengarkan: \"${wake.trailingCommand}\""
-            )
-            CandidateOutcome(needFollowUp = false, dispatched = false)
         }
     }
 
