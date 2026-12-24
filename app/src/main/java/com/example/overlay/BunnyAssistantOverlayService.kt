@@ -117,7 +117,18 @@ class BunnyAssistantOverlayService : Service() {
                 islandAnimTimeMs += 40L
                 val pulseFrac = 0.5f - 0.5f * cos((islandAnimTimeMs % 1800L) / 1800.0 * 2.0 * PI).toFloat()
                 val borderAlpha = ((0.55f + 0.45f * pulseFrac) * 255f).roundToInt().coerceIn(140, 255)
-                voiceIslandBg?.setStroke(dpF(1.2f), Color.argb(borderAlpha, 0x4C, 0x8D, 0xFF))
+                val isRejected = latestVoiceState.isVerifyingSpeaker && !latestVoiceState.isAwaitingCommand && (
+                    latestVoiceState.statusBadge.contains("ditolak", ignoreCase = true) ||
+                        latestVoiceState.statusBadge.contains("bukan pemilik", ignoreCase = true) ||
+                        latestVoiceState.statusBadge.contains("tidak terdengar", ignoreCase = true)
+                    )
+                val isVerifying = latestVoiceState.isVerifyingSpeaker && !latestVoiceState.isAwaitingCommand && !isRejected
+                val strokeColor = when {
+                    isRejected -> Color.argb(borderAlpha, 0xFF, 0x5A, 0x5F)
+                    isVerifying -> Color.argb(borderAlpha, 0xFF, 0xB7, 0x4D)
+                    else -> Color.argb(borderAlpha, 0x4C, 0x8D, 0xFF)
+                }
+                voiceIslandBg?.setStroke(dpF(1.2f), strokeColor)
                 voiceIslandWaveView?.wavePhase = ((islandAnimTimeMs % 1100L) / 1100f) * (2f * PI.toFloat())
                 voiceIslandWaveView?.invalidate()
             }
@@ -681,7 +692,7 @@ class BunnyAssistantOverlayService : Service() {
     private fun updateVoiceIsland(voiceState: VoiceAssistantUiState, allowDisplay: Boolean) {
         if (!voiceIslandBuilt) return
         val root = voiceIslandRoot ?: return
-        val shouldShow = allowDisplay && voiceState.isAwaitingCommand
+        val shouldShow = allowDisplay && (voiceState.isAwaitingCommand || voiceState.isVerifyingSpeaker)
 
         if (shouldShow) {
             voiceIslandTitle?.text = voiceState.statusBadge.ifBlank {

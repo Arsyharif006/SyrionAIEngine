@@ -652,7 +652,7 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
 
         // In-App Dynamic Island Voice Status Pill at top center
         AnimatedVisibility(
-            visible = voiceAssistantState.isAwaitingCommand,
+            visible = voiceAssistantState.isAwaitingCommand || voiceAssistantState.isVerifyingSpeaker,
             enter = fadeIn(tween(190)) +
                 expandHorizontally(
                     expandFrom = Alignment.CenterHorizontally,

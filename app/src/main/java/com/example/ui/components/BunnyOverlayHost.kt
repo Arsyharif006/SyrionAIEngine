@@ -58,6 +58,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
@@ -278,7 +279,7 @@ fun BunnyOverlayHost(
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (hasActiveTrack && !hideLyricPill && !isDragging && !voiceState.isAwaitingCommand) {
+                if (hasActiveTrack && !hideLyricPill && !isDragging && !voiceState.isAwaitingCommand && !voiceState.isVerifyingSpeaker) {
                     val gapPx = with(density) { 2.dp.toPx() }
                     val lyricOffsetPx = if (isBubbleOnLeft) {
                         (currentXFromLeft + bubblePx + gapPx).roundToInt()
@@ -870,12 +871,30 @@ fun SyrionDynamicIsland(
     voiceState: VoiceAssistantUiState,
     modifier: Modifier = Modifier
 ) {
+    val isRejected = voiceState.isVerifyingSpeaker && !voiceState.isAwaitingCommand && (
+        voiceState.statusBadge.contains("ditolak", ignoreCase = true) ||
+            voiceState.statusBadge.contains("bukan pemilik", ignoreCase = true) ||
+            voiceState.statusBadge.contains("tidak terdengar", ignoreCase = true)
+        )
+    val isVerifying = voiceState.isVerifyingSpeaker && !voiceState.isAwaitingCommand && !isRejected
+
+    val accentColor = when {
+        isRejected -> Color(0xFFFF5A5F)
+        isVerifying -> Color(0xFFFFB74D)
+        else -> SyrionBlueGlow
+    }
+    val badgeBgColor = when {
+        isRejected -> Color(0xFF2D0D12)
+        isVerifying -> Color(0xFF2A1D08)
+        else -> Color(0xFF0C1A3D)
+    }
+
     val pulseTransition = rememberInfiniteTransition(label = "dynamic_island_pulse")
     val borderAlpha by pulseTransition.animateFloat(
         initialValue = 0.55f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
+            animation = tween(if (isVerifying) 620 else 900, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "island_border_alpha"
@@ -893,7 +912,7 @@ fun SyrionDynamicIsland(
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = Color(0xFA03050A),
-        border = BorderStroke(1.2.dp, SyrionBlueGlow.copy(alpha = borderAlpha)),
+        border = BorderStroke(1.2.dp, accentColor.copy(alpha = borderAlpha)),
         shadowElevation = 14.dp,
         modifier = modifier
             .widthIn(min = 216.dp, max = 336.dp)
@@ -908,13 +927,13 @@ fun SyrionDynamicIsland(
                 modifier = Modifier
                     .size(26.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF0C1A3D)),
+                    .background(badgeBgColor),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.GraphicEq,
-                    contentDescription = "Syrion Voice Aktif",
-                    tint = SyrionBlueGlow,
+                    imageVector = if (isVerifying || isRejected) Icons.Filled.Shield else Icons.Outlined.GraphicEq,
+                    contentDescription = if (isVerifying || isRejected) "Verifikasi Suara Pemilik" else "Syrion Voice Aktif",
+                    tint = accentColor,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -924,7 +943,10 @@ fun SyrionDynamicIsland(
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
-                    text = voiceState.statusBadge.ifBlank { "Syrion aktif · Katakan perintah..." },
+                    text = voiceState.statusBadge.ifBlank {
+                        if (isVerifying) "Memverifikasi suara pemilik..."
+                        else "Syrion aktif · Katakan perintah..."
+                    },
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp
@@ -937,7 +959,7 @@ fun SyrionDynamicIsland(
                     Text(
                         text = voiceState.lastHeardText,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
-                        color = BunnyTextSecondary,
+                        color = if (isRejected) Color(0xFFFFB4B7) else BunnyTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -950,13 +972,19 @@ fun SyrionDynamicIsland(
                 modifier = Modifier.padding(end = 2.dp)
             ) {
                 for (i in 0 until 3) {
-                    val hFrac = 0.42f + 0.58f * abs(sin((wavePhase + i * 1.15f).toDouble()).toFloat())
+                    val hFrac = if (isRejected) 0.32f else 0.42f + 0.58f * abs(sin((wavePhase + i * 1.15f).toDouble()).toFloat())
                     Box(
                         modifier = Modifier
                             .width(3.dp)
                             .height((14f * hFrac).dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (i == 1) Color(0xFF7CB2FF) else SyrionBlueGlow)
+                            .background(
+                                when {
+                                    isRejected -> accentColor.copy(alpha = 0.7f)
+                                    isVerifying -> if (i == 1) Color(0xFFFFD580) else accentColor
+                                    else -> if (i == 1) Color(0xFF7CB2FF) else SyrionBlueGlow
+                                }
+                            )
                     )
                 }
             }

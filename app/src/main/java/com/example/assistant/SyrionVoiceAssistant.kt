@@ -37,7 +37,7 @@ import kotlin.math.max
 import kotlin.math.sqrt
 
 private const val VOICE_TAG = "SyrionVoiceAssistant"
-private const val MEDIA_QUIET_HOLD_MS = 2_400L
+private const val MEDIA_QUIET_HOLD_MS = 750L
 private const val VAD_SAMPLE_RATE = 16_000
 private const val VAD_FRAME_SAMPLES = 640 // 40ms @ 16kHz
 
@@ -144,6 +144,9 @@ class SyrionVoiceAssistant(
     private var watchdogRunnable: Runnable? = null
     private var modeMonitorRunnable: Runnable? = null
     private var badgeResetRunnable: Runnable? = null
+    private var partialWakeCommitRunnable: Runnable? = null
+    private var verifyPopupCloseRunnable: Runnable? = null
+    private var mediaResumeRunnable: Runnable? = null
     private var playbackCallback: Any? = null
 
     var onCommandRecognized: ((String) -> Unit)? = null
@@ -419,7 +422,8 @@ class SyrionVoiceAssistant(
                 mainHandler.post {
                     if (!chatCaptureCancelFlag.get()) onStatus("Memverifikasi suara pemilik...")
                 }
-                val ver = runBlocking { verifier.verifySpeaker(cap.samples, currentStrictness) }
+                val agcSamples = LockedVoiceGuard.applySoftAgcForSpeech(cap.samples)
+                val ver = runBlocking { verifier.verifySpeaker(agcSamples, currentStrictness) }
                 if (chatCaptureCancelFlag.get()) return@Thread
 
                 if (!ver.verified) {
@@ -613,6 +617,12 @@ class SyrionVoiceAssistant(
         modeMonitorRunnable = null
         badgeResetRunnable?.let { mainHandler.removeCallbacks(it) }
         badgeResetRunnable = null
+        partialWakeCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+        partialWakeCommitRunnable = null
+        verifyPopupCloseRunnable?.let { mainHandler.removeCallbacks(it) }
+        verifyPopupCloseRunnable = null
+        mediaResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+        mediaResumeRunnable = null
     }
 
     private fun stopAllCaptureInternal() {
@@ -645,16 +655,28 @@ class SyrionVoiceAssistant(
         val am = audioManager ?: return
         val cb = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-                val hasActiveMedia = configs?.any { cfg ->
+                val nowActive = isMediaPlayingExternallyOrLocally() || configs?.any { cfg ->
                     val usage = cfg.audioAttributes?.usage ?: return@any false
-                    usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_GAME
+                    usage == AudioAttributes.USAGE_GAME
                 } == true
-                if (hasActiveMedia) {
+                if (nowActive) {
                     lastMediaActiveAtMs = System.currentTimeMillis()
                 }
                 mainHandler.post {
-                    if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
-                        evaluateListenMode()
+                    if (!shouldRun || isPausedForExternalMic.get() || oneShotActive) return@post
+                    evaluateListenMode()
+                    mediaResumeRunnable?.let { mainHandler.removeCallbacks(it) }
+                    if (!nowActive) {
+                        val resumeTask = Runnable {
+                            mediaResumeRunnable = null
+                            if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive && !voiceChallengeActive.get()) {
+                                evaluateListenMode()
+                            }
+                        }
+                        mediaResumeRunnable = resumeTask
+                        mainHandler.postDelayed(resumeTask, MEDIA_QUIET_HOLD_MS + 60L)
+                    } else {
+                        mediaResumeRunnable = null
                     }
                 }
             }
@@ -681,11 +703,11 @@ class SyrionVoiceAssistant(
                 if (!oneShotActive) {
                     evaluateListenMode()
                 }
-                mainHandler.postDelayed(this, 360L)
+                mainHandler.postDelayed(this, 320L)
             }
         }
         modeMonitorRunnable = task
-        mainHandler.postDelayed(task, 360L)
+        mainHandler.postDelayed(task, 320L)
     }
 
     private fun isAudioCallOrRecordingBusy(): Boolean {
@@ -703,7 +725,7 @@ class SyrionVoiceAssistant(
             val activeConfigs = runCatching { am.activePlaybackConfigurations }.getOrNull().orEmpty()
             return activeConfigs.any { cfg ->
                 val usage = cfg.audioAttributes?.usage ?: return@any false
-                usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_GAME
+                usage == AudioAttributes.USAGE_GAME
             }
         }
         return false
@@ -760,37 +782,11 @@ class SyrionVoiceAssistant(
         }
 
         val mediaBusy = isMediaBusyWithHysteresis()
-        val nowMs = System.currentTimeMillis()
-        val verifiedLiveWindowActive = verifiedLiveCommandFallback &&
-            nowMs < ownerVerifiedUntilMs &&
-            nowMs < awaitingCommandUntilMs
-        val useAudioGuardLoop = isVoiceLockEnforced() &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            extraAudioSourceSupported &&
-            !verifiedLiveWindowActive
+        // Keep wake detection on responsive streaming DIRECT_STT whether Voice Lock is ON or OFF;
+        // once "Hello Sirian" triggers while Voice Lock is active, startSerializedVoiceChallenge
+        // pops up the Dynamic Island and verifies the owner via CAM++ before allowing commands.
+        val useAudioGuardLoop = false
         if (useAudioGuardLoop) {
-            if (mediaBusy && currentVoiceMode == VoiceWakeMode.SMART_MEDIA_SAFE) {
-                if (!isUserActivelySpeakingOrAwaiting()) {
-                    pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
-                    pendingRestartRunnable = null
-                    stopPassiveVadLoop()
-                    if (recognitionInFlight || recognizer != null) {
-                        stopRecognizerInternal()
-                        recognitionInFlight = false
-                    }
-                    currentMode = ListenMode.STOPPED
-                    _state.value = _state.value.copy(
-                        isListeningWake = false,
-                        isAwaitingCommand = false,
-                        isVerifyingSpeaker = false,
-                        isMediaStandby = true,
-                        voiceLockActive = true,
-                        statusBadge = "Mode Video Aman (Terkunci) · Tahan Bubble untuk bicara"
-                    )
-                }
-                return
-            }
-
             if (currentMode != ListenMode.LOCKED_AUDIO_GUARD) {
                 pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
                 pendingRestartRunnable = null
@@ -1673,7 +1669,8 @@ class SyrionVoiceAssistant(
                     isVerifyingSpeaker = true,
                     statusBadge = "Memverifikasi suara pemilik..."
                 )
-                val ver = runBlocking { verifier.verifySpeaker(cap.samples, currentStrictness) }
+                val agcSamples = LockedVoiceGuard.applySoftAgcForSpeech(cap.samples)
+                val ver = runBlocking { verifier.verifySpeaker(agcSamples, currentStrictness) }
                 if (lockedOneShotCancelFlag.get()) return@Thread
 
                 val pct = (ver.score * 100f).toInt().coerceIn(0, 100)
@@ -2011,6 +2008,8 @@ class SyrionVoiceAssistant(
 
             override fun onError(error: Int) {
                 if (sessionId != activeSessionSeq) return
+                partialWakeCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+                partialWakeCommitRunnable = null
 
                 // Recover a genuine partial wake ("Hello Shirian" / "Halo Siri") if final drops into NO_MATCH/TIMEOUT
                 val recoveredWake = lastConfirmedPartialWake
@@ -2021,19 +2020,22 @@ class SyrionVoiceAssistant(
                     finishRecognitionShot(
                         continueFollowUp = outcome.needFollowUp,
                         wasCommandDispatched = outcome.dispatched,
-                        restartDelayMs = 160L
+                        restartDelayMs = 140L
                     )
                     return
                 }
 
-                val isHardMicOrBinderError = error == SpeechRecognizer.ERROR_AUDIO ||
-                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                    error == SpeechRecognizer.ERROR_CLIENT ||
-                    error == 12 || error == 13
+                val mediaInterrupted = !oneShotActive && (isMediaBusyWithHysteresis() || isAudioCallOrRecordingBusy())
+                val isHardMicOrBinderError = !mediaInterrupted && (
+                    error == SpeechRecognizer.ERROR_AUDIO ||
+                        error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == 12 || error == 13
+                    )
 
                 if (isHardMicOrBinderError) {
                     consecutiveHardErrors++
-                } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                } else if (mediaInterrupted || error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     consecutiveHardErrors = 0
                 }
 
@@ -2058,10 +2060,11 @@ class SyrionVoiceAssistant(
                 }
 
                 val restartDelay = when {
+                    mediaInterrupted -> 200L
                     isHardMicOrBinderError -> computeErrorBackoffDelay()
-                    error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 140L
-                    error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1_600L
-                    else -> 400L
+                    error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 110L
+                    error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1_400L
+                    else -> 360L
                 }
 
                 if (consecutiveHardErrors >= 6) {
@@ -2082,6 +2085,8 @@ class SyrionVoiceAssistant(
 
             override fun onResults(results: Bundle?) {
                 if (sessionId != activeSessionSeq) return
+                partialWakeCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+                partialWakeCommitRunnable = null
                 consecutiveHardErrors = 0
                 errorBackoffUntilMs = 0L
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
@@ -2103,7 +2108,7 @@ class SyrionVoiceAssistant(
                 finishRecognitionShot(
                     continueFollowUp = needFollowUp,
                     wasCommandDispatched = commandDispatchedInSession,
-                    restartDelayMs = 140L
+                    restartDelayMs = 120L
                 )
             }
 
@@ -2120,8 +2125,33 @@ class SyrionVoiceAssistant(
                     if (matched != null) {
                         lastConfirmedPartialWakeText = matched.first
                         lastConfirmedPartialWake = matched.second
+                        if (!oneShotActive && System.currentTimeMillis() >= awaitingCommandUntilMs) {
+                            partialWakeCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val commitTask = Runnable {
+                                partialWakeCommitRunnable = null
+                                val wake = lastConfirmedPartialWake ?: return@Runnable
+                                if (sessionId != activeSessionSeq || !shouldRun || isPausedForExternalMic.get() ||
+                                    oneShotActive || voiceChallengeActive.get()
+                                ) {
+                                    return@Runnable
+                                }
+                                lastConfirmedPartialWake = null
+                                val outcome = handleTriggeredWake(lastConfirmedPartialWakeText, wake, isFinal = true)
+                                if (!voiceChallengeActive.get()) {
+                                    finishRecognitionShot(
+                                        continueFollowUp = outcome.needFollowUp,
+                                        wasCommandDispatched = outcome.dispatched,
+                                        restartDelayMs = 120L
+                                    )
+                                }
+                            }
+                            partialWakeCommitRunnable = commitTask
+                            mainHandler.postDelayed(commitTask, 260L)
+                        }
                     } else if (!oneShotActive && System.currentTimeMillis() >= awaitingCommandUntilMs) {
                         // Latest partial updated away from wake phrase (casual speech) -> clear immediately
+                        partialWakeCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+                        partialWakeCommitRunnable = null
                         lastConfirmedPartialWake = null
                         lastConfirmedPartialWakeText = ""
                     }
@@ -2142,15 +2172,15 @@ class SyrionVoiceAssistant(
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                if (awaiting) 1800L else 650L
+                if (awaiting) 1800L else 450L
             )
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (awaiting) 1150L else 620L
+                if (awaiting) 1150L else 480L
             )
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                if (awaiting) 900L else 450L
+                if (awaiting) 900L else 350L
             )
         }
 
@@ -2279,18 +2309,6 @@ class SyrionVoiceAssistant(
             statusBadge = if (awaiting) "Syrion aktif · Katakan perintahmu..." else defaultStatusBadge()
         )
 
-        val liveWindowStillValid = verifiedLiveCommandFallback && awaiting &&
-            System.currentTimeMillis() < ownerVerifiedUntilMs
-        if (isVoiceLockEnforced() && extraAudioSourceSupported &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !liveWindowStillValid
-        ) {
-            if (currentMode == ListenMode.DIRECT_STT || currentMode == ListenMode.PASSIVE_VAD) {
-                currentMode = ListenMode.STOPPED
-            }
-            evaluateListenMode()
-            return
-        }
-
         if (currentMode == ListenMode.DIRECT_STT || currentMode == ListenMode.STOPPED) {
             if (mediaBusy && currentVoiceMode == VoiceWakeMode.ALWAYS_HANDS_FREE) {
                 evaluateListenMode()
@@ -2415,89 +2433,118 @@ class SyrionVoiceAssistant(
 
         pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingRestartRunnable = null
+        verifyPopupCloseRunnable?.let { mainHandler.removeCallbacks(it) }
+        verifyPopupCloseRunnable = null
         stopRecognizerInternal()
         recognitionInFlight = false
         currentMode = ListenMode.STOPPED
         awaitingCommandUntilMs = 0L
 
-        // Keep isAwaitingCommand = false BEFORE authentication passes so Dynamic Island /
-        // command bubble NEVER pops up for unverified speakers.
+        // Pop up Dynamic Island / Voice Island immediately in verifying state so user sees
+        // verification started as soon as "Hello Sirian" is recognized.
         _state.value = _state.value.copy(
             voiceLockActive = true,
             isListeningWake = false,
             isAwaitingCommand = false,
             isVerifyingSpeaker = true,
-            statusBadge = if (pendingCommand.isNotBlank()) {
-                "Autentikasi suara pemilik..."
-            } else {
-                "Autentikasi suara pemilik..."
-            }
+            lastHeardText = "Ucapkan \"Halo\" atau kata apapun untuk verifikasi...",
+            statusBadge = "Memverifikasi suara pemilik..."
         )
+        playWakeChimeAndHaptic(soundAllowed = false)
 
         val thread = Thread {
             try {
-                // Allow SpeechRecognizer service to fully release hardware mic before opening AudioRecord
-                Thread.sleep(220L)
+                // Brief pause for SpeechRecognizer binder release; captureSingleUtterance also retries HAL
+                Thread.sleep(110L)
                 if (voiceChallengeCancelFlag.get() || !shouldRun || isPausedForExternalMic.get()) return@Thread
 
                 val cap = LockedVoiceGuard.captureSingleUtterance(
                     cancelFlag = voiceChallengeCancelFlag,
-                    noSpeechTimeoutMs = 4_200L,
-                    maxUtteranceAfterSpeechMs = 2_400L,
-                    minSpeechDurationMs = 320L,
+                    noSpeechTimeoutMs = 4_500L,
+                    maxUtteranceAfterSpeechMs = 2_200L,
+                    minSpeechDurationMs = 340L,
                     trailingSilenceMs = 380L,
-                    isMediaBusyProvider = { isMediaPlayingExternallyOrLocally() }
+                    isMediaBusyProvider = { isMediaPlayingExternallyOrLocally() },
+                    onSpeechStarted = {
+                        mainHandler.post {
+                            if (!voiceChallengeCancelFlag.get() && voiceChallengeActive.get()) {
+                                _state.value = _state.value.copy(
+                                    lastHeardText = "Mengecek ciri suara (60%)...",
+                                    statusBadge = "Menganalisis suara pemilik..."
+                                )
+                            }
+                        }
+                    }
                 )
 
                 if (voiceChallengeCancelFlag.get() || !shouldRun || isPausedForExternalMic.get()) return@Thread
                 if (cap.errorMessage != null || cap.timedOutSilent || cap.samples.isEmpty()) {
                     mainHandler.post {
-                        voiceChallengeActive.set(false)
                         ownerVerifiedUntilMs = 0L
                         awaitingCommandUntilMs = 0L
                         _state.value = _state.value.copy(
-                            isVerifyingSpeaker = false,
+                            isVerifyingSpeaker = true,
                             isAwaitingCommand = false,
-                            statusBadge = cap.errorMessage ?: "Verifikasi suara tidak terdengar"
+                            lastHeardText = "Menutup verifikasi...",
+                            statusBadge = cap.errorMessage ?: "Suara verifikasi tidak terdengar"
                         )
-                        scheduleBadgeReset(1_600L)
-                        mainHandler.postDelayed({
-                            if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive && !voiceChallengeActive.get()) {
+                        val closeTask = Runnable {
+                            verifyPopupCloseRunnable = null
+                            voiceChallengeActive.set(false)
+                            _state.value = _state.value.copy(
+                                isVerifyingSpeaker = false,
+                                isAwaitingCommand = false,
+                                lastHeardText = "",
+                                statusBadge = defaultStatusBadge()
+                            )
+                            if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
                                 evaluateListenMode()
                             }
-                        }, 220L)
+                        }
+                        verifyPopupCloseRunnable = closeTask
+                        mainHandler.postDelayed(closeTask, 750L)
                     }
                     return@Thread
                 }
 
-                val ver = runBlocking { verifier.verifySpeaker(cap.samples, currentStrictness) }
+                val boostedSamples = LockedVoiceGuard.applySoftAgcForSpeech(cap.samples)
+                val ver = runBlocking { verifier.verifySpeaker(boostedSamples, currentStrictness) }
                 if (voiceChallengeCancelFlag.get() || !shouldRun || isPausedForExternalMic.get()) return@Thread
 
                 val pct = (ver.score * 100f).toInt().coerceIn(0, 100)
                 if (!ver.verified) {
                     playRejectedToneAndBuzz()
                     mainHandler.post {
-                        voiceChallengeActive.set(false)
                         ownerVerifiedUntilMs = 0L
                         awaitingCommandUntilMs = 0L
                         _state.value = _state.value.copy(
-                            isVerifyingSpeaker = false,
+                            isVerifyingSpeaker = true,
                             isAwaitingCommand = false,
                             lastVerificationNote = ver.reason,
+                            lastHeardText = "Bukan suara pemilik · Menutup...",
                             statusBadge = "Suara asing ditolak ($pct%)"
                         )
-                        scheduleBadgeReset(2_200L)
-                        mainHandler.postDelayed({
-                            if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive && !voiceChallengeActive.get()) {
+                        val closeTask = Runnable {
+                            verifyPopupCloseRunnable = null
+                            voiceChallengeActive.set(false)
+                            _state.value = _state.value.copy(
+                                isVerifyingSpeaker = false,
+                                isAwaitingCommand = false,
+                                lastHeardText = "",
+                                statusBadge = defaultStatusBadge()
+                            )
+                            if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
                                 evaluateListenMode()
                             }
-                        }, 240L)
+                        }
+                        verifyPopupCloseRunnable = closeTask
+                        mainHandler.postDelayed(closeTask, 950L)
                     }
                     return@Thread
                 }
 
-                // Wait for AudioRecord HAL release before reopening SpeechRecognizer
-                Thread.sleep(190L)
+                // Wait briefly for AudioRecord HAL release before reopening SpeechRecognizer
+                Thread.sleep(150L)
                 if (voiceChallengeCancelFlag.get() || !shouldRun || isPausedForExternalMic.get()) return@Thread
 
                 mainHandler.post {
@@ -2515,17 +2562,19 @@ class SyrionVoiceAssistant(
                             if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive && !voiceChallengeActive.get()) {
                                 evaluateListenMode()
                             }
-                        }, 350L)
+                        }, 300L)
                     } else {
                         playWakeChimeAndHaptic(soundAllowed = !isMediaPlayingExternallyOrLocally())
                         wakeChimePlayedForWindow = true
                         ownerVerifiedUntilMs = now + 12_000L
                         awaitingCommandUntilMs = now + 10_000L
+                        verifiedLiveCommandFallback = true
                         currentMode = ListenMode.DIRECT_STT
                         _state.value = _state.value.copy(
                             isVerifyingSpeaker = false,
                             isAwaitingCommand = true,
                             lastVerificationNote = ver.reason,
+                            lastHeardText = "",
                             statusBadge = "Suara cocok ($pct%)! Katakan perintahmu..."
                         )
                         startRecognitionSession()
@@ -2538,6 +2587,7 @@ class SyrionVoiceAssistant(
                     _state.value = _state.value.copy(
                         isVerifyingSpeaker = false,
                         isAwaitingCommand = false,
+                        lastHeardText = "",
                         statusBadge = defaultStatusBadge()
                     )
                     if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
@@ -2556,6 +2606,8 @@ class SyrionVoiceAssistant(
     private fun cancelVoiceChallenge() {
         voiceChallengeCancelFlag.set(true)
         voiceChallengeActive.set(false)
+        verifyPopupCloseRunnable?.let { mainHandler.removeCallbacks(it) }
+        verifyPopupCloseRunnable = null
         val t = voiceChallengeThread
         voiceChallengeThread = null
         if (t != null && t !== Thread.currentThread()) {
@@ -2586,6 +2638,8 @@ class SyrionVoiceAssistant(
     }
 
     private fun stopRecognizerInternal() {
+        partialWakeCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+        partialWakeCommitRunnable = null
         activeSessionSeq++
         val old = recognizer
         recognizer = null

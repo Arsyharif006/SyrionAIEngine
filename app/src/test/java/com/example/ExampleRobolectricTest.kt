@@ -2281,13 +2281,48 @@ class ExampleRobolectricTest {
     assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("Hello Shirian").triggered)
     assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello sharon").triggered)
     assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("halo silian").triggered)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello sir ian").triggered)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello serene").triggered)
     assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hey sirin buka kamera").triggered)
     assertEquals("buka kamera", com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hey sirin buka kamera").trailingCommand)
 
     assertFalse(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("serial ini bagus banget").triggered)
     assertFalse(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("sharon lagi pergi").triggered)
+    assertFalse(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("suasana malam ini serene banget").triggered)
 
     // Calibrated wake DTW threshold (after CAM++ 60% owner match)
     assertEquals(0.48f, com.example.assistant.SpeakerVerificationEngine.WAKE_DTW_THRESHOLD)
+  }
+
+  @Test
+  fun `SyrionDynamicIsland displays authenticating and rejected verification states clearly`() {
+    composeTestRule.setContent {
+      androidx.compose.foundation.layout.Column {
+        com.example.ui.components.SyrionDynamicIsland(
+          voiceState = com.example.assistant.VoiceAssistantUiState(
+            wakeWordEnabled = true,
+            voiceLockActive = true,
+            isVerifyingSpeaker = true,
+            isAwaitingCommand = false,
+            lastHeardText = "Ucapkan \"Halo\" untuk verifikasi...",
+            statusBadge = "Memverifikasi suara pemilik..."
+          )
+        )
+        com.example.ui.components.SyrionDynamicIsland(
+          voiceState = com.example.assistant.VoiceAssistantUiState(
+            wakeWordEnabled = true,
+            voiceLockActive = true,
+            isVerifyingSpeaker = true,
+            isAwaitingCommand = false,
+            lastHeardText = "Bukan suara pemilik · Menutup...",
+            statusBadge = "Suara asing ditolak (42%)"
+          )
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Memverifikasi suara pemilik...").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Suara asing ditolak (42%)").assertIsDisplayed()
   }
 }

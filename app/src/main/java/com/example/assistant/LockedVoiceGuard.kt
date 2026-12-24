@@ -89,6 +89,27 @@ object LockedVoiceGuard {
         return null
     }
 
+    @SuppressLint("MissingPermission")
+    fun openBest16kAudioRecordWithRetry(
+        cancelFlag: AtomicBoolean? = null,
+        maxAttempts: Int = 4,
+        retryDelayMs: Long = 75L
+    ): AudioRecord? {
+        for (attempt in 0 until maxAttempts) {
+            if (cancelFlag?.get() == true) return null
+            val rec = openBest16kAudioRecord()
+            if (rec != null) return rec
+            if (attempt + 1 < maxAttempts) {
+                try {
+                    Thread.sleep(retryDelayMs)
+                } catch (_: InterruptedException) {
+                    return null
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Normalizes quiet far-field speech (peak RMS in 38..1100) upward so CAM++
      * extractActiveSpeech and OnDeviceSpeechRecognizer hear distant "Hello Shirian" clearly
@@ -155,7 +176,7 @@ object LockedVoiceGuard {
         isMediaBusyProvider: () -> Boolean = { false },
         onSpeechStarted: () -> Unit = {}
     ): UtteranceCaptureResult {
-        val rec = openBest16kAudioRecord()
+        val rec = openBest16kAudioRecordWithRetry(cancelFlag = cancelFlag)
             ?: return UtteranceCaptureResult(
                 samples = ShortArray(0),
                 timedOutSilent = false,
@@ -170,7 +191,7 @@ object LockedVoiceGuard {
         var ringFilled = 0
 
         val captured = ArrayList<Short>(KaldiFbankExtractor.SAMPLE_RATE * 6)
-        var noiseFloorRms = 110.0
+        var noiseFloorRms = 65.0
         var consecutiveVoiceFrames = 0
         var speechDetected = false
         var speechStartedAtMs = 0L
@@ -208,7 +229,7 @@ object LockedVoiceGuard {
                 val rms = sqrt(sumSq / read.toDouble())
                 val zcr = zeroCrossings.toDouble() / read.toDouble()
                 val mediaBusy = isMediaBusyProvider()
-                val requiredRms = if (mediaBusy) max(290.0, noiseFloorRms * 1.95) else max(68.0, noiseFloorRms * 1.65)
+                val requiredRms = if (mediaBusy) max(260.0, noiseFloorRms * 1.90) else max(52.0, noiseFloorRms * 1.50)
                 val isSpeechBand = (zcr in 0.010..0.52) || (rms >= requiredRms * 1.35)
 
                 if (!speechDetected) {
@@ -229,8 +250,8 @@ object LockedVoiceGuard {
                         }
                     } else {
                         consecutiveVoiceFrames = 0
-                        val alpha = if (rms < noiseFloorRms) 0.16 else 0.06
-                        noiseFloorRms = ((1.0 - alpha) * noiseFloorRms + alpha * rms).coerceIn(45.0, 1200.0)
+                        val alpha = if (rms < noiseFloorRms) 0.18 else 0.05
+                        noiseFloorRms = ((1.0 - alpha) * noiseFloorRms + alpha * rms).coerceIn(32.0, 950.0)
                     }
                 } else {
                     for (i in 0 until read) captured.add(pcm[i])
