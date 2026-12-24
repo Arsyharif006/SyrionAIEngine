@@ -483,7 +483,6 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onChangeBubbleScale = { viewModel.setBubbleScale(it) },
                 onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
                 onSelectVoiceWakeMode = { viewModel.setVoiceWakeMode(it) },
-                onToggleVoiceReplyTts = { viewModel.setVoiceReplyTtsEnabled(it) },
                 onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
                 onToggleDesktopUa = { viewModel.toggleDesktopUa() },

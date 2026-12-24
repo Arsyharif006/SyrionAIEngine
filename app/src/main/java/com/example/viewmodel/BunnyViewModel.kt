@@ -305,15 +305,10 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             var lastWakeEnabled: Boolean? = null
             var lastVoiceMode: VoiceWakeMode? = null
-            var lastVoiceTts: Boolean? = null
             prefsRepo.preferencesFlow.collect { prefs ->
                 if (lastVoiceMode != prefs.voiceWakeMode) {
                     lastVoiceMode = prefs.voiceWakeMode
                     graph.voiceAssistant.setVoiceWakeMode(prefs.voiceWakeMode)
-                }
-                if (lastVoiceTts != prefs.voiceReplyTtsEnabled) {
-                    lastVoiceTts = prefs.voiceReplyTtsEnabled
-                    graph.voiceAssistant.setVoiceReplyTtsEnabled(prefs.voiceReplyTtsEnabled)
                 }
                 if (lastWakeEnabled != prefs.wakeWordEnabled) {
                     lastWakeEnabled = prefs.wakeWordEnabled
@@ -2022,13 +2017,6 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             prefsRepo.setVoiceWakeMode(mode)
             graph.voiceAssistant.setVoiceWakeMode(mode)
             showToast("Mode panggilan: ${mode.title}")
-        }
-    }
-
-    fun setVoiceReplyTtsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            prefsRepo.setVoiceReplyTtsEnabled(enabled)
-            graph.voiceAssistant.setVoiceReplyTtsEnabled(enabled)
         }
     }
 

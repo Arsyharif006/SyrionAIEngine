@@ -2024,86 +2024,15 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `voice TTS reply preference persists and SyrionVoiceTts callbacks complete safely`() = runBlocking {
+  fun `SettingsScreen renders without TTS controls and SyrionVoiceAssistant manages lifecycle without TTS`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val prefsRepo = AppPreferencesRepository(context)
-    assertTrue(prefsRepo.preferencesFlow.first().voiceReplyTtsEnabled)
-
-    prefsRepo.setVoiceReplyTtsEnabled(false)
-    assertFalse(prefsRepo.preferencesFlow.first().voiceReplyTtsEnabled)
-
-    prefsRepo.setVoiceReplyTtsEnabled(true)
-    assertTrue(prefsRepo.preferencesFlow.first().voiceReplyTtsEnabled)
-
-    // Ensure SyrionVoiceTts invokes onComplete safely without hanging on Robolectric/headless runtime
-    val tts = com.example.assistant.SyrionVoiceTts(context)
-    var wakeDone = false
-    var ackDone = false
-    tts.speakWakeReady(maxWaitMs = 450L) { wakeDone = true }
-    tts.speakCommandAlright(maxWaitMs = 450L) { ackDone = true }
-    org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
-    assertTrue(wakeDone)
-    assertTrue(ackDone)
-    tts.shutdown()
-
-    // Ensure SyrionVoiceAssistant handles TTS enable/disable & speakCommandAck safely
     val assistant = com.example.assistant.SyrionVoiceAssistant(context)
-    assistant.setVoiceReplyTtsEnabled(true)
-    assistant.speakCommandAck()
-    assistant.setVoiceReplyTtsEnabled(false)
-    assistant.speakCommandAck()
+    assistant.setVoiceWakeMode(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE)
     assistant.release()
-  }
 
-  @Test
-  fun `SyrionVoiceTts locks Charon Deep US Suara 1 Sigap preset and SettingsScreen renders On Off toggle only`() {
-    assertEquals(0.80f, com.example.assistant.SyrionVoiceTts.FIXED_CHARON_DEEP_PITCH, 0.001f)
-    assertEquals(1.05f, com.example.assistant.SyrionVoiceTts.FIXED_SPEECH_RATE, 0.001f)
-    assertEquals("Ready", com.example.assistant.SyrionVoiceTts.WAKE_PHRASE)
-    assertEquals("Alright", com.example.assistant.SyrionVoiceTts.ACK_PHRASE)
-
-    // selectUsVoiceOne prefers offline en-US voices sorted alphabetically by name ("US · Suara 1")
-    val ukLocal = android.speech.tts.Voice(
-      "en-gb-x-rjs-local",
-      java.util.Locale.UK,
-      android.speech.tts.Voice.QUALITY_HIGH,
-      android.speech.tts.Voice.LATENCY_NORMAL,
-      false,
-      emptySet()
-    )
-    val usNetwork = android.speech.tts.Voice(
-      "en-us-x-aaa-network",
-      java.util.Locale.US,
-      android.speech.tts.Voice.QUALITY_VERY_HIGH,
-      android.speech.tts.Voice.LATENCY_NORMAL,
-      true,
-      emptySet()
-    )
-    val usLocalTwo = android.speech.tts.Voice(
-      "en-us-x-tpf-local",
-      java.util.Locale.US,
-      android.speech.tts.Voice.QUALITY_HIGH,
-      android.speech.tts.Voice.LATENCY_NORMAL,
-      false,
-      emptySet()
-    )
-    val usLocalOne = android.speech.tts.Voice(
-      "en-us-x-iom-local",
-      java.util.Locale.US,
-      android.speech.tts.Voice.QUALITY_HIGH,
-      android.speech.tts.Voice.LATENCY_NORMAL,
-      false,
-      emptySet()
-    )
-    val chosen = com.example.assistant.SyrionVoiceTts.selectUsVoiceOne(
-      listOf(ukLocal, usNetwork, usLocalTwo, usLocalOne)
-    )
-    assertEquals("en-us-x-iom-local", chosen?.name)
-
-    var toggledValue: Boolean? = null
     composeTestRule.setContent {
       com.example.ui.screens.SettingsScreen(
-        prefs = BunnyPreferences(voiceReplyTtsEnabled = true),
+        prefs = BunnyPreferences(),
         isAccessibilityEnabled = true,
         onBack = {},
         onToggleOverlay = {},
@@ -2112,7 +2041,6 @@ class ExampleRobolectricTest {
         onChangeLyricScale = {},
         onChangeBubbleScale = {},
         onToggleWakeWord = {},
-        onToggleVoiceReplyTts = { toggledValue = it },
         onOpenAccessibilitySettings = {},
         onToggleAiEngine = {},
         onToggleDesktopUa = {},
@@ -2121,13 +2049,9 @@ class ExampleRobolectricTest {
       )
     }
 
-    composeTestRule.onNodeWithTag("settings_voice_tts_toggle").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("settings_voice_tts_toggle").performClick()
-    assertEquals(false, toggledValue)
-
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_voice_mode_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_voice_tts_toggle").assertDoesNotExist()
     composeTestRule.onNodeWithTag("settings_voice_tts_card").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("tts_preview_wake_button").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("tts_rate_slider").assertDoesNotExist()
-    composeTestRule.onNodeWithTag("tts_voice_selector_section").assertDoesNotExist()
   }
 }

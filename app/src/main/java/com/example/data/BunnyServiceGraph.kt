@@ -80,7 +80,6 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
                     )
                     pendingScreenContext.value = ctx to devicePlan.screenPrompt.ifBlank { command }
                     pendingExternalTab.value = AppTab.CHAT_AI
-                    voiceAssistant.speakCommandAck()
                     if (!isAppForeground.value) {
                         launchMainActivityFromBackground()
                     }
@@ -112,7 +111,6 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
                 if (devicePlan.actionType == DeviceActionType.OPEN_APP_CONTROL) {
                     appControlRepo.refreshUsageAnalytics()
                     pendingExternalTab.value = AppTab.APP_CONTROL
-                    voiceAssistant.speakCommandAck()
                     if (!isAppForeground.value) {
                         launchMainActivityFromBackground()
                     }
@@ -136,8 +134,6 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
                     }
                     if (devicePlan.awaitDictationPrompt && result.launched) {
                         voiceAssistant.enterDictationAwaitMode()
-                    } else if (result.launched) {
-                        voiceAssistant.speakCommandAck()
                     }
                     pendingVoiceCommand.value = VoiceDispatchEvent(
                         command = command,
@@ -297,7 +293,6 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
             val libMatch = findBestTrackInLibrary(query)
             if (libMatch != null) {
                 val msg = "Memutar \"${libMatch.title}\" - ${libMatch.artist} dari Library Syrion"
-                voiceAssistant.speakCommandAck()
                 pendingVoiceCommand.value = VoiceDispatchEvent(
                     command = rawCommand,
                     handledDirectly = true,
@@ -323,7 +318,6 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
             val best = onlineHits.firstOrNull()
             if (best != null) {
                 val msg = "Memutar \"${best.title}\" - ${best.artist}"
-                voiceAssistant.speakCommandAck()
                 pendingVoiceCommand.value = VoiceDispatchEvent(
                     command = rawCommand,
                     handledDirectly = true,

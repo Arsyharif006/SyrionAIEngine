@@ -73,15 +73,10 @@ class SyrionVoiceAssistant(private val appContext: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private val voiceTts = SyrionVoiceTts(appContext)
 
     private var recognizer: SpeechRecognizer? = null
     private var awaitingCommandUntilMs: Long = 0L
     private var wakeChimePlayedForWindow: Boolean = false
-    @Volatile
-    private var wakeTtsPendingForFollowUp: Boolean = false
-    @Volatile
-    private var voiceReplyTtsEnabled: Boolean = true
     private var lastCommandText: String = ""
     private var lastCommandAtMs: Long = 0L
     private var vadCooldownUntilMs: Long = 0L
@@ -155,19 +150,6 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         }
     }
 
-    fun setVoiceReplyTtsEnabled(enabled: Boolean) {
-        voiceReplyTtsEnabled = enabled
-        if (!enabled) {
-            voiceTts.stop()
-        }
-    }
-
-    fun speakCommandAck() {
-        if (!voiceReplyTtsEnabled || isAudioCallOrRecordingBusy()) return
-        vadCooldownUntilMs = max(vadCooldownUntilMs, System.currentTimeMillis() + 1_350L)
-        voiceTts.speakCommandAlright()
-    }
-
     fun setWakeWordEnabled(enabled: Boolean) {
         if (shouldRun == enabled) {
             if (!enabled) return
@@ -232,8 +214,6 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         runOnMainSyncOrPost {
             isPausedForExternalMic.set(false)
             cancelScheduledRunnables()
-            voiceTts.stop()
-            wakeTtsPendingForFollowUp = false
             stopPassiveVadLoop()
             stopRecognizerInternal()
             recognitionInFlight = false
@@ -527,10 +507,6 @@ class SyrionVoiceAssistant(private val appContext: Context) {
             pendingRestartRunnable = null
             if (!shouldRun || isPausedForExternalMic.get() || !hasRecordPermission()) return@Runnable
             if (isAudioCallOrRecordingBusy()) return@Runnable
-            if (voiceTts.isSpeakingNow) {
-                scheduleDirectRecognition(400L)
-                return@Runnable
-            }
             if (isMediaBusyWithHysteresis() && !isUserActivelySpeakingOrAwaiting()) {
                 evaluateListenMode()
                 return@Runnable
@@ -818,7 +794,6 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         val sessionId = ++activeSessionSeq
         var partialWakeMatched = false
         var partialTrailingCommand = ""
-        var commandDispatchedInSession = false
 
         recognizer = rec
         rec.setRecognitionListener(object : RecognitionListener {
@@ -864,18 +839,13 @@ class SyrionVoiceAssistant(private val appContext: Context) {
                         return
                     } else {
                         if (!wakeChimePlayedForWindow) {
-                            playWakeChimeAndHaptic(soundAllowed = !voiceReplyTtsEnabled)
+                            playWakeChimeAndHaptic(soundAllowed = true)
                             wakeChimePlayedForWindow = true
-                            wakeTtsPendingForFollowUp = voiceReplyTtsEnabled
                         }
                         awaitingCommandUntilMs = System.currentTimeMillis() + 10_000L
                         _state.value = _state.value.copy(
                             isAwaitingCommand = true,
-                            statusBadge = if (voiceReplyTtsEnabled) {
-                                "Ready! Katakan perintahmu..."
-                            } else {
-                                "Syrion aktif! Katakan perintahmu..."
-                            }
+                            statusBadge = "Syrion aktif! Katakan perintahmu..."
                         )
                         finishRecognitionShot(continueFollowUp = true, wasCommandDispatched = false, restartDelayMs = 260L)
                         return
@@ -942,30 +912,26 @@ class SyrionVoiceAssistant(private val appContext: Context) {
                 errorBackoffUntilMs = 0L
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                 var needFollowUp = false
+                var commandDispatchedInSession = false
                 if (matches.isNotEmpty()) {
                     val outcome = handleTranscriptCandidates(matches, isFinal = true)
                     needFollowUp = outcome.needFollowUp
                     commandDispatchedInSession = outcome.dispatched
                 } else if (partialWakeMatched) {
                     if (partialTrailingCommand.isNotBlank()) {
-                        playWakeChimeAndHaptic(soundAllowed = !voiceReplyTtsEnabled)
+                        playWakeChimeAndHaptic(soundAllowed = true)
                         awaitingCommandUntilMs = 0L
                         dispatchCommand(partialTrailingCommand)
                         commandDispatchedInSession = true
                     } else {
                         if (!wakeChimePlayedForWindow) {
-                            playWakeChimeAndHaptic(soundAllowed = !voiceReplyTtsEnabled)
+                            playWakeChimeAndHaptic(soundAllowed = true)
                             wakeChimePlayedForWindow = true
-                            wakeTtsPendingForFollowUp = voiceReplyTtsEnabled
                         }
                         awaitingCommandUntilMs = System.currentTimeMillis() + 10_000L
                         _state.value = _state.value.copy(
                             isAwaitingCommand = true,
-                            statusBadge = if (voiceReplyTtsEnabled) {
-                                "Ready! Katakan perintahmu..."
-                            } else {
-                                "Syrion aktif! Katakan perintahmu..."
-                            }
+                            statusBadge = "Syrion aktif! Katakan perintahmu..."
                         )
                         needFollowUp = true
                     }
@@ -973,7 +939,7 @@ class SyrionVoiceAssistant(private val appContext: Context) {
                 finishRecognitionShot(
                     continueFollowUp = needFollowUp,
                     wasCommandDispatched = commandDispatchedInSession,
-                    restartDelayMs = if (commandDispatchedInSession && voiceReplyTtsEnabled) 1_100L else 160L
+                    restartDelayMs = 160L
                 )
             }
 
@@ -1064,46 +1030,20 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         val awaiting = System.currentTimeMillis() < awaitingCommandUntilMs
         if (continueFollowUp && !isPausedForExternalMic.get() && awaiting && (shouldRun || oneShotActive)) {
             pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
-            val startFollowUpSession = {
-                val followUpTask = Runnable {
-                    pendingRestartRunnable = null
-                    if (!isPausedForExternalMic.get() && !isAudioCallOrRecordingBusy() && (shouldRun || oneShotActive)) {
-                        awaitingCommandUntilMs = System.currentTimeMillis() + 10_000L
-                        startRecognitionSession()
-                    } else {
-                        recognitionInFlight = false
-                        oneShotActive = false
-                        awaitingDictation = false
-                    }
+            val followUpTask = Runnable {
+                pendingRestartRunnable = null
+                if (!isPausedForExternalMic.get() && !isAudioCallOrRecordingBusy() && (shouldRun || oneShotActive)) {
+                    startRecognitionSession()
+                } else {
+                    recognitionInFlight = false
+                    oneShotActive = false
+                    awaitingDictation = false
                 }
-                pendingRestartRunnable = followUpTask
-                mainHandler.postDelayed(followUpTask, 140L)
-                Unit
             }
-
-            if (wakeTtsPendingForFollowUp && voiceReplyTtsEnabled && !isAudioCallOrRecordingBusy()) {
-                wakeTtsPendingForFollowUp = false
-                voiceTts.speakWakeReady {
-                    startFollowUpSession()
-                }
-            } else {
-                wakeTtsPendingForFollowUp = false
-                val followUpTask = Runnable {
-                    pendingRestartRunnable = null
-                    if (!isPausedForExternalMic.get() && !isAudioCallOrRecordingBusy() && (shouldRun || oneShotActive)) {
-                        startRecognitionSession()
-                    } else {
-                        recognitionInFlight = false
-                        oneShotActive = false
-                        awaitingDictation = false
-                    }
-                }
-                pendingRestartRunnable = followUpTask
-                mainHandler.postDelayed(followUpTask, 280L)
-            }
+            pendingRestartRunnable = followUpTask
+            mainHandler.postDelayed(followUpTask, 280L)
             return
         }
-        wakeTtsPendingForFollowUp = false
 
         oneShotActive = false
         awaitingDictation = false
@@ -1222,19 +1162,14 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         return if (wake.trailingCommand.isBlank()) {
             if (isFinal) {
                 if (!wakeChimePlayedForWindow) {
-                    playWakeChimeAndHaptic(soundAllowed = !voiceReplyTtsEnabled)
+                    playWakeChimeAndHaptic(soundAllowed = true)
                     wakeChimePlayedForWindow = true
-                    wakeTtsPendingForFollowUp = voiceReplyTtsEnabled
                 }
                 awaitingCommandUntilMs = now + 10_000L
                 _state.value = _state.value.copy(
                     isAwaitingCommand = true,
                     lastHeardText = fullText,
-                    statusBadge = if (voiceReplyTtsEnabled) {
-                        "Ready! Katakan perintahmu..."
-                    } else {
-                        "Syrion aktif! Katakan perintahmu..."
-                    }
+                    statusBadge = "Syrion aktif! Katakan perintahmu..."
                 )
                 CandidateOutcome(needFollowUp = true, dispatched = false)
             } else {
@@ -1248,7 +1183,7 @@ class SyrionVoiceAssistant(private val appContext: Context) {
             }
         } else if (isFinal) {
             if (!wakeChimePlayedForWindow) {
-                playWakeChimeAndHaptic(soundAllowed = !voiceReplyTtsEnabled)
+                playWakeChimeAndHaptic(soundAllowed = true)
             }
             wakeChimePlayedForWindow = false
             awaitingCommandUntilMs = 0L
@@ -1329,8 +1264,6 @@ class SyrionVoiceAssistant(private val appContext: Context) {
         shouldRun = false
         oneShotActive = false
         awaitingDictation = false
-        wakeTtsPendingForFollowUp = false
-        voiceTts.shutdown()
         unregisterMediaPlaybackMonitor()
         stopPassiveVadLoop()
         runOnMainSyncOrPost {

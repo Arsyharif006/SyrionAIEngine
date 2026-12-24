@@ -97,7 +97,6 @@ fun SettingsScreen(
     onChangeBubbleScale: (Float) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSelectVoiceWakeMode: (VoiceWakeMode) -> Unit = {},
-    onToggleVoiceReplyTts: (Boolean) -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
     onToggleDesktopUa: () -> Unit,
@@ -222,13 +221,6 @@ fun SettingsScreen(
             VoiceWakeModeSelectorCard(
                 selectedMode = prefs.voiceWakeMode,
                 onSelectMode = onSelectVoiceWakeMode
-            )
-            SettingsToggleCard(
-                title = "Suara Balasan Asisten (TTS)",
-                subtitle = "Jawab \"Ready\" saat dipanggil & \"Alright\" saat jalankan perintah (US · Suara 1 · Sigap)",
-                checked = prefs.voiceReplyTtsEnabled,
-                onCheckedChange = onToggleVoiceReplyTts,
-                testTag = "settings_voice_tts_toggle"
             )
             Surface(
                 shape = RoundedCornerShape(18.dp),
