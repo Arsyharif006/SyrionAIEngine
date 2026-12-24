@@ -252,7 +252,11 @@ class BunnyAssistantOverlayService : Service() {
         )
         val voiceState = graph.voiceAssistant.state.value
         val wakeText = when {
+            voiceState.isMediaStandby && voiceState.voiceLockActive ->
+                "Mode Video Aman (Terkunci) · Tahan Bubble untuk suara pemilik"
             voiceState.isMediaStandby -> "Mode Video Aman · Tahan Bubble untuk bicara ke Syrion"
+            voiceState.wakeWordEnabled && voiceState.voiceLockActive ->
+                "Kunci Suara aktif · Hanya suara pemilik yang diizinkan"
             voiceState.wakeWordEnabled -> "Ucapkan \"Hello Syrion\" atau tahan Bubble untuk bicara"
             else -> "Ketuk 1x menu, 2x Beranda, 3x Musik, tahan Bubble untuk bicara"
         }
@@ -677,10 +681,13 @@ class BunnyAssistantOverlayService : Service() {
     private fun updateVoiceIsland(voiceState: VoiceAssistantUiState, allowDisplay: Boolean) {
         if (!voiceIslandBuilt) return
         val root = voiceIslandRoot ?: return
-        val shouldShow = allowDisplay && voiceState.isAwaitingCommand
+        val shouldShow = allowDisplay && (voiceState.isAwaitingCommand || voiceState.isVerifyingSpeaker)
 
         if (shouldShow) {
-            voiceIslandTitle?.text = voiceState.statusBadge.ifBlank { "Syrion aktif · Katakan perintah..." }
+            voiceIslandTitle?.text = voiceState.statusBadge.ifBlank {
+                if (voiceState.isVerifyingSpeaker) "Memverifikasi suara pemilik..."
+                else "Syrion aktif · Katakan perintah..."
+            }
             val heard = voiceState.lastHeardText.trim()
             voiceIslandSubtitle?.apply {
                 if (heard.isNotBlank()) {
@@ -730,19 +737,38 @@ class BunnyAssistantOverlayService : Service() {
         scope.launch {
             var lastWakePref: Boolean? = null
             var lastWakeMode: com.example.data.VoiceWakeMode? = null
+            var lastVoiceLockEnabled: Boolean? = null
+            var lastVoiceStrictness: com.example.assistant.VoiceLockStrictness? = null
+            var lastOperational: Boolean? = null
             combine(
                 graph.audioPlayer.state,
                 graph.prefsRepo.preferencesFlow,
                 graph.isAppForeground,
-                graph.voiceAssistant.state
-            ) { playback, prefs, isForeground, voiceState ->
-                listOf(playback, prefs, isForeground, voiceState)
+                graph.voiceAssistant.state,
+                graph.speakerVerifier.modelState,
+                graph.speakerVerifier.ownerProfile
+            ) { tuple ->
+                tuple
             }.collect { tuple ->
                 val playback = tuple[0] as AudioPlaybackState
                 val prefs = tuple[1] as BunnyPreferences
                 val isForeground = tuple[2] as Boolean
                 val voiceState = tuple[3] as VoiceAssistantUiState
                 latestVoiceState = voiceState
+
+                val operational = graph.speakerVerifier.isVerificationOperational()
+                if (lastVoiceLockEnabled != prefs.voiceLockEnabled ||
+                    lastVoiceStrictness != prefs.voiceLockStrictness ||
+                    lastOperational != operational
+                ) {
+                    lastVoiceLockEnabled = prefs.voiceLockEnabled
+                    lastVoiceStrictness = prefs.voiceLockStrictness
+                    lastOperational = operational
+                    graph.voiceAssistant.setVoiceLockConfig(
+                        prefs.voiceLockEnabled,
+                        prefs.voiceLockStrictness
+                    )
+                }
 
                 if (lastWakeMode != prefs.voiceWakeMode) {
                     lastWakeMode = prefs.voiceWakeMode

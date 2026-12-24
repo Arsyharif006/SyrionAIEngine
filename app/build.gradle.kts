@@ -111,6 +111,8 @@ dependencies {
   implementation(libs.converter.moshi)
   // Offline Qwen GGUF inference (no Firebase AI / Google API key required)
   implementation(libs.llama.kotlin.android)
+  // On-device CAM++ neural speaker verification (Voice Match)
+  implementation(libs.onnxruntime.android)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)

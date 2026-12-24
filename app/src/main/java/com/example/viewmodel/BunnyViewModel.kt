@@ -11,9 +11,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.ChatAiRepository
 import com.example.assistant.DeviceActionType
 import com.example.assistant.DeviceAppLauncher
+import com.example.assistant.OwnerVoiceProfile
+import com.example.assistant.SpeakerModelState
+import com.example.assistant.SpeakerModelStatus
+import com.example.assistant.SpeakerVerificationResult
 import com.example.assistant.SyrionAccessibilityService
 import com.example.assistant.VoiceAssistantUiState
 import com.example.assistant.VoiceCommandParser
+import com.example.assistant.VoiceLockStrictness
 import com.example.audio.AudioPlaybackState
 import com.example.data.AppControlRepository
 import com.example.data.BunnyPreferences
@@ -86,6 +91,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     private val chatRepo = graph.chatAiRepo
     private val appControlRepo = graph.appControlRepo
     val audioPlayer = graph.audioPlayer
+    val speakerVerifier = graph.speakerVerifier
 
     val preferences: StateFlow<BunnyPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, BunnyPreferences())
@@ -99,6 +105,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
     val bgHistory: StateFlow<List<BgRemovedImageItem>> = bgRemover.history
     val playbackState: StateFlow<AudioPlaybackState> = audioPlayer.state
     val voiceAssistantState: StateFlow<VoiceAssistantUiState> = graph.voiceAssistant.state
+    val speakerModelState: StateFlow<SpeakerModelState> = speakerVerifier.modelState
+    val ownerVoiceProfile: StateFlow<OwnerVoiceProfile?> = speakerVerifier.ownerProfile
+    val lastVoiceVerificationResult: StateFlow<SpeakerVerificationResult?> = speakerVerifier.lastVerificationResult
     val isAccessibilityEnabled: StateFlow<Boolean> = SyrionAccessibilityService.isServiceConnected
 
     val appUsageSummaries: StateFlow<List<AppUsageSummary>> = appControlRepo.appUsageSummaries
@@ -127,6 +136,9 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _showAiModelPicker = MutableStateFlow(false)
     val showAiModelPicker: StateFlow<Boolean> = _showAiModelPicker.asStateFlow()
+
+    private val _showVoiceEnrollmentDialog = MutableStateFlow(false)
+    val showVoiceEnrollmentDialog: StateFlow<Boolean> = _showVoiceEnrollmentDialog.asStateFlow()
 
     // Browser multi-tab states
     private val initialBrowserTab = BrowserTab(
@@ -305,7 +317,29 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             var lastWakeEnabled: Boolean? = null
             var lastVoiceMode: VoiceWakeMode? = null
-            prefsRepo.preferencesFlow.collect { prefs ->
+            var lastVoiceLockEnabled: Boolean? = null
+            var lastVoiceStrictness: VoiceLockStrictness? = null
+            var lastOperational: Boolean? = null
+            kotlinx.coroutines.flow.combine(
+                prefsRepo.preferencesFlow,
+                speakerVerifier.modelState,
+                speakerVerifier.ownerProfile
+            ) { prefs, _, _ ->
+                prefs
+            }.collect { prefs ->
+                val operational = speakerVerifier.isVerificationOperational()
+                if (lastVoiceLockEnabled != prefs.voiceLockEnabled ||
+                    lastVoiceStrictness != prefs.voiceLockStrictness ||
+                    lastOperational != operational
+                ) {
+                    lastVoiceLockEnabled = prefs.voiceLockEnabled
+                    lastVoiceStrictness = prefs.voiceLockStrictness
+                    lastOperational = operational
+                    graph.voiceAssistant.setVoiceLockConfig(
+                        prefs.voiceLockEnabled,
+                        prefs.voiceLockStrictness
+                    )
+                }
                 if (lastVoiceMode != prefs.voiceWakeMode) {
                     lastVoiceMode = prefs.voiceWakeMode
                     graph.voiceAssistant.setVoiceWakeMode(prefs.voiceWakeMode)
@@ -2034,6 +2068,93 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             graph.voiceAssistant.resumeAfterExternalMic()
         }
+    }
+
+    fun openVoiceEnrollmentDialog(show: Boolean) {
+        if (show) {
+            speakerVerifier.refreshState()
+        }
+        _showVoiceEnrollmentDialog.value = show
+    }
+
+    fun downloadSpeakerVerificationModel() {
+        speakerVerifier.startModelDownload { res ->
+            res.onSuccess {
+                showToast("Model Kunci Suara CAM++ siap digunakan!")
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "Gagal mengunduh model Kunci Suara")
+            }
+        }
+    }
+
+    fun cancelSpeakerModelDownload() {
+        speakerVerifier.cancelModelDownload()
+        showToast("Unduhan model Kunci Suara dibatalkan")
+    }
+
+    fun setVoiceLockEnabled(enabled: Boolean) {
+        if (enabled && !speakerVerifier.isVerificationOperational()) {
+            openVoiceEnrollmentDialog(true)
+            showToast("Daftarkan suara pemilik terlebih dahulu untuk mengaktifkan Kunci Suara")
+            return
+        }
+        viewModelScope.launch {
+            prefsRepo.setVoiceLockEnabled(enabled)
+            graph.voiceAssistant.setVoiceLockConfig(enabled, preferences.value.voiceLockStrictness)
+            showToast(
+                if (enabled) "Kunci Suara Pemilik aktif · Hanya suaramu yang diizinkan"
+                else "Kunci Suara Pemilik dinonaktifkan"
+            )
+        }
+    }
+
+    fun setVoiceLockStrictness(strictness: VoiceLockStrictness) {
+        viewModelScope.launch {
+            prefsRepo.setVoiceLockStrictness(strictness)
+            graph.voiceAssistant.setVoiceLockConfig(preferences.value.voiceLockEnabled, strictness)
+            showToast("Sensitivitas Kunci Suara: ${strictness.title}")
+        }
+    }
+
+    fun setVoiceLockApplyToChatMic(apply: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setVoiceLockApplyToChatMic(apply)
+        }
+    }
+
+    fun deleteOwnerVoiceProfile() {
+        speakerVerifier.deleteEnrolledProfile()
+        viewModelScope.launch {
+            prefsRepo.setVoiceLockEnabled(false)
+            graph.voiceAssistant.setVoiceLockConfig(false, preferences.value.voiceLockStrictness)
+        }
+        showToast("Profil suara pemilik dihapus")
+    }
+
+    fun isChatVoiceLockEnforced(): Boolean {
+        val p = preferences.value
+        return p.voiceLockEnabled &&
+            p.voiceLockApplyToChatMic &&
+            speakerVerifier.isVerificationOperational()
+    }
+
+    fun startLockedChatVoiceCapture(
+        onStatus: (String) -> Unit,
+        onTranscript: (String) -> Unit,
+        onRejected: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        graph.voiceAssistant.triggerLockedChatVoiceCapture(
+            onStatus = onStatus,
+            onTranscript = onTranscript,
+            onRejected = onRejected,
+            onError = onError
+        )
+    }
+
+    fun cancelLockedChatVoiceCapture() {
+        graph.voiceAssistant.cancelLockedChatVoiceCapture()
+        graph.voiceAssistant.resumeAfterExternalMic()
     }
 
     fun openAccessibilitySettings() {

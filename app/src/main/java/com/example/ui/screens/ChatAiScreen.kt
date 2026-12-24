@@ -132,6 +132,7 @@ fun ChatAiScreen(
     playback: AudioPlaybackState,
     libraryCount: Int,
     wakeWordEnabled: Boolean,
+    voiceLockEnforced: Boolean = false,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
     onCancelGeneration: () -> Unit = {},
@@ -142,6 +143,13 @@ fun ChatAiScreen(
     onDownloadActiveModel: () -> Unit = {},
     onCancelModelDownload: () -> Unit = {},
     onPauseWakeWordForStt: (Boolean) -> Unit,
+    onStartLockedVoiceInput: (
+        onStatus: (String) -> Unit,
+        onTranscript: (String) -> Unit,
+        onRejected: (String) -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> },
+    onCancelLockedVoiceInput: () -> Unit = {},
     onPlayAiTrack: (AiRecommendedTrack, List<AiRecommendedTrack>) -> Unit,
     onPlayAllAiTracks: (List<AiRecommendedTrack>) -> Unit,
     onAddAiTrackToLibrary: (AiRecommendedTrack) -> Unit,
@@ -162,6 +170,7 @@ fun ChatAiScreen(
     var sttSessionId by remember { mutableIntStateOf(0) }
     var sttStartJob by remember { mutableStateOf<Job?>(null) }
     var didPauseWakeForStt by remember { mutableStateOf(false) }
+    var lockedCaptureInFlight by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     fun releaseRecognizerOnly() {
@@ -195,6 +204,10 @@ fun ChatAiScreen(
 
     fun stopManualStt() {
         releaseRecognizerOnly()
+        if (lockedCaptureInFlight) {
+            lockedCaptureInFlight = false
+            onCancelLockedVoiceInput()
+        }
         isSttListening = false
         sttPartialText = ""
         setWakePaused(false)
@@ -240,6 +253,42 @@ fun ChatAiScreen(
     fun startManualStt() {
         releaseRecognizerOnly()
         sttErrorText = null
+
+        if (voiceLockEnforced) {
+            lockedCaptureInFlight = true
+            isSttListening = true
+            sttPartialText = "Kunci Suara · Mendengarkan & verifikasi..."
+            onStartLockedVoiceInput(
+                { status ->
+                    if (lockedCaptureInFlight) {
+                        sttPartialText = status
+                    }
+                },
+                { spoken ->
+                    lockedCaptureInFlight = false
+                    isSttListening = false
+                    sttPartialText = ""
+                    if (spoken.isNotBlank()) {
+                        input = ""
+                        onSendMessage(spoken)
+                    }
+                },
+                { rejectedMsg ->
+                    lockedCaptureInFlight = false
+                    isSttListening = false
+                    sttPartialText = ""
+                    sttErrorText = rejectedMsg
+                },
+                { errMsg ->
+                    lockedCaptureInFlight = false
+                    isSttListening = false
+                    sttPartialText = ""
+                    sttErrorText = errMsg
+                }
+            )
+            return
+        }
+
         setWakePaused(true)
 
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -866,7 +915,9 @@ fun ChatAiScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = sttPartialText.ifBlank { "Mendengarkan suara..." },
+                        text = sttPartialText.ifBlank {
+                            if (voiceLockEnforced) "Kunci Suara · Mendengarkan..." else "Mendengarkan suara..."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = BunnyWhite,
                         maxLines = 1,

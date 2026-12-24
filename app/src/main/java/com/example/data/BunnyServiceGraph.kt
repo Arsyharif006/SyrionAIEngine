@@ -6,6 +6,7 @@ import android.provider.Settings
 import com.example.assistant.DeviceActionType
 import com.example.assistant.DeviceAppLauncher
 import com.example.assistant.DeviceExecutionResult
+import com.example.assistant.SpeakerVerificationEngine
 import com.example.assistant.SyrionAccessibilityService
 import com.example.assistant.SyrionVoiceAssistant
 import com.example.assistant.VoiceCommandParser
@@ -47,7 +48,8 @@ class BunnyServiceGraph private constructor(private val appContext: Context) {
     val docRepo = DocumentStudioRepository(appContext)
     val bgRemover = ImageBackgroundRemover(appContext)
     val audioPlayer = BunnyAudioPlayer(appContext)
-    val voiceAssistant = SyrionVoiceAssistant(appContext)
+    val speakerVerifier = SpeakerVerificationEngine(appContext)
+    val voiceAssistant = SyrionVoiceAssistant(appContext, speakerVerifier)
     val offlineModelManager = com.example.ai.OfflineModelManager(appContext)
     val chatAiRepo = com.example.ai.ChatAiRepository(offlineModelManager)
     val appControlRepo = AppControlRepository.get(appContext)

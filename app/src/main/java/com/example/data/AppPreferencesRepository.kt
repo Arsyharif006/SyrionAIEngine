@@ -42,6 +42,9 @@ data class BunnyPreferences(
     val bubbleScale: Float = DEFAULT_BUBBLE_SCALE,
     val wakeWordEnabled: Boolean = false,
     val voiceWakeMode: VoiceWakeMode = VoiceWakeMode.SMART_MEDIA_SAFE,
+    val voiceLockEnabled: Boolean = false,
+    val voiceLockStrictness: com.example.assistant.VoiceLockStrictness = com.example.assistant.VoiceLockStrictness.STRICT,
+    val voiceLockApplyToChatMic: Boolean = true,
     val aiEngineEnabled: Boolean = true,
     val selectedAiModelId: String = com.example.ai.DEFAULT_OFFLINE_QWEN_MODEL_ID,
     val autoDownloadOnline: Boolean = false,
@@ -68,6 +71,9 @@ class AppPreferencesRepository(private val context: Context) {
         val BUBBLE_SCALE = floatPreferencesKey("bubble_scale")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val VOICE_WAKE_MODE = stringPreferencesKey("voice_wake_mode")
+        val VOICE_LOCK_ENABLED = booleanPreferencesKey("voice_lock_enabled")
+        val VOICE_LOCK_STRICTNESS = stringPreferencesKey("voice_lock_strictness")
+        val VOICE_LOCK_CHAT_MIC = booleanPreferencesKey("voice_lock_chat_mic")
         val AI_ENGINE_ENABLED = booleanPreferencesKey("ai_engine_enabled")
         val SELECTED_AI_MODEL = stringPreferencesKey("selected_ai_model")
         val AUTO_DOWNLOAD_ONLINE = booleanPreferencesKey("auto_download_online")
@@ -86,6 +92,9 @@ class AppPreferencesRepository(private val context: Context) {
                 .coerceIn(BunnyPreferences.MIN_BUBBLE_SCALE, BunnyPreferences.MAX_BUBBLE_SCALE),
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             voiceWakeMode = VoiceWakeMode.fromKey(prefs[Keys.VOICE_WAKE_MODE]),
+            voiceLockEnabled = prefs[Keys.VOICE_LOCK_ENABLED] ?: false,
+            voiceLockStrictness = com.example.assistant.VoiceLockStrictness.fromKey(prefs[Keys.VOICE_LOCK_STRICTNESS]),
+            voiceLockApplyToChatMic = prefs[Keys.VOICE_LOCK_CHAT_MIC] ?: true,
             aiEngineEnabled = prefs[Keys.AI_ENGINE_ENABLED] ?: true,
             selectedAiModelId = com.example.ai.normalizeAiModelId(prefs[Keys.SELECTED_AI_MODEL]),
             autoDownloadOnline = prefs[Keys.AUTO_DOWNLOAD_ONLINE] ?: false,
@@ -122,6 +131,18 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setVoiceWakeMode(mode: VoiceWakeMode) {
         context.bunnyDataStore.edit { it[Keys.VOICE_WAKE_MODE] = mode.storageKey }
+    }
+
+    suspend fun setVoiceLockEnabled(enabled: Boolean) {
+        context.bunnyDataStore.edit { it[Keys.VOICE_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setVoiceLockStrictness(strictness: com.example.assistant.VoiceLockStrictness) {
+        context.bunnyDataStore.edit { it[Keys.VOICE_LOCK_STRICTNESS] = strictness.storageKey }
+    }
+
+    suspend fun setVoiceLockApplyToChatMic(enabled: Boolean) {
+        context.bunnyDataStore.edit { it[Keys.VOICE_LOCK_CHAT_MIC] = enabled }
     }
 
     suspend fun setAiEngineEnabled(enabled: Boolean) {

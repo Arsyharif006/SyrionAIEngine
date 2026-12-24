@@ -2054,4 +2054,158 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("settings_voice_tts_toggle").assertDoesNotExist()
     composeTestRule.onNodeWithTag("settings_voice_tts_card").assertDoesNotExist()
   }
+
+  @Test
+  fun `kaldi fbank extractor produces zero-mean 80-dim features and trims active speech`() {
+    val sampleRate = com.example.assistant.KaldiFbankExtractor.SAMPLE_RATE
+    // 0.3s silence + 0.8s 440Hz tone + 0.3s silence
+    val totalSamples = (sampleRate * 1.4).toInt()
+    val silenceStart = (sampleRate * 0.3).toInt()
+    val speechEnd = (sampleRate * 1.1).toInt()
+    val pcm = ShortArray(totalSamples) { i ->
+      if (i in silenceStart until speechEnd) {
+        (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 7500.0).toInt().toShort()
+      } else {
+        0
+      }
+    }
+
+    val trimmed = com.example.assistant.KaldiFbankExtractor.extractActiveSpeech(pcm)
+    assertTrue("Expected active duration >= 550ms, was ${trimmed.activeDurationMs}", trimmed.activeDurationMs >= 550)
+    assertTrue("Expected peak RMS > 1000, was ${trimmed.peakRms}", trimmed.peakRms > 1000.0)
+    assertTrue("Expected silence trimmed", trimmed.activeSamples.size < pcm.size)
+
+    val (frames, fbank) = com.example.assistant.KaldiFbankExtractor.computeNormalizedFbank(
+      pcm = trimmed.activeSamples,
+      subtractMean = true
+    )
+    val bins = com.example.assistant.KaldiFbankExtractor.NUM_MEL_BINS
+    assertEquals(80, bins)
+    assertTrue("Expected >= 40 frames, was $frames", frames >= 40)
+    assertEquals(frames * bins, fbank.size)
+
+    // Verify utterance-level CMN zero mean on every mel bin
+    for (m in 0 until bins) {
+      var sum = 0.0
+      for (t in 0 until frames) {
+        val v = fbank[t * bins + m]
+        assertTrue("Non-finite fbank value at ($t,$m)", v.isFinite())
+        sum += v
+      }
+      val mean = sum / frames.toDouble()
+      assertTrue("Expected CMN mean near 0 at bin $m, was $mean", kotlin.math.abs(mean) < 1e-4)
+    }
+
+    val leBytes = com.example.assistant.KaldiFbankExtractor.pcmShortsToLittleEndianBytes(shortArrayOf(0x0102.toShort()))
+    assertEquals(2, leBytes.size)
+    assertEquals(0x02.toByte(), leBytes[0])
+    assertEquals(0x01.toByte(), leBytes[1])
+  }
+
+  @Test
+  fun `speaker verification scoring, persistence, ring tail, and voice lock prefs work end-to-end`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val engine = com.example.assistant.SpeakerVerificationEngine(context)
+    engine.deleteEnrolledProfile()
+
+    val ownerVec1 = FloatArray(512) { idx -> if (idx < 256) 1f else 0.1f }
+    val ownerVec2 = FloatArray(512) { idx -> if (idx < 256) 0.96f else 0.14f }
+    val strangerVec = FloatArray(512) { idx -> if (idx >= 256) 1f else -0.15f }
+
+    val savedRes = engine.saveEnrolledProfile(listOf(ownerVec1, ownerVec2), "Pemilik Uji")
+    assertTrue(savedRes.isSuccess)
+    val profile = savedRes.getOrThrow()
+    assertTrue(profile.isValid)
+    assertEquals(2, profile.sampleCount)
+
+    val ownerScore = com.example.assistant.SpeakerVerificationEngine.scoreAgainstProfile(ownerVec1, profile)
+    val strangerScore = com.example.assistant.SpeakerVerificationEngine.scoreAgainstProfile(strangerVec, profile)
+    assertTrue("Owner score too low: $ownerScore", ownerScore >= 0.95f)
+    assertTrue("Stranger score too high: $strangerScore", strangerScore < 0.35f)
+    assertTrue(ownerScore >= com.example.assistant.VoiceLockStrictness.ULTRA_STRICT.threshold)
+    assertFalse(strangerScore >= com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
+
+    // Verify persistence reload from disk
+    val reloadedEngine = com.example.assistant.SpeakerVerificationEngine(context)
+    val reloaded = reloadedEngine.ownerProfile.value
+    assertNotNull(reloaded)
+    assertEquals("Pemilik Uji", reloaded?.profileName)
+    assertEquals(2, reloaded?.sampleCount)
+    reloadedEngine.deleteEnrolledProfile()
+
+    // Guard against HTML/small invalid ONNX file
+    val badModel = java.io.File(context.cacheDir, "bad_campplus.onnx").apply {
+      writeText("<html>404 Not Found</html>")
+    }
+    assertFalse(com.example.assistant.SpeakerVerificationEngine.isValidOnnxFile(badModel))
+    badModel.delete()
+
+    // Ring buffer wrap-around tail copy
+    val ring = shortArrayOf(10, 20, 30, 40, 50)
+    val tail = com.example.assistant.LockedVoiceGuard.copyRingTailShorts(ring, writeIdx = 2, sampleCount = 4)
+    assertEquals(listOf<Short>(40, 50, 10, 20), tail.toList())
+
+    // Preferences persistence for Voice Lock
+    val prefsRepo = AppPreferencesRepository(context)
+    prefsRepo.setVoiceLockEnabled(true)
+    prefsRepo.setVoiceLockStrictness(com.example.assistant.VoiceLockStrictness.ULTRA_STRICT)
+    prefsRepo.setVoiceLockApplyToChatMic(false)
+    val latest = prefsRepo.preferencesFlow.first()
+    assertTrue(latest.voiceLockEnabled)
+    assertEquals(com.example.assistant.VoiceLockStrictness.ULTRA_STRICT, latest.voiceLockStrictness)
+    assertFalse(latest.voiceLockApplyToChatMic)
+
+    // Voice assistant must NOT report Voice Lock enforced unless both model AND profile are ready
+    val assistant = com.example.assistant.SyrionVoiceAssistant(context, engine)
+    assistant.setVoiceLockConfig(true, com.example.assistant.VoiceLockStrictness.STRICT)
+    assertFalse(assistant.isVoiceLockEnforced())
+    assistant.release()
+  }
+
+  @Test
+  fun `SettingsScreen renders Voice Lock controls in both setup and operational states`() {
+    val profile = com.example.assistant.OwnerVoiceProfile(
+      profileName = "Pemilik Utama",
+      enrolledAtMs = 1_700_000_000_000L,
+      sampleCount = 4,
+      centroid = FloatArray(512) { 0.05f },
+      sampleEmbeddings = listOf(FloatArray(512) { 0.05f })
+    )
+    val readyModel = com.example.assistant.SpeakerModelState(
+      status = com.example.assistant.SpeakerModelStatus.READY,
+      downloadedBytes = 29_596_978L,
+      totalBytes = 29_596_978L
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.screens.SettingsScreen(
+        prefs = BunnyPreferences(
+          voiceLockEnabled = true,
+          voiceLockStrictness = com.example.assistant.VoiceLockStrictness.STRICT,
+          voiceLockApplyToChatMic = true
+        ),
+        isAccessibilityEnabled = true,
+        speakerModelState = readyModel,
+        ownerVoiceProfile = profile,
+        onBack = {},
+        onToggleOverlay = {},
+        onToggleSystemOverlay = {},
+        onToggleLyricBubble = {},
+        onChangeLyricScale = {},
+        onChangeBubbleScale = {},
+        onToggleWakeWord = {},
+        onOpenAccessibilitySettings = {},
+        onToggleAiEngine = {},
+        onToggleDesktopUa = {},
+        onToggleAdBlock = {},
+        onOpenAiPicker = {}
+      )
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_voice_lock_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_lock_manage_button").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_lock_strictness_strict").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_lock_chat_mic_toggle").performScrollTo().assertIsDisplayed()
+  }
 }

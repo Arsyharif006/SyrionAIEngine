@@ -44,6 +44,7 @@ media3 = "1.11.1"
 mlkitSubjectSegmentation = "16.0.0-beta1"
 androidxBrowser = "1.8.0"
 llamaKotlinAndroid = "0.1.7"
+onnxruntimeAndroid = "1.22.0"
 
 
 [libraries]
@@ -104,6 +105,7 @@ androidx-media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exop
 androidx-media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "media3" }
 play-services-mlkit-subject-segmentation = { group = "com.google.android.gms", name = "play-services-mlkit-subject-segmentation", version.ref = "mlkitSubjectSegmentation" }
 llama-kotlin-android = { group = "org.codeshipping", name = "llama-kotlin-android", version.ref = "llamaKotlinAndroid" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntimeAndroid" }
 
 
 [plugins]

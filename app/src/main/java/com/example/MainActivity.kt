@@ -56,6 +56,7 @@ import com.example.ui.components.CookieSwitcherPopover
 import com.example.ui.components.DownloadLinkSheet
 import com.example.ui.components.OfflineAiModelPickerDialog
 import com.example.ui.components.SyrionDynamicIsland
+import com.example.ui.components.VoiceLockEnrollmentDialog
 import com.example.ui.screens.AppControlScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.ChatAiScreen
@@ -195,6 +196,9 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
     val isChatGenerating by viewModel.isChatGenerating.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val voiceAssistantState by viewModel.voiceAssistantState.collectAsStateWithLifecycle()
+    val speakerModelState by viewModel.speakerModelState.collectAsStateWithLifecycle()
+    val ownerVoiceProfile by viewModel.ownerVoiceProfile.collectAsStateWithLifecycle()
+    val showVoiceEnrollmentDialog by viewModel.showVoiceEnrollmentDialog.collectAsStateWithLifecycle()
     val isAccessibilityEnabled by viewModel.isAccessibilityEnabled.collectAsStateWithLifecycle()
     val appUsageSummaries by viewModel.appUsageSummaries.collectAsStateWithLifecycle()
     val categoryUsageSummaries by viewModel.categoryUsageSummaries.collectAsStateWithLifecycle()
@@ -275,6 +279,10 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 playback = playback,
                 libraryCount = libraryTracks.size,
                 wakeWordEnabled = prefs.wakeWordEnabled,
+                voiceLockEnforced = prefs.voiceLockEnabled &&
+                    prefs.voiceLockApplyToChatMic &&
+                    ownerVoiceProfile?.isValid == true &&
+                    speakerModelState.status == com.example.assistant.SpeakerModelStatus.READY,
                 onBack = { viewModel.navigateBack() },
                 onSendMessage = { viewModel.sendChatMessage(it) },
                 onCancelGeneration = { viewModel.cancelChatGeneration() },
@@ -285,6 +293,10 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onDownloadActiveModel = { viewModel.downloadOfflineAiModel(prefs.selectedAiModelId) },
                 onCancelModelDownload = { viewModel.cancelOfflineAiModelDownload(prefs.selectedAiModelId) },
                 onPauseWakeWordForStt = { viewModel.pauseWakeWordForStt(it) },
+                onStartLockedVoiceInput = { onStatus, onTranscript, onRejected, onErr ->
+                    viewModel.startLockedChatVoiceCapture(onStatus, onTranscript, onRejected, onErr)
+                },
+                onCancelLockedVoiceInput = { viewModel.cancelLockedChatVoiceCapture() },
                 onPlayAiTrack = { rec, list -> viewModel.playAiRecommendedTrack(rec, list) },
                 onPlayAllAiTracks = { list -> viewModel.playAllAiRecommendedTracks(list) },
                 onAddAiTrackToLibrary = { rec -> viewModel.addAiTrackToLibrary(rec) },
@@ -475,6 +487,8 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             AppTab.SETTINGS -> SettingsScreen(
                 prefs = prefs,
                 isAccessibilityEnabled = isAccessibilityEnabled,
+                speakerModelState = speakerModelState,
+                ownerVoiceProfile = ownerVoiceProfile,
                 onBack = { viewModel.navigateBack() },
                 onToggleOverlay = { viewModel.setOverlayEnabled(it) },
                 onToggleSystemOverlay = { viewModel.setSystemOverlayEnabled(it) },
@@ -483,6 +497,10 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
                 onChangeBubbleScale = { viewModel.setBubbleScale(it) },
                 onToggleWakeWord = { viewModel.setWakeWordEnabled(it) },
                 onSelectVoiceWakeMode = { viewModel.setVoiceWakeMode(it) },
+                onToggleVoiceLock = { viewModel.setVoiceLockEnabled(it) },
+                onSelectVoiceLockStrictness = { viewModel.setVoiceLockStrictness(it) },
+                onToggleVoiceLockChatMic = { viewModel.setVoiceLockApplyToChatMic(it) },
+                onOpenVoiceEnrollment = { viewModel.openVoiceEnrollmentDialog(true) },
                 onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings() },
                 onToggleAiEngine = { viewModel.setAiEngineEnabled(it) },
                 onToggleDesktopUa = { viewModel.toggleDesktopUa() },
@@ -618,9 +636,26 @@ private fun BunnyRootApp(viewModel: BunnyViewModel) {
             )
         }
 
+        if (showVoiceEnrollmentDialog) {
+            VoiceLockEnrollmentDialog(
+                speakerVerifier = viewModel.speakerVerifier,
+                modelState = speakerModelState,
+                ownerProfile = ownerVoiceProfile,
+                strictness = prefs.voiceLockStrictness,
+                voiceLockEnabled = prefs.voiceLockEnabled,
+                onDismiss = { viewModel.openVoiceEnrollmentDialog(false) },
+                onDownloadModel = { viewModel.downloadSpeakerVerificationModel() },
+                onCancelDownload = { viewModel.cancelSpeakerModelDownload() },
+                onEnableVoiceLock = { viewModel.setVoiceLockEnabled(it) },
+                onDeleteProfile = { viewModel.deleteOwnerVoiceProfile() },
+                onPauseWakeWord = { viewModel.pauseWakeWordForStt(it) },
+                onShowToast = { viewModel.showToast(it) }
+            )
+        }
+
         // In-App Dynamic Island Voice Status Pill at top center
         AnimatedVisibility(
-            visible = voiceAssistantState.isAwaitingCommand,
+            visible = voiceAssistantState.isAwaitingCommand || voiceAssistantState.isVerifyingSpeaker,
             enter = fadeIn(tween(190)) +
                 expandHorizontally(
                     expandFrom = Alignment.CenterHorizontally,

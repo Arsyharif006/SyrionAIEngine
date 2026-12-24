@@ -1,0 +1,384 @@
+package com.example.assistant
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.util.Log
+import androidx.annotation.RequiresApi
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.sqrt
+
+private const val GUARD_TAG = "LockedVoiceGuard"
+
+data class UtteranceCaptureResult(
+    val samples: ShortArray,
+    val timedOutSilent: Boolean,
+    val errorMessage: String? = null
+)
+
+sealed class ExtraAudioTranscribeOutcome {
+    data class Success(val candidates: List<String>) : ExtraAudioTranscribeOutcome()
+    data class NoMatch(val errorCode: Int) : ExtraAudioTranscribeOutcome()
+    data class UnsupportedOrAudioError(val errorCode: Int, val detail: String) : ExtraAudioTranscribeOutcome()
+}
+
+/**
+ * Helper for zero-loophole Voice Lock audio capture and Android 13+ (API 33+)
+ * pre-recorded PCM transcription via `RecognizerIntent.EXTRA_AUDIO_SOURCE`.
+ */
+object LockedVoiceGuard {
+
+    fun copyRingTailShorts(ring: ShortArray, writeIdx: Int, sampleCount: Int): ShortArray {
+        if (sampleCount <= 0 || ring.isEmpty()) return ShortArray(0)
+        val count = sampleCount.coerceAtMost(ring.size)
+        val start = (writeIdx - count + ring.size) % ring.size
+        val out = ShortArray(count)
+        for (i in 0 until count) {
+            out[i] = ring[(start + i) % ring.size]
+        }
+        return out
+    }
+
+    @SuppressLint("MissingPermission")
+    fun openBest16kAudioRecord(): AudioRecord? {
+        val sampleRate = KaldiFbankExtractor.SAMPLE_RATE
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBuf <= 0) return null
+        val bufferSize = max(minBuf, 640 * 8)
+
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (src in sources) {
+            val candidate = runCatching {
+                AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            }.getOrNull()
+            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                return candidate
+            } else {
+                runCatching { candidate?.release() }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Captures a single utterance via AudioRecord with a 480ms pre-roll buffer,
+     * adaptive noise floor VAD, and clean silence endpointing.
+     */
+    @SuppressLint("MissingPermission")
+    fun captureSingleUtterance(
+        cancelFlag: AtomicBoolean,
+        noSpeechTimeoutMs: Long = 4_800L,
+        maxUtteranceAfterSpeechMs: Long = 6_200L,
+        minSpeechDurationMs: Long = 680L,
+        trailingSilenceMs: Long = 580L,
+        isMediaBusyProvider: () -> Boolean = { false },
+        onSpeechStarted: () -> Unit = {}
+    ): UtteranceCaptureResult {
+        val rec = openBest16kAudioRecord()
+            ?: return UtteranceCaptureResult(
+                samples = ShortArray(0),
+                timedOutSilent = false,
+                errorMessage = "Mikrofon sedang sibuk atau tidak dapat dibuka."
+            )
+
+        val frameSamples = 640 // 40ms @ 16kHz
+        val pcm = ShortArray(frameSamples)
+        val preRollSize = 7_680 // 480ms pre-roll
+        val preRollRing = ShortArray(preRollSize)
+        var ringWriteIdx = 0
+        var ringFilled = 0
+
+        val captured = ArrayList<Short>(KaldiFbankExtractor.SAMPLE_RATE * 6)
+        var noiseFloorRms = 210.0
+        var consecutiveVoiceFrames = 0
+        var speechDetected = false
+        var speechStartedAtMs = 0L
+        var lastVoiceAtMs = 0L
+        val sessionStartedAtMs = SystemClock.elapsedRealtime()
+
+        try {
+            rec.startRecording()
+            while (!cancelFlag.get()) {
+                val now = SystemClock.elapsedRealtime()
+                if (!speechDetected && now - sessionStartedAtMs >= noSpeechTimeoutMs) {
+                    return UtteranceCaptureResult(ShortArray(0), timedOutSilent = true)
+                }
+                if (speechDetected && now - speechStartedAtMs >= maxUtteranceAfterSpeechMs) {
+                    break
+                }
+
+                val read = runCatching { rec.read(pcm, 0, pcm.size) }.getOrDefault(-1)
+                if (read <= 0) {
+                    Thread.sleep(25L)
+                    continue
+                }
+
+                var sumSq = 0.0
+                var zeroCrossings = 0
+                var prevSample = pcm[0].toInt()
+                for (i in 0 until read) {
+                    val s = pcm[i].toInt()
+                    sumSq += s.toDouble() * s.toDouble()
+                    if ((s >= 0 && prevSample < 0) || (s < 0 && prevSample >= 0)) {
+                        zeroCrossings++
+                    }
+                    prevSample = s
+                }
+                val rms = sqrt(sumSq / read.toDouble())
+                val zcr = zeroCrossings.toDouble() / read.toDouble()
+                val mediaBusy = isMediaBusyProvider()
+                val requiredRms = if (mediaBusy) max(480.0, noiseFloorRms * 2.35) else max(250.0, noiseFloorRms * 2.05)
+                val isSpeechBand = (zcr in 0.012..0.48) || (rms >= requiredRms * 1.45)
+
+                if (!speechDetected) {
+                    for (i in 0 until read) {
+                        preRollRing[ringWriteIdx] = pcm[i]
+                        ringWriteIdx = (ringWriteIdx + 1) % preRollSize
+                        if (ringFilled < preRollSize) ringFilled++
+                    }
+                    if (rms >= requiredRms && isSpeechBand) {
+                        consecutiveVoiceFrames++
+                        if (consecutiveVoiceFrames >= 2) {
+                            speechDetected = true
+                            speechStartedAtMs = now
+                            lastVoiceAtMs = now
+                            val preRoll = copyRingTailShorts(preRollRing, ringWriteIdx, ringFilled)
+                            for (s in preRoll) captured.add(s)
+                            onSpeechStarted()
+                        }
+                    } else {
+                        consecutiveVoiceFrames = 0
+                        val alpha = if (rms < noiseFloorRms) 0.16 else 0.06
+                        noiseFloorRms = ((1.0 - alpha) * noiseFloorRms + alpha * rms).coerceIn(100.0, 1500.0)
+                    }
+                } else {
+                    for (i in 0 until read) captured.add(pcm[i])
+                    if (rms >= requiredRms * 0.82 && isSpeechBand) {
+                        lastVoiceAtMs = now
+                    }
+                    if (now - speechStartedAtMs >= minSpeechDurationMs &&
+                        now - lastVoiceAtMs >= trailingSilenceMs
+                    ) {
+                        break
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(GUARD_TAG, "captureSingleUtterance failed", t)
+            return UtteranceCaptureResult(
+                samples = ShortArray(0),
+                timedOutSilent = false,
+                errorMessage = t.localizedMessage ?: "Gagal merekam suara"
+            )
+        } finally {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+
+        if (cancelFlag.get() || !speechDetected || captured.isEmpty()) {
+            return UtteranceCaptureResult(ShortArray(0), timedOutSilent = !cancelFlag.get())
+        }
+
+        val out = ShortArray(captured.size)
+        for (i in captured.indices) out[i] = captured[i]
+        return UtteranceCaptureResult(samples = out, timedOutSilent = false)
+    }
+
+    /**
+     * Transcribes an already speaker-verified 16 kHz PCM buffer using Android 13+
+     * `RecognizerIntent.EXTRA_AUDIO_SOURCE` backed by a seekable temp PCM file so
+     * no second speaker can inject audio between verification and transcription.
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun transcribeVerifiedPcmOnMain(
+        context: Context,
+        pcmSamples: ShortArray,
+        tempTag: String,
+        timeoutMs: Long = 5_500L,
+        onFinished: (ExtraAudioTranscribeOutcome) -> Unit
+    ): () -> Unit {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val settled = AtomicBoolean(false)
+        var recognizer: SpeechRecognizer? = null
+        var pfd: ParcelFileDescriptor? = null
+        var tempFile: File? = null
+        var timeoutRunnable: Runnable? = null
+
+        fun cleanup() {
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            timeoutRunnable = null
+            runCatching {
+                recognizer?.stopListening()
+                recognizer?.cancel()
+                recognizer?.destroy()
+            }
+            recognizer = null
+            runCatching { pfd?.close() }
+            pfd = null
+            runCatching { tempFile?.delete() }
+            tempFile = null
+        }
+
+        fun finishOnce(outcome: ExtraAudioTranscribeOutcome) {
+            if (!settled.compareAndSet(false, true)) return
+            mainHandler.post {
+                cleanup()
+                onFinished(outcome)
+            }
+        }
+
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-1, "SpeechRecognizer tidak tersedia"))
+            return { settled.set(true) }
+        }
+
+        val pcmBytes = KaldiFbankExtractor.pcmShortsToLittleEndianBytes(pcmSamples)
+        val file = runCatching {
+            File(context.cacheDir, "syrion_verified_${tempTag}_${System.currentTimeMillis()}.pcm").also { f ->
+                FileOutputStream(f).use { fos -> fos.write(pcmBytes) }
+            }
+        }.getOrNull()
+        if (file == null) {
+            finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-2, "Gagal menyiapkan buffer audio terverifikasi"))
+            return { settled.set(true) }
+        }
+        tempFile = file
+
+        val fd = runCatching {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }.getOrNull()
+        if (fd == null) {
+            finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-3, "Gagal membuka ParcelFileDescriptor audio"))
+            return { settled.set(true) }
+        }
+        pfd = fd
+
+        mainHandler.post {
+            if (settled.get()) {
+                cleanup()
+                return@post
+            }
+            val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+            if (rec == null) {
+                finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-4, "Gagal membuat SpeechRecognizer"))
+                return@post
+            }
+            recognizer = rec
+            var anyPartialOrBegin = false
+
+            rec.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {
+                    anyPartialOrBegin = true
+                }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+
+                override fun onError(error: Int) {
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
+                    } else if (!anyPartialOrBegin && (
+                            error == SpeechRecognizer.ERROR_AUDIO ||
+                                error == SpeechRecognizer.ERROR_CLIENT ||
+                                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                                error == 12 || error == 13
+                            )
+                    ) {
+                        finishOnce(
+                            ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                                error,
+                                "Perangkat tidak mendukung EXTRA_AUDIO_SOURCE (kode $error)"
+                            )
+                        )
+                    } else {
+                        finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    if (matches.isNotEmpty()) {
+                        finishOnce(ExtraAudioTranscribeOutcome.Success(matches))
+                    } else {
+                        finishOnce(ExtraAudioTranscribeOutcome.NoMatch(SpeechRecognizer.ERROR_NO_MATCH))
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    if (!matches.isNullOrEmpty()) {
+                        anyPartialOrBegin = true
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, fd)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, KaldiFbankExtractor.SAMPLE_RATE)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+            }
+
+            val wd = Runnable {
+                finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-5, "Timeout transkripsi audio terverifikasi"))
+            }
+            timeoutRunnable = wd
+            mainHandler.postDelayed(wd, timeoutMs)
+
+            runCatching { rec.startListening(intent) }.onFailure { err ->
+                finishOnce(
+                    ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                        -6,
+                        err.localizedMessage ?: "startListening EXTRA_AUDIO_SOURCE gagal"
+                    )
+                )
+            }
+        }
+
+        return {
+            if (settled.compareAndSet(false, true)) {
+                mainHandler.post { cleanup() }
+            }
+        }
+    }
+}

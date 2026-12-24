@@ -40,9 +40,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -68,6 +74,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.assistant.OwnerVoiceProfile
+import com.example.assistant.SpeakerModelState
+import com.example.assistant.SpeakerModelStatus
+import com.example.assistant.VoiceLockStrictness
 import com.example.audio.AudioPlaybackState
 import com.example.data.BunnyPreferences
 import com.example.data.VoiceWakeMode
@@ -76,10 +86,12 @@ import com.example.ui.components.LyricPillBox
 import com.example.ui.components.VinylDiscBubble
 import com.example.ui.theme.BunnyBlack
 import com.example.ui.theme.BunnyBorder
+import com.example.ui.theme.BunnyBorderBright
 import com.example.ui.theme.BunnySurface
 import com.example.ui.theme.BunnySurfaceElevated
 import com.example.ui.theme.BunnyTextSecondary
 import com.example.ui.theme.BunnyWhite
+import com.example.ui.theme.SyrionBlueGlow
 import com.example.ui.theme.SyrionElectricBlue
 import com.example.ui.theme.SyrionMidnightAccent
 import kotlin.math.abs
@@ -89,6 +101,8 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     prefs: BunnyPreferences,
     isAccessibilityEnabled: Boolean,
+    speakerModelState: SpeakerModelState = SpeakerModelState(),
+    ownerVoiceProfile: OwnerVoiceProfile? = null,
     onBack: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onToggleSystemOverlay: (Boolean) -> Unit,
@@ -97,6 +111,10 @@ fun SettingsScreen(
     onChangeBubbleScale: (Float) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onSelectVoiceWakeMode: (VoiceWakeMode) -> Unit = {},
+    onToggleVoiceLock: (Boolean) -> Unit = {},
+    onSelectVoiceLockStrictness: (VoiceLockStrictness) -> Unit = {},
+    onToggleVoiceLockChatMic: (Boolean) -> Unit = {},
+    onOpenVoiceEnrollment: () -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit,
     onToggleAiEngine: (Boolean) -> Unit,
     onToggleDesktopUa: () -> Unit,
@@ -221,6 +239,15 @@ fun SettingsScreen(
             VoiceWakeModeSelectorCard(
                 selectedMode = prefs.voiceWakeMode,
                 onSelectMode = onSelectVoiceWakeMode
+            )
+            VoiceLockSettingsCard(
+                prefs = prefs,
+                speakerModelState = speakerModelState,
+                ownerVoiceProfile = ownerVoiceProfile,
+                onToggleVoiceLock = onToggleVoiceLock,
+                onSelectStrictness = onSelectVoiceLockStrictness,
+                onToggleChatMicLock = onToggleVoiceLockChatMic,
+                onOpenVoiceEnrollment = onOpenVoiceEnrollment
             )
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -382,6 +409,219 @@ private fun VoiceWakeModeSelectorCard(
                             text = mode.subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isSelected) BunnyWhite.copy(alpha = 0.85f) else BunnyTextSecondary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceLockSettingsCard(
+    prefs: BunnyPreferences,
+    speakerModelState: SpeakerModelState,
+    ownerVoiceProfile: OwnerVoiceProfile?,
+    onToggleVoiceLock: (Boolean) -> Unit,
+    onSelectStrictness: (VoiceLockStrictness) -> Unit,
+    onToggleChatMicLock: (Boolean) -> Unit,
+    onOpenVoiceEnrollment: () -> Unit
+) {
+    val hasProfile = ownerVoiceProfile?.isValid == true
+    val modelReady = speakerModelState.status == SpeakerModelStatus.READY
+    val isOperational = hasProfile && modelReady
+    val activeLocked = prefs.voiceLockEnabled && isOperational
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = BunnySurface,
+        border = BorderStroke(
+            1.dp,
+            if (activeLocked) SyrionElectricBlue else BunnyBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_voice_lock_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (activeLocked) Icons.Outlined.VerifiedUser else Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = if (activeLocked) SyrionBlueGlow else BunnyTextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Kunci Suara Pemilik",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = BunnyWhite
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = when {
+                                activeLocked -> "Aktif · Hanya suaramu yang bisa memanggil & memberi perintah Syrion"
+                                isOperational -> "Profil pemilik siap (${ownerVoiceProfile?.sampleCount ?: 0} sampel) · Ketuk sakelar untuk mengunci"
+                                modelReady -> "Model CAM++ siap · Daftarkan 4 sampel suaramu terlebih dahulu"
+                                speakerModelState.status == SpeakerModelStatus.DOWNLOADING ->
+                                    "Mengunduh model ${(speakerModelState.progressFraction * 100f).toInt().coerceIn(0, 100)}%..."
+                                else -> "Verifikasi neural 3D-Speaker CAM++ agar suara orang lain ditolak"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (activeLocked) SyrionElectricBlue else BunnyTextSecondary
+                        )
+                    }
+                }
+                Switch(
+                    checked = activeLocked,
+                    onCheckedChange = { onToggleVoiceLock(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = BunnyWhite,
+                        checkedTrackColor = SyrionMidnightAccent,
+                        uncheckedThumbColor = BunnyTextSecondary,
+                        uncheckedTrackColor = BunnySurfaceElevated
+                    ),
+                    modifier = Modifier.testTag("voice_lock_master_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isOperational) {
+                    OutlinedButton(
+                        onClick = onOpenVoiceEnrollment,
+                        border = BorderStroke(1.dp, SyrionElectricBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("voice_lock_manage_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Mic,
+                            contentDescription = null,
+                            tint = SyrionElectricBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Uji Suara & Kelola Profil", color = BunnyWhite)
+                    }
+                } else {
+                    Button(
+                        onClick = onOpenVoiceEnrollment,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BunnyWhite,
+                            contentColor = BunnyBlack
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("voice_lock_setup_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Daftarkan Suara Pemilik")
+                    }
+                }
+            }
+
+            if (isOperational) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Tingkat Akurasi Verifikasi",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BunnyWhite
+                )
+                VoiceLockStrictness.entries.forEach { level ->
+                    val selected = level == prefs.voiceLockStrictness
+                    Surface(
+                        onClick = { onSelectStrictness(level) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) SyrionMidnightAccent else BunnySurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) SyrionElectricBlue else BunnyBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("voice_lock_strictness_${level.storageKey}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = level.title,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = BunnyWhite
+                            )
+                            Text(
+                                text = level.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (selected) BunnyWhite.copy(alpha = 0.85f) else BunnyTextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = { onToggleChatMicLock(!prefs.voiceLockApplyToChatMic) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = BunnySurfaceElevated,
+                    border = BorderStroke(1.dp, BunnyBorderBright.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("voice_lock_chat_mic_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Kunci Tombol Mic di Chat AI",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = BunnyWhite
+                            )
+                            Text(
+                                text = "Verifikasi suara pemilik sebelum input suara Chat AI diproses",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BunnyTextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = prefs.voiceLockApplyToChatMic,
+                            onCheckedChange = onToggleChatMicLock,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = BunnyWhite,
+                                checkedTrackColor = SyrionMidnightAccent,
+                                uncheckedThumbColor = BunnyTextSecondary,
+                                uncheckedTrackColor = BunnySurface
+                            )
                         )
                     }
                 }
