@@ -2123,7 +2123,7 @@ class ExampleRobolectricTest {
     assertTrue("Owner score too low: $ownerScore", ownerScore >= 0.95f)
     assertTrue("Stranger score too high: $strangerScore", strangerScore < 0.35f)
     assertTrue(ownerScore >= com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
-    assertEquals(0.65f, com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
+    assertEquals(0.60f, com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
     assertEquals(5, com.example.assistant.SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES)
     assertFalse(strangerScore >= com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
 
@@ -2179,7 +2179,7 @@ class ExampleRobolectricTest {
     val tail = com.example.assistant.LockedVoiceGuard.copyRingTailShorts(ring, writeIdx = 2, sampleCount = 4)
     assertEquals(listOf<Short>(40, 50, 10, 20), tail.toList())
 
-    // Preferences persistence for Voice Lock defaults to BALANCED (65%)
+    // Preferences persistence for Voice Lock defaults to BALANCED (60%)
     val prefsRepo = AppPreferencesRepository(context)
     val initialPrefs = prefsRepo.preferencesFlow.first()
     assertEquals(com.example.assistant.VoiceLockStrictness.BALANCED, initialPrefs.voiceLockStrictness)
@@ -2191,6 +2191,8 @@ class ExampleRobolectricTest {
     val assistant = com.example.assistant.SyrionVoiceAssistant(context, engine)
     assistant.setVoiceLockConfig(true, com.example.assistant.VoiceLockStrictness.BALANCED)
     assertFalse(assistant.isVoiceLockEnforced())
+    assistant.setVoiceWakeMode(com.example.data.VoiceWakeMode.SMART_MEDIA_SAFE)
+    assistant.setVoiceWakeMode(com.example.data.VoiceWakeMode.ALWAYS_HANDS_FREE)
 
     // Casual speech & unconfirmed partial ASR hypotheses must NEVER open isAwaitingCommand (Dynamic Island)
     assertFalse(assistant.processTranscriptForTest(listOf("eh siren lagi bunyi di luar"), isFinal = true))

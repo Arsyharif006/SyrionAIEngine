@@ -2106,7 +2106,7 @@ class BunnyViewModel(application: Application) : AndroidViewModel(application) {
             }
             graph.voiceAssistant.setVoiceLockConfig(enabled, VoiceLockStrictness.BALANCED)
             showToast(
-                if (enabled) "Kunci Suara Pemilik aktif (Seimbang 65%)"
+                if (enabled) "Kunci Suara Pemilik aktif (Seimbang 60%)"
                 else "Kunci Suara Pemilik dinonaktifkan"
             )
         }

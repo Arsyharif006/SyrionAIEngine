@@ -44,9 +44,9 @@ enum class VoiceLockStrictness(
 ) {
     BALANCED(
         storageKey = "balanced",
-        title = "Seimbang (65%)",
-        subtitle = "Akurasi optimal 65% untuk pemakaian harian sambil menolak suara asing",
-        threshold = 0.65f
+        title = "Seimbang (60%)",
+        subtitle = "Akurasi optimal 60% untuk pemakaian harian yang responsif sambil menolak suara asing",
+        threshold = 0.60f
     ),
     STRICT(
         storageKey = "strict",

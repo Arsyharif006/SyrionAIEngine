@@ -594,7 +594,7 @@ fun VoiceLockEnrollmentDialog(
                                     color = BunnyWhite
                                 )
                                 Text(
-                                    text = "${ownerProfile.sampleCount} sampel · Seimbang 65% · $dateStr",
+                                    text = "${ownerProfile.sampleCount} sampel · Seimbang 60% · $dateStr",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = BunnyTextSecondary
                                 )

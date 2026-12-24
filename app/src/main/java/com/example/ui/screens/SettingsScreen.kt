@@ -467,12 +467,12 @@ private fun VoiceLockSettingsCard(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = when {
-                                activeLocked -> "Aktif (Seimbang 65%) · Kunci suara panggilan & mic Chat AI"
-                                isOperational -> "Profil siap (${ownerVoiceProfile?.sampleCount ?: 0} sampel · 65%) · Ketuk untuk aktifkan"
+                                activeLocked -> "Aktif (Seimbang 60%) · Kunci suara panggilan & mic Chat AI"
+                                isOperational -> "Profil siap (${ownerVoiceProfile?.sampleCount ?: 0} sampel · 60%) · Ketuk untuk aktifkan"
                                 modelReady -> "Model siap · Daftarkan ${com.example.assistant.SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES} sampel suaramu"
                                 speakerModelState.status == SpeakerModelStatus.DOWNLOADING ->
                                     "Mengunduh model ${(speakerModelState.progressFraction * 100f).toInt().coerceIn(0, 100)}%..."
-                                else -> "Batasi asisten & mic Chat AI hanya untuk suaramu (65%)"
+                                else -> "Batasi asisten & mic Chat AI hanya untuk suaramu (60%)"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (activeLocked) SyrionElectricBlue else BunnyTextSecondary

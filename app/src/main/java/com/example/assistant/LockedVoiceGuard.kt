@@ -256,8 +256,15 @@ object LockedVoiceGuard {
             }
         }
 
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-1, "SpeechRecognizer tidak tersedia"))
+        if (!SpeechRecognizer.isRecognitionAvailable(context) ||
+            !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        ) {
+            finishOnce(
+                ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                    -1,
+                    "On-device SpeechRecognizer tidak tersedia untuk EXTRA_AUDIO_SOURCE"
+                )
+            )
             return { settled.set(true) }
         }
 
@@ -273,7 +280,7 @@ object LockedVoiceGuard {
         }
         tempFile = file
 
-        fun launchAttempt(useOnDevice: Boolean) {
+        fun launchOnDeviceAttempt() {
             if (settled.get()) {
                 cleanup()
                 return
@@ -288,19 +295,14 @@ object LockedVoiceGuard {
             }
             pfd = fd
 
+            // CRITICAL: Only createOnDeviceSpeechRecognizer reads EXTRA_AUDIO_SOURCE from PFD
+            // without opening the hardware microphone. Network createSpeechRecognizer ignores
+            // EXTRA_AUDIO_SOURCE on most Android phones and steals/collides with the live mic.
             val rec = runCatching {
-                if (useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                } else {
-                    SpeechRecognizer.createSpeechRecognizer(context)
-                }
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             }.getOrNull()
             if (rec == null) {
-                if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                    launchAttempt(useOnDevice = true)
-                } else {
-                    finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-4, "Gagal membuat SpeechRecognizer"))
-                }
+                finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-4, "Gagal membuat OnDeviceSpeechRecognizer"))
                 return
             }
 
@@ -321,33 +323,35 @@ object LockedVoiceGuard {
                 override fun onEndOfSpeech() {}
 
                 override fun onError(error: Int) {
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
+                    if (error == 12 || error == 13 || // ERROR_LANGUAGE_NOT_SUPPORTED / UNAVAILABLE
+                        (!anyPartialOrBegin && (
+                            error == SpeechRecognizer.ERROR_AUDIO ||
+                                error == SpeechRecognizer.ERROR_CLIENT ||
+                                error == SpeechRecognizer.ERROR_SERVER
+                            ))
+                    ) {
+                        finishOnce(
+                            ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                                error,
+                                "OnDeviceSpeechRecognizer tidak mendukung EXTRA_AUDIO_SOURCE/id-ID (kode $error)"
+                            )
+                        )
+                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        if (!anyPartialOrBegin) {
+                            finishOnce(
+                                ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                                    error,
+                                    "OnDeviceSpeechRecognizer tidak membaca buffer (kode $error)"
+                                )
+                            )
+                        } else {
+                            finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
+                        }
                     } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_NETWORK ||
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
                     ) {
-                        if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                            launchAttempt(useOnDevice = true)
-                        } else {
-                            finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(error))
-                        }
-                    } else if (!anyPartialOrBegin && (
-                            error == SpeechRecognizer.ERROR_AUDIO ||
-                                error == SpeechRecognizer.ERROR_CLIENT ||
-                                error == 12 || error == 13
-                            )
-                    ) {
-                        if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                            launchAttempt(useOnDevice = true)
-                        } else {
-                            finishOnce(
-                                ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
-                                    error,
-                                    "Perangkat tidak mendukung EXTRA_AUDIO_SOURCE (kode $error)"
-                                )
-                            )
-                        }
+                        finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(error))
                     } else {
                         finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
                     }
@@ -360,6 +364,13 @@ object LockedVoiceGuard {
                         .orEmpty()
                     if (matches.isNotEmpty()) {
                         finishOnce(ExtraAudioTranscribeOutcome.Success(matches))
+                    } else if (!anyPartialOrBegin) {
+                        finishOnce(
+                            ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                                SpeechRecognizer.ERROR_NO_MATCH,
+                                "OnDeviceSpeechRecognizer mengembalikan hasil kosong"
+                            )
+                        )
                     } else {
                         finishOnce(ExtraAudioTranscribeOutcome.NoMatch(SpeechRecognizer.ERROR_NO_MATCH))
                     }
@@ -397,21 +408,17 @@ object LockedVoiceGuard {
             mainHandler.postDelayed(wd, timeoutMs)
 
             runCatching { rec.startListening(intent) }.onFailure { err ->
-                if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                    launchAttempt(useOnDevice = true)
-                } else {
-                    finishOnce(
-                        ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
-                            -6,
-                            err.localizedMessage ?: "startListening EXTRA_AUDIO_SOURCE gagal"
-                        )
+                finishOnce(
+                    ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                        -6,
+                        err.localizedMessage ?: "startListening EXTRA_AUDIO_SOURCE gagal"
                     )
-                }
+                )
             }
         }
 
         mainHandler.post {
-            launchAttempt(useOnDevice = false)
+            launchOnDeviceAttempt()
         }
 
         return {
