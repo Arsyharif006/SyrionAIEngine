@@ -779,9 +779,10 @@ class SpeakerVerificationEngine(private val context: Context) {
             if (profile.wakeTemplates.isEmpty()) return 0f
             val probeSeq = extractWakeFbankTemplate(pcm)
             if (probeSeq.size < 8) return 0f
+            val maxAllowedTemplateFrames = (probeSeq.size * 1.45f + 16f).toInt()
             var best = 0f
             for (tmpl in profile.wakeTemplates) {
-                if (tmpl.size < 6) continue
+                if (tmpl.size < 6 || tmpl.size > maxAllowedTemplateFrames) continue
                 val sim = subsequenceDtwCosineSimilarity(tmpl, probeSeq)
                 if (sim > best) best = sim
             }

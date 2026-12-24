@@ -13,12 +13,16 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -43,6 +47,83 @@ sealed class ExtraAudioTranscribeOutcome {
  * pre-recorded PCM transcription via `RecognizerIntent.EXTRA_AUDIO_SOURCE`.
  */
 object LockedVoiceGuard {
+
+    private val unsupportedOnDeviceLocales = ConcurrentHashMap.newKeySet<String>()
+    private val probeExecutor by lazy { Executors.newSingleThreadExecutor() }
+    @Volatile
+    private var preferredOnDeviceLocale: String? = null
+    @Volatile
+    private var installedOnDeviceLocales: Set<String>? = null
+    private val localeProbeStarted = AtomicBoolean(false)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun warmUpOnDeviceLocaleSupport(context: Context) {
+        if (!localeProbeStarted.compareAndSet(false, true)) return
+        if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return
+        Handler(Looper.getMainLooper()).post {
+            val rec = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull()
+                ?: return@post
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            }
+            runCatching {
+                rec.checkRecognitionSupport(
+                    intent,
+                    probeExecutor,
+                    object : RecognitionSupportCallback {
+                        override fun onSupportResult(recognitionSupport: RecognitionSupport) {
+                            val installed = recognitionSupport.installedOnDeviceLanguages
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .toSet()
+                            if (installed.isNotEmpty()) {
+                                installedOnDeviceLocales = installed
+                                if (preferredOnDeviceLocale == null) {
+                                    preferredOnDeviceLocale = when {
+                                        installed.any { it.equals("id-ID", ignoreCase = true) } -> "id-ID"
+                                        installed.any { it.equals("en-US", ignoreCase = true) } -> "en-US"
+                                        else -> installed.firstOrNull()
+                                    }
+                                }
+                            }
+                            Handler(Looper.getMainLooper()).post { runCatching { rec.destroy() } }
+                        }
+
+                        override fun onError(error: Int) {
+                            Handler(Looper.getMainLooper()).post { runCatching { rec.destroy() } }
+                        }
+                    }
+                )
+            }.onFailure {
+                runCatching { rec.destroy() }
+            }
+        }
+    }
+
+    fun selectOnDeviceLocales(): List<String> {
+        val installed = installedOnDeviceLocales
+        val defaults = listOf("id-ID", "en-US")
+        val base = buildList {
+            preferredOnDeviceLocale?.let { add(it) }
+            if (installed != null) {
+                for (loc in defaults) {
+                    if (installed.any { it.equals(loc, ignoreCase = true) } && none { it.equals(loc, ignoreCase = true) }) {
+                        add(loc)
+                    }
+                }
+            }
+            for (loc in defaults) {
+                if (none { it.equals(loc, ignoreCase = true) }) {
+                    add(loc)
+                }
+            }
+        }
+        val filtered = base.filterNot { loc -> unsupportedOnDeviceLocales.contains(loc) }
+        return if (filtered.isNotEmpty()) filtered else {
+            unsupportedOnDeviceLocales.clear()
+            base
+        }
+    }
 
     fun copyRingTailShorts(ring: ShortArray, writeIdx: Int, sampleCount: Int): ShortArray {
         if (sampleCount <= 0 || ring.isEmpty()) return ShortArray(0)
@@ -159,6 +240,23 @@ object LockedVoiceGuard {
         if (padCount == 0) return samples
         val out = ShortArray(samples.size + padCount)
         samples.copyInto(out)
+        return out
+    }
+
+    /**
+     * Prepends brief leading silence + appends trailing silence around 16 kHz speech PCM
+     * so on-device ASR estimators lock cleanly onto the utterance onset ("Hello...").
+     */
+    fun padPcmForAsr(
+        samples: ShortArray,
+        leadingSilenceMs: Int = 180,
+        trailingSilenceMs: Int = 600
+    ): ShortArray {
+        val leadCount = ((KaldiFbankExtractor.SAMPLE_RATE * leadingSilenceMs) / 1000).coerceAtLeast(0)
+        val trailCount = ((KaldiFbankExtractor.SAMPLE_RATE * trailingSilenceMs) / 1000).coerceAtLeast(0)
+        if (leadCount == 0 && trailCount == 0) return samples
+        val out = ShortArray(leadCount + samples.size + trailCount)
+        samples.copyInto(out, destinationOffset = leadCount)
         return out
     }
 
@@ -296,7 +394,7 @@ object LockedVoiceGuard {
         context: Context,
         pcmSamples: ShortArray,
         tempTag: String,
-        timeoutMs: Long = 3_800L,
+        timeoutMs: Long = 2_200L,
         onFinished: (ExtraAudioTranscribeOutcome) -> Unit
     ): () -> Unit {
         val mainHandler = Handler(Looper.getMainLooper())
@@ -341,8 +439,10 @@ object LockedVoiceGuard {
             return { settled.set(true) }
         }
 
+        warmUpOnDeviceLocaleSupport(context)
+
         val agcPcm = applySoftAgcForSpeech(pcmSamples)
-        val paddedPcm = appendTrailingSilence(agcPcm, silenceMs = 650)
+        val paddedPcm = padPcmForAsr(agcPcm, leadingSilenceMs = 180, trailingSilenceMs = 600)
         val pcmBytes = KaldiFbankExtractor.pcmShortsToLittleEndianBytes(paddedPcm)
         val file = runCatching {
             File(context.cacheDir, "syrion_verified_${tempTag}_${System.currentTimeMillis()}.pcm").also { f ->
@@ -355,7 +455,7 @@ object LockedVoiceGuard {
         }
         tempFile = file
 
-        val locales = listOf("id-ID", "en-US")
+        val locales = selectOnDeviceLocales()
         var hadAnyPartialAcrossLocales = false
 
         fun launchOnDeviceAttempt(localeIdx: Int) {
@@ -417,7 +517,10 @@ object LockedVoiceGuard {
                 override fun onEndOfSpeech() {}
 
                 override fun onError(error: Int) {
-                    if (error == 12 || error == 13 || // ERROR_LANGUAGE_NOT_SUPPORTED / UNAVAILABLE
+                    if (error == 12 || error == 13) { // ERROR_LANGUAGE_NOT_SUPPORTED / UNAVAILABLE
+                        unsupportedOnDeviceLocales.add(localeTag)
+                    }
+                    if (error == 12 || error == 13 ||
                         (!anyPartialOrBegin && (
                             error == SpeechRecognizer.ERROR_AUDIO ||
                                 error == SpeechRecognizer.ERROR_CLIENT ||
@@ -457,6 +560,7 @@ object LockedVoiceGuard {
                         ?.filter { it.isNotBlank() }
                         .orEmpty()
                     if (matches.isNotEmpty()) {
+                        preferredOnDeviceLocale = localeTag
                         finishOnce(ExtraAudioTranscribeOutcome.Success(matches))
                     } else if (!anyPartialOrBegin && !hadAnyPartialAcrossLocales) {
                         retryOrFinish(

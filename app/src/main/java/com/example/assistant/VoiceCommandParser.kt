@@ -59,7 +59,7 @@ object VoiceCommandParser {
 
     private const val WAKE_PREFIX = """(?:hai|hay|hey|hei|ha+lo+|hallo|hello|helo|hi|oke|ok)"""
     private const val WAKE_NAMES_WITH_PREFIX =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri\s*an|siri\s*ann|siri\s*and|siri\s*ya|siri|si\s*rion|seri\s*on|serion|serian|sirian|siryan|siria|seriun|siriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirian|shiryan|shirin|shireen|sherian|syrien|siriyon|siriyun|siriyen|siriyam|siriam|syriyan|syriyon|shiri\s*an|shiri\s*on|shiri\s*yan|sherion|seriyon|seriyan|cyrian|cirian|cirion|sirin|sherin|sheryn|seryan|silian|silion|sharon|syria|serial|serene|cillian|sillian|sir\s*ian|sir\s*eon)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri\s*an|siri\s*ann|siri\s*and|siri\s*ya|siri'?s?|si\s*rion|seri\s*on|serion|serian|sirian|siryan|siria|seriun|siriun|cerion|cerian|suryon|cyrion|syrian|syrians|syrian'?s|shirien|shirion|shyrion|shirian|shiryan|shirin|shireen|shereen|sherian|sharian|sharion|sheridan|syrien|siriyon|siriyun|siriyen|siriyam|siriam|siryon|syriyan|syriyon|shiri\s*an|shiri\s*on|shiri\s*yan|sherion|seriyon|seriyan|cyrian|cirian|cirion|chirion|sirin|sherin|sheryn|seryan|silian|silion|sharon|syria|serial|serious|serene|cillian|sillian|celia|cirrus|syrus|cyrus|see\s*ryan|sir\s*ian|sir\s*eon)"""
     private const val WAKE_NAMES_CLIPPED =
         """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*an|si\s*rion|seri\s*on|shirien|shirion|shyrion|shirian|shiryan|sherian|siriyon|siriyun|sirian|siryan|siriun)"""
 

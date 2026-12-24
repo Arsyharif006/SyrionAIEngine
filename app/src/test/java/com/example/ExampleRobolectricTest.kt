@@ -2292,6 +2292,48 @@ class ExampleRobolectricTest {
 
     // Calibrated wake DTW threshold (after CAM++ 60% owner match)
     assertEquals(0.48f, com.example.assistant.SpeakerVerificationEngine.WAKE_DTW_THRESHOLD)
+
+    // Leading + trailing silence padding for clean on-device ASR onset lock
+    val paddedAsr = com.example.assistant.LockedVoiceGuard.padPcmForAsr(
+      samples = shortArrayOf(300, -300),
+      leadingSilenceMs = 180,
+      trailingSilenceMs = 600
+    )
+    val expectedLead = (sampleRate * 180) / 1000
+    val expectedTrail = (sampleRate * 600) / 1000
+    assertEquals(expectedLead + 2 + expectedTrail, paddedAsr.size)
+    assertEquals(0.toShort(), paddedAsr[0])
+    assertEquals(300.toShort(), paddedAsr[expectedLead])
+    assertEquals((-300).toShort(), paddedAsr[expectedLead + 1])
+    assertEquals(0.toShort(), paddedAsr.last())
+
+    // On-device locale fallback list is always populated cleanly
+    val locales = com.example.assistant.LockedVoiceGuard.selectOnDeviceLocales()
+    assertTrue(locales.containsAll(listOf("id-ID", "en-US")))
+
+    // Expanded prefixed homophones trigger reliably while casual usage stays silent
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello siryon").triggered)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello sharian buka galeri").triggered)
+    assertEquals("buka galeri", com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello sharian buka galeri").trailingCommand)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("halo cirrus").triggered)
+    assertFalse(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("dia serius banget ngomongnya").triggered)
+    assertFalse(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("awan cirrus di langit cerah").triggered)
+
+    // Wake template matcher skips overly long multi-word command sentences so short standalone "Hello Shirian" isn't penalized
+    val wakeShort = ShortArray((sampleRate * 0.9).toInt()) { idx ->
+      val t = idx.toDouble() / sampleRate
+      (kotlin.math.sin(2.0 * Math.PI * 520.0 * t) * 6500.0).toInt().toShort()
+    }
+    val wakeTmplShort = com.example.assistant.SpeakerVerificationEngine.extractWakeFbankTemplate(wakeShort)
+    val longSentenceSeq = List(wakeTmplShort.size * 3) { FloatArray(wakeTmplShort.first().size) { 0f } }
+    val dummyVec = FloatArray(512) { 0.1f }
+    val filteredProfile = com.example.assistant.SpeakerVerificationEngine.buildOwnerProfile(
+      sampleEmbeddings = listOf(dummyVec),
+      profileName = "Pemilik",
+      wakeTemplates = listOf(wakeTmplShort, longSentenceSeq)
+    )
+    val filteredSim = com.example.assistant.SpeakerVerificationEngine.matchEnrolledWakePhrase(wakeShort, filteredProfile)
+    assertTrue("Expected short wake template to match strongly even alongside long template, got $filteredSim", filteredSim >= com.example.assistant.SpeakerVerificationEngine.WAKE_DTW_THRESHOLD)
   }
 
   @Test

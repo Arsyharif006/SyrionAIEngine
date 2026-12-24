@@ -176,7 +176,7 @@ fun VoiceLockEnrollmentDialog(
             }
             isProcessingSample = true
             val valRes = speakerVerifier.validateEnrollmentSample(pcm, enrolledSamples.toList())
-            val wakeTmpl = if (valRes.isSuccess) {
+            val wakeTmpl = if (valRes.isSuccess && enrolledSamples.size < 3) {
                 SpeakerVerificationEngine.extractWakeFbankTemplate(pcm)
             } else {
                 emptyList()
