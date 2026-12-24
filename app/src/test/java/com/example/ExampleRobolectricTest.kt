@@ -2124,8 +2124,40 @@ class ExampleRobolectricTest {
     assertTrue("Stranger score too high: $strangerScore", strangerScore < 0.35f)
     assertTrue(ownerScore >= com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
     assertEquals(0.65f, com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
-    assertEquals(10, com.example.assistant.SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES)
+    assertEquals(5, com.example.assistant.SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES)
     assertFalse(strangerScore >= com.example.assistant.VoiceLockStrictness.BALANCED.threshold)
+
+    // Verify Hello Shirian / Siri an distance wake variants
+    val wakeShirian = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("Hello Shirian")
+    assertTrue(wakeShirian.triggered)
+    assertEquals("", wakeShirian.trailingCommand)
+    val wakeSiriAnCmd = com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("halo siri an buka youtube")
+    assertTrue(wakeSiriAnCmd.triggered)
+    assertEquals("buka youtube", wakeSiriAnCmd.trailingCommand)
+
+    // Verify acoustic Fbank DTW wake template matching
+    val sampleRate = com.example.assistant.KaldiFbankExtractor.SAMPLE_RATE
+    val phrasePcm = ShortArray((sampleRate * 1.1).toInt()) { idx ->
+      val t = idx.toDouble() / sampleRate
+      val freq = if (idx < sampleRate * 0.5) 380.0 else 660.0
+      (kotlin.math.sin(2.0 * Math.PI * freq * t) * 7000.0).toInt().toShort()
+    }
+    val wakeTmpl = com.example.assistant.SpeakerVerificationEngine.extractWakeFbankTemplate(phrasePcm)
+    assertTrue("Expected non-empty wake Fbank template", wakeTmpl.isNotEmpty())
+    val profileWithWake = com.example.assistant.SpeakerVerificationEngine.buildOwnerProfile(
+      sampleEmbeddings = listOf(ownerVec1, ownerVec2),
+      profileName = "Pemilik Uji",
+      wakeTemplates = listOf(wakeTmpl)
+    )
+    val sameWakeSim = com.example.assistant.SpeakerVerificationEngine.matchEnrolledWakePhrase(phrasePcm, profileWithWake)
+    assertTrue("Expected matching wake template >= threshold, was $sameWakeSim", sameWakeSim >= com.example.assistant.SpeakerVerificationEngine.WAKE_DTW_THRESHOLD)
+
+    val otherSeq = List(wakeTmpl.size) { frameIdx ->
+      val orig = wakeTmpl[frameIdx]
+      FloatArray(orig.size) { bin -> -orig[bin] }
+    }
+    val diffSim = com.example.assistant.SpeakerVerificationEngine.subsequenceDtwCosineSimilarity(wakeTmpl, otherSeq)
+    assertTrue("Expected inverse spectral pattern to score low, was $diffSim", diffSim < 0.2f)
 
     // Verify persistence reload from disk
     val reloadedEngine = com.example.assistant.SpeakerVerificationEngine(context)
@@ -2179,7 +2211,7 @@ class ExampleRobolectricTest {
     val profile = com.example.assistant.OwnerVoiceProfile(
       profileName = "Pemilik Utama",
       enrolledAtMs = 1_700_000_000_000L,
-      sampleCount = 10,
+      sampleCount = 5,
       centroid = FloatArray(512) { 0.05f },
       sampleEmbeddings = listOf(FloatArray(512) { 0.05f })
     )

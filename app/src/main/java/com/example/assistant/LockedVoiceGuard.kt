@@ -34,6 +34,7 @@ data class UtteranceCaptureResult(
 sealed class ExtraAudioTranscribeOutcome {
     data class Success(val candidates: List<String>) : ExtraAudioTranscribeOutcome()
     data class NoMatch(val errorCode: Int) : ExtraAudioTranscribeOutcome()
+    data class TransientBusy(val errorCode: Int) : ExtraAudioTranscribeOutcome()
     data class UnsupportedOrAudioError(val errorCode: Int, val detail: String) : ExtraAudioTranscribeOutcome()
 }
 
@@ -66,8 +67,8 @@ object LockedVoiceGuard {
         val bufferSize = max(minBuf, 640 * 8)
 
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
         )
         for (src in sources) {
             val candidate = runCatching {
@@ -155,7 +156,7 @@ object LockedVoiceGuard {
                 val rms = sqrt(sumSq / read.toDouble())
                 val zcr = zeroCrossings.toDouble() / read.toDouble()
                 val mediaBusy = isMediaBusyProvider()
-                val requiredRms = if (mediaBusy) max(480.0, noiseFloorRms * 2.35) else max(250.0, noiseFloorRms * 2.05)
+                val requiredRms = if (mediaBusy) max(340.0, noiseFloorRms * 2.15) else max(115.0, noiseFloorRms * 1.85)
                 val isSpeechBand = (zcr in 0.012..0.48) || (rms >= requiredRms * 1.45)
 
                 if (!speechDetected) {
@@ -267,29 +268,45 @@ object LockedVoiceGuard {
             }
         }.getOrNull()
         if (file == null) {
-            finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-2, "Gagal menyiapkan buffer audio terverifikasi"))
+            finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(-2))
             return { settled.set(true) }
         }
         tempFile = file
 
-        val fd = runCatching {
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        }.getOrNull()
-        if (fd == null) {
-            finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-3, "Gagal membuka ParcelFileDescriptor audio"))
-            return { settled.set(true) }
-        }
-        pfd = fd
-
-        mainHandler.post {
+        fun launchAttempt(useOnDevice: Boolean) {
             if (settled.get()) {
                 cleanup()
-                return@post
+                return
             }
-            val rec = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+            runCatching { pfd?.close() }
+            val fd = runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            }.getOrNull()
+            if (fd == null) {
+                finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(-3))
+                return
+            }
+            pfd = fd
+
+            val rec = runCatching {
+                if (useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(context)
+                }
+            }.getOrNull()
             if (rec == null) {
-                finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-4, "Gagal membuat SpeechRecognizer"))
-                return@post
+                if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    launchAttempt(useOnDevice = true)
+                } else {
+                    finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-4, "Gagal membuat SpeechRecognizer"))
+                }
+                return
+            }
+
+            runCatching {
+                recognizer?.cancel()
+                recognizer?.destroy()
             }
             recognizer = rec
             var anyPartialOrBegin = false
@@ -306,19 +323,31 @@ object LockedVoiceGuard {
                 override fun onError(error: Int) {
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                         finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
+                    } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_NETWORK ||
+                        error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                    ) {
+                        if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                            launchAttempt(useOnDevice = true)
+                        } else {
+                            finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(error))
+                        }
                     } else if (!anyPartialOrBegin && (
                             error == SpeechRecognizer.ERROR_AUDIO ||
                                 error == SpeechRecognizer.ERROR_CLIENT ||
-                                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                                 error == 12 || error == 13
                             )
                     ) {
-                        finishOnce(
-                            ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
-                                error,
-                                "Perangkat tidak mendukung EXTRA_AUDIO_SOURCE (kode $error)"
+                        if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                            launchAttempt(useOnDevice = true)
+                        } else {
+                            finishOnce(
+                                ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                                    error,
+                                    "Perangkat tidak mendukung EXTRA_AUDIO_SOURCE (kode $error)"
+                                )
                             )
-                        )
+                        }
                     } else {
                         finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
                     }
@@ -353,26 +382,36 @@ object LockedVoiceGuard {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 520L)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, fd)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, KaldiFbankExtractor.SAMPLE_RATE)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
             }
 
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             val wd = Runnable {
-                finishOnce(ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(-5, "Timeout transkripsi audio terverifikasi"))
+                finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(-5))
             }
             timeoutRunnable = wd
             mainHandler.postDelayed(wd, timeoutMs)
 
             runCatching { rec.startListening(intent) }.onFailure { err ->
-                finishOnce(
-                    ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
-                        -6,
-                        err.localizedMessage ?: "startListening EXTRA_AUDIO_SOURCE gagal"
+                if (!useOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    launchAttempt(useOnDevice = true)
+                } else {
+                    finishOnce(
+                        ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
+                            -6,
+                            err.localizedMessage ?: "startListening EXTRA_AUDIO_SOURCE gagal"
+                        )
                     )
-                )
+                }
             }
+        }
+
+        mainHandler.post {
+            launchAttempt(useOnDevice = false)
         }
 
         return {

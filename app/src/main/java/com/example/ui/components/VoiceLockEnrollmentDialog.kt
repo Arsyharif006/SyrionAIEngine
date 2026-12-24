@@ -91,14 +91,9 @@ import java.util.Locale
 private val ENROLLMENT_PROMPTS = listOf(
     "\"Halo Siri\"",
     "\"Hello Syrion\"",
+    "\"Hello Shirian\"",
     "\"Halo Siri, buka YouTube\"",
-    "\"Hello Syrion, putar musik\"",
-    "\"Halo Siri, buka WhatsApp\"",
-    "\"Hello Syrion, cek alarm saya\"",
-    "\"Halo Siri, tolong bantu saya\"",
-    "\"Hello Syrion, buka Instagram\"",
-    "\"Halo Siri, cek jadwal hari ini\"",
-    "\"Hello Syrion, ini suara pemilik\""
+    "\"Hello Syrion, putar musik\""
 )
 
 @Composable
@@ -130,6 +125,7 @@ fun VoiceLockEnrollmentDialog(
     var enrollError by remember { mutableStateOf<String?>(null) }
     var forceReenroll by remember(ownerProfile?.enrolledAtMs) { mutableStateOf(false) }
     val enrolledSamples = remember { mutableStateListOf<FloatArray>() }
+    val enrolledWakeTemplates = remember { mutableStateListOf<List<FloatArray>>() }
     var enrollStep by remember { mutableIntStateOf(0) }
 
     var isTestingVoice by remember { mutableStateOf(false) }
@@ -180,15 +176,27 @@ fun VoiceLockEnrollmentDialog(
             }
             isProcessingSample = true
             val valRes = speakerVerifier.validateEnrollmentSample(pcm, enrolledSamples.toList())
+            val wakeTmpl = if (valRes.isSuccess) {
+                SpeakerVerificationEngine.extractWakeFbankTemplate(pcm)
+            } else {
+                emptyList()
+            }
             isProcessingSample = false
 
             valRes.onSuccess { emb ->
                 enrolledSamples.add(emb)
+                if (wakeTmpl.isNotEmpty()) {
+                    enrolledWakeTemplates.add(wakeTmpl)
+                }
                 if (enrolledSamples.size >= SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES) {
-                    val savedRes = speakerVerifier.saveEnrolledProfile(enrolledSamples.toList())
+                    val savedRes = speakerVerifier.saveEnrolledProfile(
+                        sampleEmbeddings = enrolledSamples.toList(),
+                        wakeTemplates = enrolledWakeTemplates.toList()
+                    )
                     savedRes.onSuccess {
                         forceReenroll = false
                         enrolledSamples.clear()
+                        enrolledWakeTemplates.clear()
                         enrollStep = 0
                         if (!voiceLockEnabled) {
                             onEnableVoiceLock(true)
@@ -401,7 +409,7 @@ fun VoiceLockEnrollmentDialog(
                         }
                     }
                 } else if (ownerProfile == null || !ownerProfile.isValid || forceReenroll) {
-                    // Step 2: 4-Sample Guided Enrollment
+                    // Step 2: 5-Sample Guided Enrollment
                     val stepIndex = enrollStep.coerceIn(0, SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES - 1)
                     val promptText = ENROLLMENT_PROMPTS[stepIndex]
 
@@ -426,11 +434,11 @@ fun VoiceLockEnrollmentDialog(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = SyrionElectricBlue
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     repeat(SpeakerVerificationEngine.REQUIRED_ENROLL_SAMPLES) { idx ->
                                         Box(
                                             modifier = Modifier
-                                                .size(7.dp)
+                                                .size(9.dp)
                                                 .clip(CircleShape)
                                                 .background(
                                                     when {
@@ -545,6 +553,7 @@ fun VoiceLockEnrollmentDialog(
                                     onClick = {
                                         forceReenroll = false
                                         enrolledSamples.clear()
+                                        enrolledWakeTemplates.clear()
                                         enrollStep = 0
                                         enrollError = null
                                     },
@@ -679,6 +688,7 @@ fun VoiceLockEnrollmentDialog(
                         OutlinedButton(
                             onClick = {
                                 enrolledSamples.clear()
+                                enrolledWakeTemplates.clear()
                                 enrollStep = 0
                                 enrollError = null
                                 testResult = null
@@ -698,6 +708,7 @@ fun VoiceLockEnrollmentDialog(
                             onClick = {
                                 onDeleteProfile()
                                 enrolledSamples.clear()
+                                enrolledWakeTemplates.clear()
                                 enrollStep = 0
                                 testResult = null
                             },

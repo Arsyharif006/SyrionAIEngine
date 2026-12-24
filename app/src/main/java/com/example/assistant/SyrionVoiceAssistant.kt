@@ -429,10 +429,10 @@ class SyrionVoiceAssistant(
                             extraAudioSourceSupported = false
                             // Fall through to verified live SpeechRecognizer below
                         }
-                        null -> {
+                        is ExtraAudioTranscribeOutcome.TransientBusy, null -> {
                             mainHandler.post {
                                 resumeAfterExternalMic()
-                                onError("Timeout saat memproses suara.")
+                                onError("Layanan suara sibuk atau timeout, coba ulangi.")
                             }
                             return@Thread
                         }
@@ -822,8 +822,8 @@ class SyrionVoiceAssistant(
         val bufferSize = max(minBuf, VAD_FRAME_SAMPLES * 8)
 
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
         )
         for (src in sources) {
             val candidate = runCatching {
@@ -917,14 +917,14 @@ class SyrionVoiceAssistant(
                     val isMediaBusy = isMediaPlayingExternallyOrLocally()
 
                     val requiredRms = if (isMediaBusy) {
-                        max(520.0, noiseFloorRms * 2.45)
+                        max(380.0, noiseFloorRms * 2.20)
                     } else {
-                        max(260.0, noiseFloorRms * 2.10)
+                        max(130.0, noiseFloorRms * 1.85)
                     }
                     val strongPeakRms = if (isMediaBusy) {
-                        max(900.0, noiseFloorRms * 3.1)
+                        max(680.0, noiseFloorRms * 2.80)
                     } else {
-                        max(480.0, noiseFloorRms * 2.8)
+                        max(280.0, noiseFloorRms * 2.40)
                     }
                     val requiredFrames = when {
                         rms >= strongPeakRms -> 2
@@ -1083,11 +1083,11 @@ class SyrionVoiceAssistant(
                 }
 
                 val pcm = ShortArray(VAD_FRAME_SAMPLES)
-                val preRollSize = 9_600 // 600ms pre-roll @ 16kHz
+                val preRollSize = 11_200 // 700ms pre-roll @ 16kHz
                 val preRollRing = ShortArray(preRollSize)
                 var ringWriteIdx = 0
                 var ringFilled = 0
-                var noiseFloorRms = 210.0
+                var noiseFloorRms = 140.0
                 var consecutiveVoiceFrames = 0
 
                 while (vadRunning.get() && shouldRun && !isPausedForExternalMic.get() &&
@@ -1140,14 +1140,14 @@ class SyrionVoiceAssistant(
                     }
 
                     val requiredRms = if (mediaBusy) {
-                        max(500.0, noiseFloorRms * 2.40)
+                        max(340.0, noiseFloorRms * 2.15)
                     } else {
-                        max(260.0, noiseFloorRms * 2.08)
+                        max(115.0, noiseFloorRms * 1.85)
                     }
                     val strongPeakRms = if (mediaBusy) {
-                        max(880.0, noiseFloorRms * 3.0)
+                        max(620.0, noiseFloorRms * 2.75)
                     } else {
-                        max(480.0, noiseFloorRms * 2.75)
+                        max(240.0, noiseFloorRms * 2.40)
                     }
                     val requiredFrames = if (rms >= strongPeakRms) 2 else if (mediaBusy) 3 else 2
                     val isSpeechBand = (zcr in 0.012..0.48) || (rms >= requiredRms * 1.45)
@@ -1166,7 +1166,7 @@ class SyrionVoiceAssistant(
                                 initialNoiseFloor = noiseFloorRms,
                                 mediaBusy = mediaBusy
                             )
-                            noiseFloorRms = 240.0
+                            noiseFloorRms = 150.0
 
                             // Stop AudioRecord completely before CAM++ / SpeechRecognizer
                             synchronized(vadLock) {
@@ -1182,7 +1182,7 @@ class SyrionVoiceAssistant(
                                 processVerifiedGuardUtterance(utterance)
                             }
 
-                            vadCooldownUntilMs = max(vadCooldownUntilMs, System.currentTimeMillis() + 260L)
+                            vadCooldownUntilMs = max(vadCooldownUntilMs, System.currentTimeMillis() + 220L)
 
                             if (vadRunning.get() && shouldRun && !isPausedForExternalMic.get() &&
                                 !oneShotActive && currentMode == ListenMode.LOCKED_AUDIO_GUARD && isVoiceLockEnforced()
@@ -1204,7 +1204,7 @@ class SyrionVoiceAssistant(
                     } else {
                         consecutiveVoiceFrames = 0
                         val alpha = if (rms < noiseFloorRms) 0.16 else 0.05
-                        noiseFloorRms = ((1.0 - alpha) * noiseFloorRms + alpha * rms).coerceIn(100.0, 1500.0)
+                        noiseFloorRms = ((1.0 - alpha) * noiseFloorRms + alpha * rms).coerceIn(70.0, 1200.0)
                     }
                 }
             } catch (_: InterruptedException) {
@@ -1240,10 +1240,10 @@ class SyrionVoiceAssistant(
 
         val speechStartMs = SystemClock.elapsedRealtime()
         var lastVoiceMs = speechStartMs
-        val maxUtteranceMs = 3_800L
-        val minSpeechMs = 620L
-        val trailingSilenceMs = if (mediaBusy) 480L else 440L
-        val sustainThresh = if (mediaBusy) max(410.0, initialNoiseFloor * 1.95) else max(220.0, initialNoiseFloor * 1.75)
+        val maxUtteranceMs = 3_600L
+        val minSpeechMs = 420L
+        val trailingSilenceMs = if (mediaBusy) 420L else 380L
+        val sustainThresh = if (mediaBusy) max(300.0, initialNoiseFloor * 1.85) else max(105.0, initialNoiseFloor * 1.65)
 
         while (vadRunning.get() && shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
             val now = SystemClock.elapsedRealtime()
@@ -1383,12 +1383,7 @@ class SyrionVoiceAssistant(
                     )
                     return
                 }
-                is ExtraAudioTranscribeOutcome.UnsupportedOrAudioError -> {
-                    recognitionInFlight = false
-                    extraAudioSourceSupported = false
-                    // Fall through to verified live SpeechRecognizer wake check below
-                }
-                null -> {
+                is ExtraAudioTranscribeOutcome.TransientBusy, null -> {
                     recognitionInFlight = false
                     val awaiting = System.currentTimeMillis() < awaitingCommandUntilMs
                     _state.value = _state.value.copy(
@@ -1397,19 +1392,49 @@ class SyrionVoiceAssistant(
                     )
                     return
                 }
+                is ExtraAudioTranscribeOutcome.UnsupportedOrAudioError -> {
+                    recognitionInFlight = false
+                    extraAudioSourceSupported = false
+                    // Fall through to acoustic wake template check below
+                }
             }
         }
 
-        // API < 33 or OEM fallback: speaker was verified, run SpeechRecognizer to confirm "Halo Siri" / command
-        // without pre-opening awaitingCommandUntilMs or showing Dynamic Island on casual conversation.
+        // API < 33 or OEM without EXTRA_AUDIO_SOURCE:
+        // Speaker is ALREADY CAM++ verified as owner. If already awaiting command, open SpeechRecognizer
+        // immediately for the command. Otherwise verify against enrolled wake-phrase Fbank templates so
+        // casual conversation stays silent while "Halo Siri"/"Hello Shirian" opens Dynamic Island!
+        val profile = verifier.ownerProfile.value
+        val now = System.currentTimeMillis()
+        val alreadyAwaiting = now < awaitingCommandUntilMs
+        val wakeTemplateMatched = if (!alreadyAwaiting && profile != null && profile.wakeTemplates.isNotEmpty()) {
+            SpeakerVerificationEngine.matchEnrolledWakePhrase(utterance, profile) >= SpeakerVerificationEngine.WAKE_DTW_THRESHOLD
+        } else {
+            false
+        }
+        if (!alreadyAwaiting && !wakeTemplateMatched) {
+            recognitionInFlight = false
+            _state.value = _state.value.copy(
+                isAwaitingCommand = false,
+                statusBadge = defaultStatusBadge()
+            )
+            return
+        }
+
         recognitionInFlight = true
         mainHandler.post {
             if (shouldRun && !isPausedForExternalMic.get() && !oneShotActive) {
-                val awaiting = System.currentTimeMillis() < awaitingCommandUntilMs
+                val curNow = System.currentTimeMillis()
+                if (wakeTemplateMatched && curNow >= awaitingCommandUntilMs) {
+                    playWakeChimeAndHaptic(soundAllowed = !isMediaPlayingExternallyOrLocally())
+                    wakeChimePlayedForWindow = true
+                    awaitingCommandUntilMs = curNow + 9_500L
+                }
+                val awaitingNow = System.currentTimeMillis() < awaitingCommandUntilMs
                 _state.value = _state.value.copy(
-                    isAwaitingCommand = awaiting,
-                    statusBadge = if (awaiting) {
-                        "Syrion aktif · Katakan perintah..."
+                    isAwaitingCommand = awaitingNow,
+                    statusBadge = if (awaitingNow) {
+                        "Syrion aktif · Katakan perintahmu..."
                     } else {
                         defaultStatusBadge()
                     }
@@ -1567,7 +1592,9 @@ class SyrionVoiceAssistant(
                             }
                             return@Thread
                         }
-                        is ExtraAudioTranscribeOutcome.NoMatch, null -> {
+                        is ExtraAudioTranscribeOutcome.NoMatch,
+                        is ExtraAudioTranscribeOutcome.TransientBusy,
+                        null -> {
                             mainHandler.post {
                                 oneShotActive = false
                                 awaitingDictation = false
@@ -1781,6 +1808,8 @@ class SyrionVoiceAssistant(
         recognitionInFlight = true
         activeSpeechHeardInSession = false
         val sessionId = ++activeSessionSeq
+        var lastConfirmedPartialWake: WakeParseResult? = null
+        var lastConfirmedPartialWakeText = ""
 
         recognizer = rec
         rec.setRecognitionListener(object : RecognitionListener {
@@ -1815,6 +1844,20 @@ class SyrionVoiceAssistant(
             override fun onError(error: Int) {
                 if (sessionId != activeSessionSeq) return
 
+                // Recover a genuine partial wake ("Hello Shirian" / "Halo Siri") if final drops into NO_MATCH/TIMEOUT
+                val recoveredWake = lastConfirmedPartialWake
+                if (!oneShotActive && recoveredWake != null &&
+                    (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                ) {
+                    val outcome = handleTriggeredWake(lastConfirmedPartialWakeText, recoveredWake, isFinal = true)
+                    finishRecognitionShot(
+                        continueFollowUp = outcome.needFollowUp,
+                        wasCommandDispatched = outcome.dispatched,
+                        restartDelayMs = 160L
+                    )
+                    return
+                }
+
                 val isHardMicOrBinderError = error == SpeechRecognizer.ERROR_AUDIO ||
                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                     error == SpeechRecognizer.ERROR_CLIENT ||
@@ -1848,9 +1891,9 @@ class SyrionVoiceAssistant(
 
                 val restartDelay = when {
                     isHardMicOrBinderError -> computeErrorBackoffDelay()
-                    error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 180L
+                    error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 140L
                     error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 1_600L
-                    else -> 450L
+                    else -> 400L
                 }
 
                 if (consecutiveHardErrors >= 6) {
@@ -1880,11 +1923,19 @@ class SyrionVoiceAssistant(
                     val outcome = handleTranscriptCandidates(matches, isFinal = true)
                     needFollowUp = outcome.needFollowUp
                     commandDispatchedInSession = outcome.dispatched
+                } else if (lastConfirmedPartialWake != null) {
+                    val outcome = handleTriggeredWake(
+                        lastConfirmedPartialWakeText,
+                        lastConfirmedPartialWake!!,
+                        isFinal = true
+                    )
+                    needFollowUp = outcome.needFollowUp
+                    commandDispatchedInSession = outcome.dispatched
                 }
                 finishRecognitionShot(
                     continueFollowUp = needFollowUp,
                     wasCommandDispatched = commandDispatchedInSession,
-                    restartDelayMs = 160L
+                    restartDelayMs = 140L
                 )
             }
 
@@ -1893,6 +1944,20 @@ class SyrionVoiceAssistant(
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                 if (matches.isEmpty()) return
                 activeSpeechHeardInSession = true
+                if (!awaitingDictation) {
+                    val matched = matches.asSequence().mapNotNull { cand ->
+                        val w = VoiceCommandParser.parseWakeWordTrigger(cand)
+                        if (w.triggered) cand to w else null
+                    }.firstOrNull()
+                    if (matched != null) {
+                        lastConfirmedPartialWakeText = matched.first
+                        lastConfirmedPartialWake = matched.second
+                    } else if (!oneShotActive && System.currentTimeMillis() >= awaitingCommandUntilMs) {
+                        // Latest partial updated away from wake phrase (casual speech) -> clear immediately
+                        lastConfirmedPartialWake = null
+                        lastConfirmedPartialWakeText = ""
+                    }
+                }
                 handleTranscriptCandidates(matches, isFinal = false)
             }
 
@@ -1909,10 +1974,16 @@ class SyrionVoiceAssistant(
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
-                if (awaiting) 2600L else 4200L
+                if (awaiting) 1800L else 650L
             )
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1450L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1150L)
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                if (awaiting) 1150L else 620L
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                if (awaiting) 900L else 450L
+            )
         }
 
         scheduleSessionWatchdog(sessionId, timeoutMs = if (awaiting) 11_000L else 8_500L)

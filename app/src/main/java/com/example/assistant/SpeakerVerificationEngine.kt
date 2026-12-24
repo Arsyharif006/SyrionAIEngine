@@ -90,7 +90,8 @@ data class OwnerVoiceProfile(
     val enrolledAtMs: Long = 0L,
     val sampleCount: Int = 0,
     val centroid: FloatArray = FloatArray(0),
-    val sampleEmbeddings: List<FloatArray> = emptyList()
+    val sampleEmbeddings: List<FloatArray> = emptyList(),
+    val wakeTemplates: List<List<FloatArray>> = emptyList()
 ) {
     val isValid: Boolean
         get() = centroid.isNotEmpty() && sampleEmbeddings.isNotEmpty()
@@ -432,12 +433,13 @@ class SpeakerVerificationEngine(private val context: Context) {
 
     fun saveEnrolledProfile(
         sampleEmbeddings: List<FloatArray>,
-        profileName: String = "Pemilik Utama"
+        profileName: String = "Pemilik Utama",
+        wakeTemplates: List<List<FloatArray>> = emptyList()
     ): Result<OwnerVoiceProfile> {
         if (sampleEmbeddings.isEmpty()) {
             return Result.failure(IllegalArgumentException("Minimal 1 sampel suara diperlukan."))
         }
-        val profile = buildOwnerProfile(sampleEmbeddings, profileName)
+        val profile = buildOwnerProfile(sampleEmbeddings, profileName, wakeTemplates)
         return runCatching {
             persistProfileToFile(profile)
             _ownerProfile.value = profile
@@ -484,13 +486,29 @@ class SpeakerVerificationEngine(private val context: Context) {
                     if (vec.isNotEmpty()) add(vec)
                 }
             }
+            val wakeTemplatesJson = obj.optJSONArray("wakeTemplates")
+            val wakeTemplates = buildList {
+                if (wakeTemplatesJson != null) {
+                    for (tIdx in 0 until wakeTemplatesJson.length()) {
+                        val seqJson = wakeTemplatesJson.optJSONArray(tIdx) ?: continue
+                        val seq = buildList {
+                            for (fIdx in 0 until seqJson.length()) {
+                                val vec = jsonArrayToFloatArray(seqJson.getJSONArray(fIdx))
+                                if (vec.isNotEmpty()) add(vec)
+                            }
+                        }
+                        if (seq.isNotEmpty()) add(seq)
+                    }
+                }
+            }
             if (centroid.isEmpty() || samples.isEmpty()) null else {
                 OwnerVoiceProfile(
                     profileName = name,
                     enrolledAtMs = enrolledAt,
                     sampleCount = samples.size,
                     centroid = centroid,
-                    sampleEmbeddings = samples
+                    sampleEmbeddings = samples,
+                    wakeTemplates = wakeTemplates
                 )
             }
         }.getOrNull()
@@ -507,6 +525,15 @@ class SpeakerVerificationEngine(private val context: Context) {
             put("samples", JSONArray().apply {
                 profile.sampleEmbeddings.forEach { put(floatArrayToJsonArray(it)) }
             })
+            if (profile.wakeTemplates.isNotEmpty()) {
+                put("wakeTemplates", JSONArray().apply {
+                    profile.wakeTemplates.forEach { seq ->
+                        put(JSONArray().apply {
+                            seq.forEach { frame -> put(floatArrayToJsonArray(frame)) }
+                        })
+                    }
+                })
+            }
         }
         val tmp = File(voiceDir, "owner_voice_profile_v1.json.tmp")
         tmp.writeText(obj.toString(), Charsets.UTF_8)
@@ -546,7 +573,7 @@ class SpeakerVerificationEngine(private val context: Context) {
                 throw IllegalStateException("Perangkat audio tidak mendukung perekaman 16 kHz.")
             }
             val bufSize = max(minBuf, frameSamples * 10)
-            val sources = listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
+            val sources = listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION)
             var record: AudioRecord? = null
             for (src in sources) {
                 val cand = runCatching {
@@ -629,13 +656,14 @@ class SpeakerVerificationEngine(private val context: Context) {
     companion object {
         const val MODEL_FILE_NAME = "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
         const val EXPECTED_MODEL_BYTES = 29_596_978L
-        const val REQUIRED_ENROLL_SAMPLES = 10
-        private const val MIN_SPEECH_MS = 450
-        private const val MIN_FBANK_FRAMES = 40
-        private const val MIN_PEAK_RMS = 260.0
-        private const val MIN_ENROLL_SPEECH_MS = 650
-        private const val MIN_ENROLL_PEAK_RMS = 340.0
+        const val REQUIRED_ENROLL_SAMPLES = 5
+        private const val MIN_SPEECH_MS = 280
+        private const val MIN_FBANK_FRAMES = 25
+        private const val MIN_PEAK_RMS = 110.0
+        private const val MIN_ENROLL_SPEECH_MS = 520
+        private const val MIN_ENROLL_PEAK_RMS = 180.0
         private const val MIN_ENROLL_CONSISTENCY = 0.45f
+        const val WAKE_DTW_THRESHOLD = 0.56f
 
         const val PRIMARY_MODEL_URL =
             "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
@@ -686,7 +714,8 @@ class SpeakerVerificationEngine(private val context: Context) {
 
         fun buildOwnerProfile(
             sampleEmbeddings: List<FloatArray>,
-            profileName: String = "Pemilik Utama"
+            profileName: String = "Pemilik Utama",
+            wakeTemplates: List<List<FloatArray>> = emptyList()
         ): OwnerVoiceProfile {
             val normalizedSamples = sampleEmbeddings.map { l2Normalize(it) }.filter { it.isNotEmpty() }
             if (normalizedSamples.isEmpty()) return OwnerVoiceProfile(profileName = profileName)
@@ -703,7 +732,8 @@ class SpeakerVerificationEngine(private val context: Context) {
                 enrolledAtMs = System.currentTimeMillis(),
                 sampleCount = normalizedSamples.size,
                 centroid = centroid,
-                sampleEmbeddings = normalizedSamples
+                sampleEmbeddings = normalizedSamples,
+                wakeTemplates = wakeTemplates
             )
         }
 
@@ -713,7 +743,94 @@ class SpeakerVerificationEngine(private val context: Context) {
             if (normProbe.isEmpty()) return 0f
             val centroidScore = cosineSimilarity(normProbe, profile.centroid)
             val bestSampleScore = profile.sampleEmbeddings.maxOfOrNull { cosineSimilarity(normProbe, it) } ?: centroidScore
-            return (0.65f * centroidScore + 0.35f * bestSampleScore).coerceIn(-1f, 1f)
+            return (0.55f * centroidScore + 0.45f * bestSampleScore).coerceIn(-1f, 1f)
+        }
+
+        /**
+         * Extracts a compact 50Hz (every 2nd 10ms frame) L2-normalized 80-bin Fbank sequence
+         * for acoustic wake-phrase fallback verification when Android EXTRA_AUDIO_SOURCE is unavailable.
+         */
+        fun extractWakeFbankTemplate(pcm: ShortArray): List<FloatArray> {
+            val trimmed = KaldiFbankExtractor.extractActiveSpeech(pcm)
+            if (trimmed.activeSamples.size < KaldiFbankExtractor.FRAME_LENGTH_SAMPLES) return emptyList()
+            val (numFrames, fbankFlat) = KaldiFbankExtractor.computeNormalizedFbank(
+                pcm = trimmed.activeSamples,
+                subtractMean = true
+            )
+            if (numFrames < 10) return emptyList()
+            val bins = KaldiFbankExtractor.NUM_MEL_BINS
+            val out = ArrayList<FloatArray>((numFrames + 1) / 2)
+            var t = 0
+            while (t < numFrames) {
+                val slice = FloatArray(bins)
+                val base = t * bins
+                for (m in 0 until bins) slice[m] = fbankFlat[base + m]
+                val norm = l2Normalize(slice)
+                if (norm.isNotEmpty()) out.add(norm)
+                t += 2
+            }
+            return out
+        }
+
+        /**
+         * Subsequence Cosine DTW similarity [0f..1f] between an incoming utterance and saved wake templates.
+         */
+        fun matchEnrolledWakePhrase(pcm: ShortArray, profile: OwnerVoiceProfile): Float {
+            if (profile.wakeTemplates.isEmpty()) return 0f
+            val probeSeq = extractWakeFbankTemplate(pcm)
+            if (probeSeq.size < 8) return 0f
+            var best = 0f
+            for (tmpl in profile.wakeTemplates) {
+                if (tmpl.size < 6) continue
+                val sim = subsequenceDtwCosineSimilarity(tmpl, probeSeq)
+                if (sim > best) best = sim
+            }
+            return best
+        }
+
+        fun subsequenceDtwCosineSimilarity(template: List<FloatArray>, query: List<FloatArray>): Float {
+            val n = template.size
+            val m = query.size
+            if (n < 4 || m < 4) return 0f
+
+            // DP table: best cumulative cosine distance normalized per step along subsequence of query
+            val inf = Float.POSITIVE_INFINITY
+            var prev = FloatArray(m) { j ->
+                1f - cosineSimilarity(template[0], query[j])
+            }
+            var prevLen = IntArray(m) { 1 }
+            var cur = FloatArray(m)
+            var curLen = IntArray(m)
+
+            for (i in 1 until n) {
+                val tVec = template[i]
+                for (j in 0 until m) {
+                    val cost = 1f - cosineSimilarity(tVec, query[j])
+                    var bestCost = prev[j]
+                    var bestSteps = prevLen[j]
+                    if (j > 0 && prev[j - 1] < bestCost) {
+                        bestCost = prev[j - 1]
+                        bestSteps = prevLen[j - 1]
+                    }
+                    if (j > 0 && cur[j - 1] < bestCost) {
+                        bestCost = cur[j - 1]
+                        bestSteps = curLen[j - 1]
+                    }
+                    cur[j] = if (bestCost.isFinite()) bestCost + cost else inf
+                    curLen[j] = bestSteps + 1
+                }
+                val tmpC = prev; prev = cur; cur = tmpC
+                val tmpL = prevLen; prevLen = curLen; curLen = tmpL
+            }
+
+            var bestAvgDist = inf
+            for (j in 0 until m) {
+                val steps = prevLen[j].coerceAtLeast(1)
+                val avg = prev[j] / steps.toFloat()
+                if (avg < bestAvgDist) bestAvgDist = avg
+            }
+            if (!bestAvgDist.isFinite()) return 0f
+            return (1f - bestAvgDist).coerceIn(0f, 1f)
         }
 
         private fun extractFloatVectorFromOrtValue(value: Any?): FloatArray {

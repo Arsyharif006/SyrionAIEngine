@@ -69,7 +69,7 @@ object KaldiFbankExtractor {
      */
     fun extractActiveSpeech(
         pcm: ShortArray,
-        minNoiseFloor: Double = 140.0
+        minNoiseFloor: Double = 70.0
     ): SpeechTrimResult {
         if (pcm.isEmpty()) {
             return SpeechTrimResult(ShortArray(0), 0, 0.0, 0.0)
@@ -95,9 +95,19 @@ object KaldiFbankExtractor {
         }
 
         val sortedRms = frameRms.sortedArray()
-        val p20 = sortedRms[(frameCount * 0.20).toInt().coerceIn(0, frameCount - 1)]
-        val noiseFloor = max(minNoiseFloor, p20)
-        val speechThreshold = max(noiseFloor * 1.95, min(peakRms * 0.24, noiseFloor * 3.0))
+        val p10 = sortedRms[(frameCount * 0.10).toInt().coerceIn(0, frameCount - 1)]
+        val speechThreshold = if (p10 >= peakRms * 0.35) {
+            if (peakRms >= 180.0) {
+                // Clip is predominantly active voiced speech (e.g. tight VAD buffer or close speech)
+                max(minNoiseFloor * 1.5, peakRms * 0.22)
+            } else {
+                // Steady low-level background hum with no speech modulation
+                max(minNoiseFloor * 1.9, p10 * 1.6)
+            }
+        } else {
+            val noiseFloor = max(minNoiseFloor, p10)
+            min(peakRms * 0.60, max(noiseFloor * 1.75, min(peakRms * 0.24, noiseFloor * 2.8)))
+        }
 
         val keep = BooleanArray(frameCount)
         val padFrames = 3 // 60 ms margin on both sides

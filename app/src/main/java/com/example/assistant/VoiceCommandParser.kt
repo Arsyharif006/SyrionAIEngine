@@ -59,9 +59,9 @@ object VoiceCommandParser {
 
     private const val WAKE_PREFIX = """(?:hai|hay|hey|hei|ha+lo+|hallo|hello|helo|hi|oke|ok)"""
     private const val WAKE_NAMES_WITH_PREFIX =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri|si\s*rion|seri\s*on|serion|serian|sirian|seriun|siriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirian|syrien|siriyon|siriyun|siriyen)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*yang|siri\s*an|siri\s*ya|siri|si\s*rion|seri\s*on|serion|serian|sirian|siryan|siria|seriun|siriun|cerion|suryon|cyrion|syrian|shirien|shirion|shyrion|shirian|shiryan|shirin|shireen|sherian|syrien|siriyon|siriyun|siriyen)"""
     private const val WAKE_NAMES_CLIPPED =
-        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|si\s*rion|seri\s*on|shirien|shirion|shyrion|shirian|siriyon|siriyun|sirian|siriun)"""
+        """(?:syrion|sirion|syirion|syri\s*on|siri\s*on|siri\s*om|siri\s*an|si\s*rion|seri\s*on|shirien|shirion|shyrion|shirian|shiryan|sherian|siriyon|siriyun|sirian|siryan|siriun)"""
 
     private val WAKE_REGEX = Regex(
         """(?:(?:^|\b)$WAKE_PREFIX[\s,.:;!?-]+$WAKE_NAMES_WITH_PREFIX|(?:^|[\s,.:;!?-])$WAKE_NAMES_CLIPPED)\b[\s,.:;!?-]*(.*)""",
