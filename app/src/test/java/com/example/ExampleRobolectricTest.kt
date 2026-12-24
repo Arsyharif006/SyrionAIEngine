@@ -2255,4 +2255,39 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("voice_lock_strictness_strict").assertDoesNotExist()
     composeTestRule.onNodeWithTag("voice_lock_chat_mic_toggle").assertDoesNotExist()
   }
+
+  @Test
+  fun `voice guard soft AGC, trailing silence, prefixed wake variants, and DTW threshold work reliably`() {
+    val sampleRate = com.example.assistant.KaldiFbankExtractor.SAMPLE_RATE
+    val quietSpeech = ShortArray(sampleRate) { idx ->
+      val t = idx.toDouble() / sampleRate
+      (kotlin.math.sin(2.0 * Math.PI * 320.0 * t) * 115.0).toInt().toShort()
+    }
+    val boosted = com.example.assistant.LockedVoiceGuard.applySoftAgcForSpeech(quietSpeech)
+    val origPeak = quietSpeech.maxOf { kotlin.math.abs(it.toInt()) }
+    val boostedPeak = boosted.maxOf { kotlin.math.abs(it.toInt()) }
+    assertTrue("Expected quiet far-field speech ($origPeak) to be boosted, got $boostedPeak", boostedPeak > origPeak * 3)
+
+    val pureSilence = ShortArray(sampleRate) { idx -> if (idx % 2 == 0) 6 else -6 }
+    val untouchedSilence = com.example.assistant.LockedVoiceGuard.applySoftAgcForSpeech(pureSilence)
+    assertEquals(6, untouchedSilence.maxOf { kotlin.math.abs(it.toInt()) })
+
+    val padded = com.example.assistant.LockedVoiceGuard.appendTrailingSilence(shortArrayOf(100, -100), silenceMs = 650)
+    assertEquals(2 + (sampleRate * 650) / 1000, padded.size)
+    assertEquals(100.toShort(), padded[0])
+    assertEquals(0.toShort(), padded.last())
+
+    // Offline STT wake variants strictly require a wake prefix so casual conversation never triggers
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("Hello Shirian").triggered)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hello sharon").triggered)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("halo silian").triggered)
+    assertTrue(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hey sirin buka kamera").triggered)
+    assertEquals("buka kamera", com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("hey sirin buka kamera").trailingCommand)
+
+    assertFalse(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("serial ini bagus banget").triggered)
+    assertFalse(com.example.assistant.VoiceCommandParser.parseWakeWordTrigger("sharon lagi pergi").triggered)
+
+    // Calibrated wake DTW threshold (after CAM++ 60% owner match)
+    assertEquals(0.48f, com.example.assistant.SpeakerVerificationEngine.WAKE_DTW_THRESHOLD)
+  }
 }

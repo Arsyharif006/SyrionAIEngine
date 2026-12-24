@@ -90,6 +90,58 @@ object LockedVoiceGuard {
     }
 
     /**
+     * Normalizes quiet far-field speech (peak RMS in 38..1100) upward so CAM++
+     * extractActiveSpeech and OnDeviceSpeechRecognizer hear distant "Hello Shirian" clearly
+     * while leaving silent frames and already-loud speech untouched.
+     */
+    fun applySoftAgcForSpeech(samples: ShortArray): ShortArray {
+        if (samples.isEmpty()) return samples
+        val frameSamples = 320 // 20 ms @ 16 kHz
+        val frameCount = samples.size / frameSamples
+        if (frameCount <= 0) return samples
+
+        var peakRms = 0.0
+        var absPeak = 0
+        for (f in 0 until frameCount) {
+            val start = f * frameSamples
+            var sumSq = 0.0
+            for (i in start until start + frameSamples) {
+                val s = samples[i].toInt()
+                val a = kotlin.math.abs(s)
+                if (a > absPeak) absPeak = a
+                sumSq += s.toDouble() * s.toDouble()
+            }
+            val rms = sqrt(sumSq / frameSamples.toDouble())
+            if (rms > peakRms) peakRms = rms
+        }
+
+        if (peakRms < 38.0 || peakRms >= 1100.0 || absPeak <= 0) {
+            return samples
+        }
+
+        val targetGain = (1800.0 / peakRms).coerceIn(1.0, 5.5)
+        val maxSafeGain = 30_000.0 / absPeak.toDouble()
+        val gain = kotlin.math.min(targetGain, maxSafeGain)
+        if (gain <= 1.15) return samples
+
+        return ShortArray(samples.size) { i ->
+            (samples[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+    }
+
+    /**
+     * Appends trailing zero-padded silence so Android OnDeviceSpeechRecognizer reliably
+     * detects end-of-speech instead of timing out at PFD EOF.
+     */
+    fun appendTrailingSilence(samples: ShortArray, silenceMs: Int = 650): ShortArray {
+        val padCount = ((KaldiFbankExtractor.SAMPLE_RATE * silenceMs) / 1000).coerceAtLeast(0)
+        if (padCount == 0) return samples
+        val out = ShortArray(samples.size + padCount)
+        samples.copyInto(out)
+        return out
+    }
+
+    /**
      * Captures a single utterance via AudioRecord with a 480ms pre-roll buffer,
      * adaptive noise floor VAD, and clean silence endpointing.
      */
@@ -118,7 +170,7 @@ object LockedVoiceGuard {
         var ringFilled = 0
 
         val captured = ArrayList<Short>(KaldiFbankExtractor.SAMPLE_RATE * 6)
-        var noiseFloorRms = 210.0
+        var noiseFloorRms = 110.0
         var consecutiveVoiceFrames = 0
         var speechDetected = false
         var speechStartedAtMs = 0L
@@ -156,8 +208,8 @@ object LockedVoiceGuard {
                 val rms = sqrt(sumSq / read.toDouble())
                 val zcr = zeroCrossings.toDouble() / read.toDouble()
                 val mediaBusy = isMediaBusyProvider()
-                val requiredRms = if (mediaBusy) max(340.0, noiseFloorRms * 2.15) else max(115.0, noiseFloorRms * 1.85)
-                val isSpeechBand = (zcr in 0.012..0.48) || (rms >= requiredRms * 1.45)
+                val requiredRms = if (mediaBusy) max(290.0, noiseFloorRms * 1.95) else max(68.0, noiseFloorRms * 1.65)
+                val isSpeechBand = (zcr in 0.010..0.52) || (rms >= requiredRms * 1.35)
 
                 if (!speechDetected) {
                     for (i in 0 until read) {
@@ -178,11 +230,11 @@ object LockedVoiceGuard {
                     } else {
                         consecutiveVoiceFrames = 0
                         val alpha = if (rms < noiseFloorRms) 0.16 else 0.06
-                        noiseFloorRms = ((1.0 - alpha) * noiseFloorRms + alpha * rms).coerceIn(100.0, 1500.0)
+                        noiseFloorRms = ((1.0 - alpha) * noiseFloorRms + alpha * rms).coerceIn(45.0, 1200.0)
                     }
                 } else {
                     for (i in 0 until read) captured.add(pcm[i])
-                    if (rms >= requiredRms * 0.82 && isSpeechBand) {
+                    if (rms >= requiredRms * 0.78 && isSpeechBand) {
                         lastVoiceAtMs = now
                     }
                     if (now - speechStartedAtMs >= minSpeechDurationMs &&
@@ -223,7 +275,7 @@ object LockedVoiceGuard {
         context: Context,
         pcmSamples: ShortArray,
         tempTag: String,
-        timeoutMs: Long = 5_500L,
+        timeoutMs: Long = 3_800L,
         onFinished: (ExtraAudioTranscribeOutcome) -> Unit
     ): () -> Unit {
         val mainHandler = Handler(Looper.getMainLooper())
@@ -268,7 +320,9 @@ object LockedVoiceGuard {
             return { settled.set(true) }
         }
 
-        val pcmBytes = KaldiFbankExtractor.pcmShortsToLittleEndianBytes(pcmSamples)
+        val agcPcm = applySoftAgcForSpeech(pcmSamples)
+        val paddedPcm = appendTrailingSilence(agcPcm, silenceMs = 650)
+        val pcmBytes = KaldiFbankExtractor.pcmShortsToLittleEndianBytes(paddedPcm)
         val file = runCatching {
             File(context.cacheDir, "syrion_verified_${tempTag}_${System.currentTimeMillis()}.pcm").also { f ->
                 FileOutputStream(f).use { fos -> fos.write(pcmBytes) }
@@ -280,11 +334,15 @@ object LockedVoiceGuard {
         }
         tempFile = file
 
-        fun launchOnDeviceAttempt() {
+        val locales = listOf("id-ID", "en-US")
+        var hadAnyPartialAcrossLocales = false
+
+        fun launchOnDeviceAttempt(localeIdx: Int) {
             if (settled.get()) {
                 cleanup()
                 return
             }
+            val localeTag = locales.getOrElse(localeIdx) { "en-US" }
             runCatching { pfd?.close() }
             val fd = runCatching {
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -313,10 +371,25 @@ object LockedVoiceGuard {
             recognizer = rec
             var anyPartialOrBegin = false
 
+            fun retryOrFinish(outcome: ExtraAudioTranscribeOutcome) {
+                if (settled.get()) return
+                val canTryNextLocale = localeIdx + 1 < locales.size && (
+                    outcome is ExtraAudioTranscribeOutcome.NoMatch ||
+                        outcome is ExtraAudioTranscribeOutcome.UnsupportedOrAudioError ||
+                        outcome is ExtraAudioTranscribeOutcome.TransientBusy
+                    )
+                if (canTryNextLocale) {
+                    launchOnDeviceAttempt(localeIdx + 1)
+                } else {
+                    finishOnce(outcome)
+                }
+            }
+
             rec.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {
                     anyPartialOrBegin = true
+                    hadAnyPartialAcrossLocales = true
                 }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
@@ -330,30 +403,30 @@ object LockedVoiceGuard {
                                 error == SpeechRecognizer.ERROR_SERVER
                             ))
                     ) {
-                        finishOnce(
+                        retryOrFinish(
                             ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
                                 error,
-                                "OnDeviceSpeechRecognizer tidak mendukung EXTRA_AUDIO_SOURCE/id-ID (kode $error)"
+                                "OnDeviceSpeechRecognizer tidak mendukung EXTRA_AUDIO_SOURCE/$localeTag (kode $error)"
                             )
                         )
                     } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        if (!anyPartialOrBegin) {
-                            finishOnce(
+                        if (!anyPartialOrBegin && !hadAnyPartialAcrossLocales) {
+                            retryOrFinish(
                                 ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
                                     error,
                                     "OnDeviceSpeechRecognizer tidak membaca buffer (kode $error)"
                                 )
                             )
                         } else {
-                            finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
+                            retryOrFinish(ExtraAudioTranscribeOutcome.NoMatch(error))
                         }
                     } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_NETWORK ||
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
                     ) {
-                        finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(error))
+                        retryOrFinish(ExtraAudioTranscribeOutcome.TransientBusy(error))
                     } else {
-                        finishOnce(ExtraAudioTranscribeOutcome.NoMatch(error))
+                        retryOrFinish(ExtraAudioTranscribeOutcome.NoMatch(error))
                     }
                 }
 
@@ -364,15 +437,15 @@ object LockedVoiceGuard {
                         .orEmpty()
                     if (matches.isNotEmpty()) {
                         finishOnce(ExtraAudioTranscribeOutcome.Success(matches))
-                    } else if (!anyPartialOrBegin) {
-                        finishOnce(
+                    } else if (!anyPartialOrBegin && !hadAnyPartialAcrossLocales) {
+                        retryOrFinish(
                             ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
                                 SpeechRecognizer.ERROR_NO_MATCH,
                                 "OnDeviceSpeechRecognizer mengembalikan hasil kosong"
                             )
                         )
                     } else {
-                        finishOnce(ExtraAudioTranscribeOutcome.NoMatch(SpeechRecognizer.ERROR_NO_MATCH))
+                        retryOrFinish(ExtraAudioTranscribeOutcome.NoMatch(SpeechRecognizer.ERROR_NO_MATCH))
                     }
                 }
 
@@ -380,6 +453,7 @@ object LockedVoiceGuard {
                     val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     if (!matches.isNullOrEmpty()) {
                         anyPartialOrBegin = true
+                        hadAnyPartialAcrossLocales = true
                     }
                 }
 
@@ -388,12 +462,12 @@ object LockedVoiceGuard {
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "id-ID")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 520L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, fd)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, KaldiFbankExtractor.SAMPLE_RATE)
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
@@ -402,13 +476,13 @@ object LockedVoiceGuard {
 
             timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             val wd = Runnable {
-                finishOnce(ExtraAudioTranscribeOutcome.TransientBusy(-5))
+                retryOrFinish(ExtraAudioTranscribeOutcome.TransientBusy(-5))
             }
             timeoutRunnable = wd
             mainHandler.postDelayed(wd, timeoutMs)
 
             runCatching { rec.startListening(intent) }.onFailure { err ->
-                finishOnce(
+                retryOrFinish(
                     ExtraAudioTranscribeOutcome.UnsupportedOrAudioError(
                         -6,
                         err.localizedMessage ?: "startListening EXTRA_AUDIO_SOURCE gagal"
@@ -418,7 +492,7 @@ object LockedVoiceGuard {
         }
 
         mainHandler.post {
-            launchOnDeviceAttempt()
+            launchOnDeviceAttempt(0)
         }
 
         return {

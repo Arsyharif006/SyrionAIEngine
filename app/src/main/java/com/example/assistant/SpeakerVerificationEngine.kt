@@ -663,7 +663,7 @@ class SpeakerVerificationEngine(private val context: Context) {
         private const val MIN_ENROLL_SPEECH_MS = 520
         private const val MIN_ENROLL_PEAK_RMS = 180.0
         private const val MIN_ENROLL_CONSISTENCY = 0.45f
-        const val WAKE_DTW_THRESHOLD = 0.56f
+        const val WAKE_DTW_THRESHOLD = 0.48f
 
         const val PRIMARY_MODEL_URL =
             "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/main/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
